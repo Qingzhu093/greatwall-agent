@@ -26,9 +26,9 @@ node_modules/
 worktrees/
 eval_artifacts/
 
-# Stress harness runtime git fixtures & local legacy archives (kept locally, excluded from GitHub)
+# Stress harness runtime git fixtures & local heavy raw archives (kept locally, excluded from GitHub)
 .agents/
-archive/
+/archive/
 tests/stress_harness/git_lock_repo/
 tests/stress_harness/git_stress_repo/
 

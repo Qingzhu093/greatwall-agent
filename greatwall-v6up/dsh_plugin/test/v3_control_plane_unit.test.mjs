@@ -105,16 +105,17 @@ test('DSH RC5 流式拒答：首次回合与续跑均保留错误码并写入遥
   await host.disposeAllSessions()
 })
 
-test('1. 8套Preset、10角色路由与平台感知原生工具白名单', () => {
-  assert.equal(ALL_31_MCP_TOOLS.size, 53)
+test('1. 8套Preset、8角色路由与平台感知原生工具白名单', () => {
+  assert.equal(ALL_31_MCP_TOOLS.size, 44)
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('register_question_instrument'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('upgrade_instrument_with_calibration'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('resolve_works_ticket'))
   assert.ok(ROLE_MCP_TOOLS.gw_chief.includes('chief_propose_control_action'))
-  assert.ok(ROLE_MCP_TOOLS.library_chronicler.includes('publish_living_survey'))
+  assert.ok(ROLE_MCP_TOOLS.library_chronicler.includes('export_stage3_final_delivery'))
+  assert.ok(ROLE_MCP_TOOLS.conference_chair.includes('moderate_conference_round'))
   assert.ok(ROLE_MCP_TOOLS.conference_chair.includes('submit_conference_verdict'))
 
-  // 10 角色全映射到 8 套职责极净单源 Preset（直接派生自 cordis.patch.yml）
+  // 8 角色全映射到 8 套职责极净单源 Preset（直接派生自 cordis.patch.yml）
   const winDefsList = loadBundlePresetConfigs('win32')
   const presets = winDefsList.map((d) => d.id)
   assert.equal(presets.length, 8)
@@ -122,8 +123,6 @@ test('1. 8套Preset、10角色路由与平台感知原生工具白名单', () =>
     assert.ok(presets.includes(ROLE_TO_PRESET[role]), `角色 ${role} 映射缺失`)
   }
   assert.equal(ROLE_TO_PRESET.gw_chief, 'greatwall-chief')
-  assert.equal(ROLE_TO_PRESET.logistics_coordinator, 'greatwall-db-only')
-  assert.equal(ROLE_TO_PRESET.supervisory_committee, 'greatwall-db-only')
   assert.equal(ROLE_TO_PRESET.conference_chair, 'greatwall-db-only')
   assert.equal(ROLE_TO_PRESET.library_verifier, 'greatwall-verifier')
   assert.equal(ROLE_TO_PRESET.external_surveyor, 'greatwall-external-surveyor')
@@ -133,12 +132,10 @@ test('1. 8套Preset、10角色路由与平台感知原生工具白名单', () =>
   assert.equal(resolvePlatformShellTool('win32'), 'pwsh')
   assert.equal(resolvePlatformShellTool('linux'), 'bash')
   assert.deepEqual(resolvePlatformAllowedTools('gw_chief', 'win32'), ['read', 'glob', 'grep'])
-  assert.deepEqual(resolvePlatformAllowedTools('logistics_coordinator', 'win32'), [])
-  assert.deepEqual(resolvePlatformAllowedTools('supervisory_committee', 'linux'), [])
   assert.deepEqual(resolvePlatformAllowedTools('library_chronicler', 'linux'), [])
   assert.deepEqual(resolvePlatformAllowedTools('conference_chair', 'win32'), [])
-  assert.deepEqual(resolvePlatformAllowedTools('library_verifier', 'win32'), ['read', 'glob', 'grep', 'pwsh'])
-  assert.deepEqual(resolvePlatformAllowedTools('library_verifier', 'linux'), ['read', 'glob', 'grep', 'bash'])
+  assert.deepEqual(resolvePlatformAllowedTools('library_verifier', 'win32'), ['read', 'write', 'edit', 'glob', 'grep', 'pwsh'])
+  assert.deepEqual(resolvePlatformAllowedTools('library_verifier', 'linux'), ['read', 'write', 'edit', 'glob', 'grep', 'bash'])
 
   // 声明式 Preset 插件校验：8 套均挂载 RC5 tool-executor-native；Preset 隔离域禁挂全局 compaction-basic/token-meter，explorer 禁 pruner
   const winDefs = Object.fromEntries(winDefsList.map((d) => [d.id, d]))
@@ -160,7 +157,7 @@ test('1. 8套Preset、10角色路由与平台感知原生工具白名单', () =>
     'greatwall-explorer 严禁开启 dsh-compaction-tool-result-pruner',
   )
   const verPlugins = winDefs['greatwall-verifier'].plugins
-  assert.equal(verPlugins.find((p) => p.id === 'tool-fs')?.config?.write, false)
+  assert.notEqual(verPlugins.find((p) => p.id === 'tool-fs')?.config?.write, false)
   assert.equal(verPlugins.find((p) => p.id === 'tool-pwsh')?.disabled, false)
   assert.equal(verPlugins.find((p) => p.id === 'tool-bash')?.disabled, true)
   assert.deepEqual(winDefs['greatwall-db-only'].plugins.map((p) => p.id), ['persona', 'tool-executor-native'])
@@ -169,10 +166,10 @@ test('1. 8套Preset、10角色路由与平台感知原生工具白名单', () =>
 test('2. 平台感知原生工具挂载强断言 (assertRequiredNativeTools)', () => {
   assert.doesNotThrow(() => assertRequiredNativeTools('explorer', resolvePlatformAllowedTools('explorer', 'win32'), 'win32'))
   assert.throws(() => assertRequiredNativeTools('explorer', ['read', 'write', 'bash'], 'win32'), /pwsh/)
-  assert.doesNotThrow(() => assertRequiredNativeTools('library_verifier', ['read', 'glob', 'grep', 'bash'], 'linux'))
-  assert.throws(() => assertRequiredNativeTools('library_verifier', ['read', 'write', 'pwsh'], 'win32'), /严禁挂载写工具/)
-  assert.doesNotThrow(() => assertRequiredNativeTools('logistics_coordinator', [], 'win32'))
-  assert.throws(() => assertRequiredNativeTools('supervisory_committee', ['read'], 'win32'), /纯 DB 治理/)
+  assert.doesNotThrow(() => assertRequiredNativeTools('library_verifier', ['read', 'write', 'edit', 'glob', 'grep', 'bash'], 'linux'))
+  assert.throws(() => assertRequiredNativeTools('library_verifier', ['read', 'glob', 'grep', 'bash'], 'linux'), /缺少关键原生工具/)
+  assert.doesNotThrow(() => assertRequiredNativeTools('conference_chair', [], 'win32'))
+  assert.throws(() => assertRequiredNativeTools('conference_chair', ['read'], 'win32'), /纯 DB 治理/)
   assert.throws(() => assertRequiredNativeTools('gw_chief', [], 'win32'), /缺少.*read.*glob.*grep/)
 })
 
@@ -228,16 +225,19 @@ test('3. 双隔离沙箱 Guard：探索Worktree + 动态只读遗嘱 + 空白盲
     assert.match(String(evalExp({ name: 'write', arguments: { file_path: path.join(wt1, 'cand.py') } })), /只读态/)
     assert.match(String(evalExp({ name: 'pwsh', arguments: { command: 'python cand.py' } })), /只读态/)
 
-    // 3.2 library_verifier：锁在空白盲审沙箱，允许只读与本地计算，严禁写/外网/DB/worktrees
+    // 3.2 library_verifier：v0.3.3 双区空白沙箱，submission/ 只读、reviewer_scratch/ 可写，严禁外网/DB/worktrees
+    fs.mkdirSync(path.join(blindDir, 'submission'), { recursive: true })
+    fs.mkdirSync(path.join(blindDir, 'reviewer_scratch'), { recursive: true })
     const evalVer = createSandboxCallEvaluator({
       role: 'library_verifier',
       workspaceRoot: ws,
       sandboxAbsPath: blindDir,
       protectedDirs: [pluginDataDir],
     })
-    assert.equal(evalVer({ name: 'read', arguments: { file_path: path.join(blindDir, 'artifact.py') } }), undefined)
+    assert.equal(evalVer({ name: 'read', arguments: { file_path: path.join(blindDir, 'submission', 'paper.md') } }), undefined)
+    assert.equal(evalVer({ name: 'write', arguments: { file_path: path.join(blindDir, 'reviewer_scratch', 'verify.py') } }), undefined)
     assert.equal(evalVer({ name: 'pwsh', arguments: { command: 'python -c "print(1+1)"' } }), undefined)
-    assert.match(String(evalVer({ name: 'write', arguments: { file_path: path.join(blindDir, 'x.py') } })), /SANDBOX_VIOLATION/)
+    assert.match(String(evalVer({ name: 'write', arguments: { file_path: path.join(blindDir, 'submission', 'paper.md') } })), /SANDBOX_VIOLATION/)
     assert.match(String(evalVer({ name: 'read', arguments: { file_path: path.join(wt1, 'cand.py') } })), /SANDBOX_VIOLATION/)
     assert.match(String(evalVer({ name: 'pwsh', arguments: { command: 'curl https://example.com' } })), /物理断网/)
     assert.match(String(evalVer({ name: 'pwsh', arguments: { command: 'python -c "import requests"' } })), /物理断网/)
@@ -256,10 +256,10 @@ test('3. 双隔离沙箱 Guard：探索Worktree + 动态只读遗嘱 + 空白盲
     )
     assert.match(String(evalWorks({ name: 'write', arguments: { file_path: path.join(wt1, 'cand.py') } })), /严禁修改探索者分支工作树/)
 
-    // 3.4 纯 DB 角色：拒一切原生工具，放行窄工具
-    const evalLog = createSandboxCallEvaluator({ role: 'logistics_coordinator', workspaceRoot: ws })
-    assert.match(String(evalLog({ name: 'read', arguments: { file_path: path.join(ws, 'a.txt') } })), /物理零原生工具/)
-    assert.equal(evalLog({ name: 'triage_node', arguments: {} }), undefined)
+    // 3.4 纯 DB 角色（conference_chair）：拒一切原生工具，放行窄工具
+    const evalChair = createSandboxCallEvaluator({ role: 'conference_chair', workspaceRoot: ws })
+    assert.match(String(evalChair({ name: 'read', arguments: { file_path: path.join(ws, 'a.txt') } })), /物理零原生工具/)
+    assert.equal(evalChair({ name: 'get_conference_dossier', arguments: {} }), undefined)
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
@@ -333,7 +333,7 @@ test('5. GreatwallMcpBridge 分级超时与 Python 31 窄工具实时握手冒�
     assert.equal(bridge.resolveControlTimeoutMs('control_plane/recover_heavy_jobs'), 300_000)
 
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 53)
+    assert.equal(tools.length, 44)
     const snap = await bridge.control('control_plane/schedule_snapshot', {})
     assert.equal(snap?.ok, true)
     assert.equal(snap?.data?.stage, 'STAGE1_PARSE0')
@@ -1453,7 +1453,7 @@ test('26. GreatwallMcpBridge.describeContracts 实时握手与 Node 静态契约
   try {
     const snap1 = await bridge.describeContracts()
     const pyAll = [...new Set(Object.values(snap1.role_mcp_tools || {}).flat())].sort()
-    assert.equal(snap1.tool_count, 53)
+    assert.equal(snap1.tool_count, 44)
     assert.deepEqual(pyAll, [...ALL_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.readonly_blocked_mcp_tools].sort(), [...READONLY_BLOCKED_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.long_running_mcp_tools].sort(), [...LONG_RUNNING_MCP_TOOLS].sort())
@@ -1732,7 +1732,7 @@ test('31. Phase 2B RC5 严格 JSON Schema 适配：遍历全量 47 工具 100% �
 
   try {
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 53)
+    assert.equal(tools.length, 44)
     for (const t of tools) {
       const adapted = normalizeSchemaForDsh(t.inputSchema, { toolName: t.name })
       assertRc5StrictSchema(adapted, t.name)

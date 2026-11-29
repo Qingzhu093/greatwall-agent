@@ -21,6 +21,10 @@ export const HIGH_SIGNAL_CHIEF_EVENTS = Object.freeze(new Set([
   'EXPLORER_HANDBACK',
   'HUMAN_WORKTREE_RECONCILED',
   'INTERNAL_SURVEY_ARRIVED',
+  'AMBIGUOUS_SPEC_ALERT',
+  'SATURATION_CANDIDATE',
+  'STREETLIGHT_WARNING',
+  'ANCESTOR_INVALIDATED_ALERT',
 ]))
 
 /**
@@ -64,14 +68,27 @@ export function buildChiefAnchorCard(snap, { hardCapChars, recentEvents = [], li
   if (ledger) {
     lines.push(`席位 执行=${ledger.working.length} 收尾占用=${ledger.draining.length} 停驻/人工=${ledger.hibernated_or_human.length}`)
   }
-  // 高优决策信号前置（待拍板提案 / 活跃圆桌 / 转办 / 最新高信噪比通报），确保绝不被尾部截断
+  // 高优决策信号前置（待拍板提案 / 活跃研讨会 / 题面歧义 / 转办 / 最新高信噪比通报），确保绝不被尾部截断
   if (pendingProps.length > 0) {
-    const pText = pendingProps.slice(0, 6).map((p) => `${p.proposal_id}:${p.action_type}(${p.target_id})`).join(', ')
+    const pText = pendingProps.slice(0, 6).map((p) => {
+      let diffTag = ''
+      try {
+        const pay = typeof p.payload_json === 'string' ? JSON.parse(p.payload_json || '{}') : (p.payload || {})
+        if (pay?.executive_diff_md) diffTag = ` [${String(pay.executive_diff_md).slice(0, 80)}]`
+      } catch {}
+      return `${p.proposal_id}:${p.action_type}(${p.target_id})${diffTag}`
+    }).join('; ')
     lines.push(`待拍板提案(${pendingProps.length}): ${pText}`)
   }
   if (activeWaves.length > 0) {
     const wText = activeWaves.slice(0, 4).map((w) => `${w.conference_id}:${w.question_id}[${w.status}]`).join(', ')
-    lines.push(`活跃圆桌: ${wText}`)
+    lines.push(`活跃脉冲研讨会: ${wText}`)
+  }
+  const famsAll = Array.isArray(snap.method_families) ? snap.method_families : []
+  const activeFams = famsAll.filter((f) => String(f.family_status || 'ACTIVE') === 'ACTIVE')
+  if (activeFams.length > 0 || Number(snap.open_frontier_leads_count || 0) > 0) {
+    const fTxt = activeFams.slice(0, 6).map((f) => `${f.family_id}(${f.question_id},槽${f.slot_quota ?? 1},保${f.protection_waves_left ?? 0})`).join(', ')
+    lines.push(`学派树森林(${activeFams.length}活跃,待挖前沿=${Number(snap.open_frontier_leads_count || 0)}): ${fTxt}`)
   }
   if (ledger) {
     for (const handback of (snap.handbacks || []).slice(0, 2)) {

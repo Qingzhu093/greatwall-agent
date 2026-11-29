@@ -15,6 +15,7 @@ import uuid
 from typing import Any
 
 from .control_plane.delivery_freeze import export_stage3_deliverables_v03
+from .control_plane.paper_capsule import build_deterministic_subproblem_dashboard
 from .control_plane.wave_engine import (
     append_conference_statement,
     build_wave_hard_ledger,
@@ -261,7 +262,7 @@ def tool_get_chronicler_snapshot(
         conn=conn,
         tool_name="get_chronicler_snapshot",
         question_id=qf,
-        next_step_guidance="请严守四条纪律：① <=4000 字高密度阶段总览索引；② 保留反例证据；③ Explicit Gaps 只写客观问题缺口、严禁泄露他派私有思路；④ 不直接核销悬赏。",
+        next_step_guidance="v0.3.3 综述官已从研讨会中场解耦：请按需撰写专题内参或汇编 Stage 3 终稿与不可变论文胶囊套件（严禁凭空编造未核验结论）。",
         data={
             "goal_and_completion_md": str(p0["goal_and_completion_md"]) if p0 else "",
             "required_questions": json.loads(p0["subquestions_json"]) if p0 else [],
@@ -418,6 +419,7 @@ def tool_submit_conference_statement(
     round_no: int,
     statement_md: str,
     target_node_ids: list[str] | None = None,
+    reply_to_post_nos: list[int] | None = None,
     speech_act: str = "PROPOSE_AND_SELF_AUDIT",
     unverified_ideas: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -429,6 +431,7 @@ def tool_submit_conference_statement(
         round_no=round_no,
         statement_md=statement_md,
         target_node_ids=target_node_ids,
+        reply_to_post_nos=reply_to_post_nos,
         speech_act=speech_act,
         unverified_ideas=unverified_ideas,
     )
@@ -437,7 +440,7 @@ def tool_submit_conference_statement(
         tool_name="submit_conference_statement",
         question_id="ALL",
         node_id=node_id,
-        next_step_guidance=f"第 {round_no} 轮圆桌发言已记录（会议现处于 {res['status']}）。",
+        next_step_guidance=f"第 {round_no} 轮研讨会发言（#{res.get('post_no')}）已发布至共享看板（会议现处于 {res['status']}）。",
         data=res,
     )
 
@@ -451,37 +454,45 @@ def tool_get_conference_dossier(
     enforce_role_tool_permission(conn, caller_role, "get_conference_dossier", session_id=session_id)
     conf = conn.execute("SELECT * FROM wave_conferences WHERE conference_id = ?", (str(conference_id),)).fetchone()
     if conf is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"圆桌会议 {conference_id!r} 不存在")
+        raise FailClosedError(ERR_NOT_FOUND, f"脉冲研讨会 {conference_id!r} 不存在")
     qid = str(conf["question_id"])
     hard_ledger = build_wave_hard_ledger(conn, qid)
-    sv = conn.execute(
-        "SELECT * FROM subproblem_living_surveys WHERE question_id = ? ORDER BY revision DESC LIMIT 1",
-        (qid,),
-    ).fetchone()
+    dashboard = build_deterministic_subproblem_dashboard(conn, qid)
+    board_state = json.loads(conf["board_state_json"] or "{}") if "board_state_json" in conf.keys() else {}
+    comm_json = json.loads(conf["communique_json"] or "{}") if "communique_json" in conf.keys() else {}
+    comm_public = str(conf["communique_public_md"] or "") if "communique_public_md" in conf.keys() else ""
+    st = str(conf["status"])
+    if st in ("CHAIR_MODERATION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
+        guidance = "请审阅共享看板全部自由挂帖与跟帖，调用 moderate_conference_round 选择 CONTINUE_DEBATE（定向点名 1–3 名末端追辩，至多 3 轮）或 CONVERGE_TO_COMMUNIQUE 收敛直入 ADJUDICATING。"
+    elif st == "ADJUDICATING":
+        guidance = "请对照硬账本三大件（原始判据对照卡、方法树槽位矩阵、饱和/路灯信号灯）与讨论看板，调用 submit_conference_verdict 签发三段式《研讨会公报》（含 communique_public_md、tree_mandates、node_takeaways 与 8 类标准 actions）。"
+    elif st == "FOLLOWUP_DEBATE":
+        guidance = "当前处于定向追辩轮次，等待被点名末端通过 submit_conference_statement 回复后自动返回 CHAIR_MODERATION。"
+    else:
+        guidance = f"研讨会当前状态为 {st}，请结合硬账本与确定性状态盘跟进。"
     return build_tool_receipt(
         conn=conn,
         tool_name="get_conference_dossier",
         question_id=qid,
-        next_step_guidance=(
-            "请审阅 2 轮交锋并调用 record_conference_minutes 落盘纪要。"
-            if str(conf["status"]) in ("ROUND_1_CRITIQUE", "ROUND_2_REBUTTAL")
-            else "请盯着最新《子题全局总览》中的 Explicit Gaps 谨慎调用 submit_conference_verdict 签发树结构调整单。"
-        ),
+        next_step_guidance=guidance,
         data={
             "conference": {
                 "conference_id": str(conf["conference_id"]),
                 "question_id": qid,
                 "wave_no": int(conf["wave_no"]),
-                "status": str(conf["status"]),
+                "status": st,
                 "participants": json.loads(conf["participant_nodes_json"] or "[]"),
+                "board_state": board_state,
                 "critiques_ledger": json.loads(conf["critiques_ledger_json"] or "[]"),
                 "minutes_md": conf["minutes_md"],
-                "agenda": json.loads(conf["agenda_json"]),
-                "peer_takeaways": json.loads(conf["peer_takeaways_json"]),
+                "agenda": json.loads(conf["agenda_json"] or "{}"),
+                "peer_takeaways": json.loads(conf["peer_takeaways_json"] or "{}"),
+                "communique_public_md": comm_public,
+                "communique": comm_json,
                 "linked_survey_id": conf["linked_survey_id"],
             },
             "hard_ledger": hard_ledger,
-            "latest_living_survey": dict(sv) if sv else None,
+            "deterministic_dashboard": dashboard,
         },
     )
 
@@ -539,6 +550,98 @@ def tool_record_conference_minutes(
     )
 
 
+def tool_moderate_conference_round(
+    conn: sqlite3.Connection,
+    caller_role: str,
+    session_id: str,
+    conference_id: str,
+    decision: str,
+    target_node_ids: list[str] | None = None,
+    focus_md: str = "",
+    minutes_md: str = "",
+) -> dict[str, Any]:
+    """脉冲研讨会主持人中段调度：定向点名 1–3 名末端追辩（<=3 轮）或收敛直入 ADJUDICATING。"""
+    enforce_role_tool_permission(conn, caller_role, "moderate_conference_round", session_id=session_id)
+    dec = str(decision or "").strip().upper()
+    if dec not in ("CONTINUE_DEBATE", "CONVERGE_TO_COMMUNIQUE"):
+        raise FailClosedError(ERR_INVALID_INPUT, f"非法 decision={decision!r}，须为 CONTINUE_DEBATE 或 CONVERGE_TO_COMMUNIQUE")
+    with rw_immediate_tx(conn):
+        conf = conn.execute("SELECT * FROM wave_conferences WHERE conference_id = ?", (conference_id,)).fetchone()
+        if conf is None:
+            raise FailClosedError(ERR_NOT_FOUND, f"脉冲研讨会 {conference_id!r} 不存在")
+        if str(conf["status"]) not in ("CHAIR_MODERATION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
+            raise FailClosedError(ERR_LOCKED, f"会议 {conference_id!r} 当前状态为 {conf['status']}，不可调用 moderate_conference_round")
+        participants = json.loads(conf["participant_nodes_json"] or "[]")
+        valid_node_ids = {str(p.get("node_id") or "") for p in participants if isinstance(p, dict)}
+        board_state = json.loads(conf["board_state_json"] or "{}") if "board_state_json" in conf.keys() else {}
+        if not isinstance(board_state, dict):
+            board_state = {}
+        followup_rounds = int(board_state.get("followup_rounds_used", 0) or 0)
+
+        if dec == "CONTINUE_DEBATE":
+            if followup_rounds >= 3:
+                raise FailClosedError(ERR_LOCKED, "动态追辩已达上限 3 轮，请改用 CONVERGE_TO_COMMUNIQUE 收敛进入 ADJUDICATING 签发公报")
+            targets = [str(x).strip() for x in (target_node_ids or []) if str(x).strip()]
+            targets = list(dict.fromkeys(targets))
+            if not 1 <= len(targets) <= 3:
+                raise FailClosedError(ERR_INVALID_INPUT, "CONTINUE_DEBATE 必须点名 1–3 名参会末端节点")
+            invalid = [t for t in targets if t not in valid_node_ids]
+            if invalid:
+                raise FailClosedError(ERR_INVALID_INPUT, f"点名追辩节点不在本场参会席中: {invalid}")
+            clean_focus = str(focus_md or "").strip()
+            if len(clean_focus) < 10:
+                raise FailClosedError(ERR_INVALID_INPUT, "CONTINUE_DEBATE 必须提供 >=10 字的具体核验焦点 focus_md")
+            next_round_no = 3 + followup_rounds
+            board_state["followup_rounds_used"] = followup_rounds + 1
+            board_state["current_round_no"] = next_round_no
+            board_state["pending_followup_targets"] = targets
+            board_state["responded_followup_targets"] = []
+            board_state["current_focus_md"] = clean_focus
+            history = list(board_state.get("moderation_history") or [])
+            history.append({"round_no": next_round_no, "decision": dec, "targets": targets, "focus_md": clean_focus, "at": utc_now_iso()})
+            board_state["moderation_history"] = history
+            conn.execute(
+                "UPDATE wave_conferences SET status = 'FOLLOWUP_DEBATE', board_state_json = ? WHERE conference_id = ?",
+                (json.dumps(board_state, ensure_ascii=False), conference_id),
+            )
+            return build_tool_receipt(
+                conn=conn,
+                tool_name="moderate_conference_round",
+                question_id=str(conf["question_id"]),
+                next_step_guidance=f"已开启第 {followup_rounds + 1}/3 轮定向追辩（round={next_round_no}），点名 {targets} 围绕焦点答辩后将重新唤醒主持人。",
+                data={"conference_id": str(conference_id), "status": "FOLLOWUP_DEBATE", "round_no": next_round_no, "targets": targets},
+            )
+
+        clean_min = str(minutes_md or "").strip()
+        if len(clean_min) < 20:
+            raise FailClosedError(ERR_INVALID_INPUT, "CONVERGE_TO_COMMUNIQUE 必须提供 >=20 字的会议纪要 minutes_md（无上限）")
+        takeaways: dict[str, list[dict[str, Any]]] = {nid: [] for nid in valid_node_ids if nid}
+        for stmt in json.loads(conf["critiques_ledger_json"] or "[]"):
+            if int(stmt.get("round", 0) or 0) < 2:
+                continue
+            for tid in stmt.get("target_node_ids") or []:
+                if tid in takeaways:
+                    takeaways[tid].append(stmt)
+            if stmt.get("speech_act") == "CONFIRM_TAKEAWAY" and stmt.get("node_id") in takeaways:
+                takeaways[stmt["node_id"]].append(stmt)
+        board_state["converged_at"] = utc_now_iso()
+        conn.execute(
+            """
+            UPDATE wave_conferences
+            SET minutes_md = ?, peer_takeaways_json = ?, board_state_json = ?, status = 'ADJUDICATING'
+            WHERE conference_id = ?
+            """,
+            (clean_min, json.dumps(takeaways, ensure_ascii=False), json.dumps(board_state, ensure_ascii=False), conference_id),
+        )
+    return build_tool_receipt(
+        conn=conn,
+        tool_name="moderate_conference_round",
+        question_id=str(conf["question_id"]),
+        next_step_guidance="讨论已收敛并直切 ADJUDICATING（已取消旧中场综述环节），请在下一拍调用 submit_conference_verdict 签发三段式《研讨会公报》。",
+        data={"conference_id": str(conference_id), "status": "ADJUDICATING"},
+    )
+
+
 def tool_submit_conference_verdict(
     conn: sqlite3.Connection,
     workspace_root: str,
@@ -547,13 +650,24 @@ def tool_submit_conference_verdict(
     conference_id: str,
     actions: list[dict[str, Any]],
     rationale_md: str,
+    communique_public_md: str = "",
+    tree_mandates: dict[str, Any] | None = None,
+    node_takeaways: dict[str, Any] | None = None,
+    ambiguous_spec_alert_md: str = "",
 ) -> dict[str, Any]:
     enforce_role_tool_permission(conn, caller_role, "submit_conference_verdict", session_id=session_id)
     res = submit_wave_verdict_decision(
         conn,
         workspace_root=workspace_root,
         conference_id=conference_id,
-        verdict_payload={"actions": actions, "rationale_md": rationale_md},
+        verdict_payload={
+            "actions": actions,
+            "rationale_md": rationale_md,
+            "communique_public_md": communique_public_md,
+            "tree_mandates": tree_mandates or {},
+            "node_takeaways": node_takeaways or {},
+            "ambiguous_spec_alert_md": ambiguous_spec_alert_md,
+        },
         rationale_md=rationale_md,
     )
     return build_tool_receipt(
@@ -561,9 +675,9 @@ def tool_submit_conference_verdict(
         tool_name="submit_conference_verdict",
         question_id=str(res.get("question_id") or "ALL"),
         next_step_guidance=(
-            f"宏观调整单已提交并进入 {res['status']}（提案 {res.get('proposal_id')} 待人类 2 分钟把关）。"
+            f"《研讨会公报》已签发并进入 {res['status']}（提案 {res.get('proposal_id')} 待人类把关或带补丁批复）。"
             if res.get("status") == "PENDING_HUMAN_APPROVAL"
-            else f"AUTOPILOT 低风险宏观调整单已落地完成（执行 {len(res.get('executed') or [])} 项，跳过 {len(res.get('skipped') or [])} 项）。"
+            else f"AUTOPILOT《研讨会公报》已落地完成（执行 {len(res.get('executed') or [])} 项，跳过 {len(res.get('skipped') or [])} 项）。"
         ),
         data=res,
     )

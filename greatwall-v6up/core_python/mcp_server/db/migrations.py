@@ -11,6 +11,14 @@ from .enums import ERR_STORAGE, FailClosedError
 from .schema_base import BASE_SCHEMA_SQL, STAGE1_TRIGGER_SQL
 from .schema_v031 import V031_SCHEMA_SQL
 from .schema_v032 import MINI_PAPERS_VIEW_SQL, V032_SCHEMA_SQL
+from .schema_v033 import (
+    V033_EPISTEMIC_EDGES_DDL,
+    V033_MINI_PAPERS_VIEW_SQL,
+    V033_OPEN_LEMMA_GAPS_DDL,
+    V033_SCHEMA_SQL,
+    V033_SEALED_HANDOFF_TRIGGER_SQL,
+    V033_WAVE_CONFERENCES_DDL,
+)
 from .schema_v03 import SEALED_HANDOFF_TRIGGER_SQL, V03_SCHEMA_SQL
 
 
@@ -373,7 +381,6 @@ def _migrate_v032_constraints_and_backfill(conn: sqlite3.Connection) -> None:
         ("runtime_effects", "'RUN_INTERNAL_SURVEY'", V03_SCHEMA_SQL),
         ("works_engineering_queue", "'WONTFIX'", BASE_SCHEMA_SQL),
         ("subproblem_living_surveys", "length(marginal_notes_md) <= 1500", V03_SCHEMA_SQL),
-        ("wave_conferences", "length(minutes_md) <= 6000", V03_SCHEMA_SQL),
     ):
         ddl = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()["sql"]
         if marker in ddl and (table != "lineage_nodes" or "'RETIRED'" in ddl):
@@ -437,10 +444,12 @@ def _migrate_v032_constraints_and_backfill(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_relaxed_char_limit_constraints(conn: sqlite3.Connection) -> None:
-    """幂等放宽旧库 lineage_briefings (2200/3600->5000) 与 subproblem_living_surveys (1500->4000) 字数 CHECK 约束。"""
+    """幂等放宽旧库 lineage_briefings (2200/3600/5000->8000)、internal_survey_requests (4000->16000) 与 subproblem_living_surveys (1500->4000) 字数 CHECK 约束。"""
     for tbl, old_tok, new_tok in (
-        ("lineage_briefings", "total_chars <= 2200", "total_chars <= 5000"),
-        ("lineage_briefings", "total_chars <= 3600", "total_chars <= 5000"),
+        ("lineage_briefings", "total_chars <= 2200", "total_chars <= 8000"),
+        ("lineage_briefings", "total_chars <= 3600", "total_chars <= 8000"),
+        ("lineage_briefings", "total_chars <= 5000", "total_chars <= 8000"),
+        ("internal_survey_requests", "length(report_md) <= 4000", "length(report_md) <= 16000"),
         ("subproblem_living_surveys", "total_chars <= 1500", "total_chars <= 4000"),
     ):
         row = conn.execute(
@@ -474,8 +483,195 @@ def _migrate_relaxed_char_limit_constraints(conn: sqlite3.Connection) -> None:
         _rebuild_table_without_fk(conn, _do)
 
 
+def _migrate_v033_schema_and_backfill(conn: sqlite3.Connection) -> None:
+    """v0.3.3 幂等无损热迁移：新增 tree_frontier_leads、补齐列、重建 5 张受约束表、回填存量数据并重装视图与触发器。"""
+    now = _utc_now_iso()
+    conn.executescript(V033_SCHEMA_SQL)
+
+    # 1. 幂等补齐全部 v0.3.3 增量列
+    v033_columns: dict[str, tuple[str, ...]] = {
+        "method_families": (
+            "slot_quota INTEGER NOT NULL DEFAULT 1",
+            "protection_waves_left INTEGER NOT NULL DEFAULT 1",
+            "latest_tree_mandate_md TEXT NOT NULL DEFAULT ''",
+            "donor_node_ids_json TEXT NOT NULL DEFAULT '[]'",
+        ),
+        "lineage_nodes": (
+            "active_claim_md TEXT NOT NULL DEFAULT ''",
+            "intra_merge_node_ids_json TEXT NOT NULL DEFAULT '[]'",
+            "is_pruned INTEGER NOT NULL DEFAULT 0",
+        ),
+        "lineage_dead_ends": (
+            "family_id TEXT NOT NULL DEFAULT ''",
+            "invalidates_ancestor_node_id TEXT",
+        ),
+        "review_queue": (
+            "manuscript_dir_rel_path TEXT NOT NULL DEFAULT ''",
+            "supporting_rel_paths_json TEXT NOT NULL DEFAULT '[]'",
+            "revises_review_id TEXT NOT NULL DEFAULT ''",
+            "manuscript_lineage_key TEXT NOT NULL DEFAULT ''",
+            "feedback_consumed_at TEXT",
+            "chief_audit_focus_md TEXT NOT NULL DEFAULT ''",
+        ),
+        "internal_research_ledger": (
+            "capsule_dir_abs_path TEXT NOT NULL DEFAULT ''",
+            "capsule_manifest_json TEXT NOT NULL DEFAULT '{}'",
+        ),
+        "wave_conferences": (
+            "board_state_json TEXT NOT NULL DEFAULT '{}'",
+            "communique_json TEXT NOT NULL DEFAULT '{}'",
+            "communique_public_md TEXT NOT NULL DEFAULT ''",
+        ),
+    }
+    for table, col_defs in v033_columns.items():
+        existing = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col_def in col_defs:
+            col_name = col_def.split()[0]
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_def}")
+
+    # 2. 按需无损重建受 CHECK / NOT NULL 约束的 5 张核心表 + node_interventions
+    _migrate_relaxed_char_limit_constraints(conn)
+
+    # 2a. open_lemma_gaps: blocked_node_id 改可空 + 新增 blocked_family_id / origin_review_id / created_by_source
+    gap_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'open_lemma_gaps'").fetchone()
+    gap_ddl = str(gap_row["sql"] or "") if gap_row else ""
+    if gap_ddl and ("blocked_node_id TEXT NOT NULL" in gap_ddl or "origin_review_id" not in gap_ddl or "created_by_source" not in gap_ddl):
+        _rebuild_from_schema(conn, "open_lemma_gaps", V033_OPEN_LEMMA_GAPS_DDL)
+
+    # 2b. epistemic_edges: 补齐 INTRA_TREE_MERGE 与 MOUNTED_CAPSULE
+    edge_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'epistemic_edges'").fetchone()
+    edge_ddl = str(edge_row["sql"] or "") if edge_row else ""
+    if edge_ddl and ("'INTRA_TREE_MERGE'" not in edge_ddl or "'MOUNTED_CAPSULE'" not in edge_ddl):
+        _rebuild_from_schema(conn, "epistemic_edges", V033_EPISTEMIC_EDGES_DDL)
+
+    # 2c. wave_conferences: 新状态机 + 移除硬字数截断 CHECK
+    wc_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'wave_conferences'").fetchone()
+    wc_ddl = str(wc_row["sql"] or "") if wc_row else ""
+    if wc_ddl and (
+        "'ROUND_1_OPEN_POSTS'" not in wc_ddl
+        or "length(minutes_md)" in wc_ddl
+        or "communique_public_md" not in wc_ddl
+    ):
+        _rebuild_from_schema(conn, "wave_conferences", V033_WAVE_CONFERENCES_DDL)
+
+    # 2d. node_interventions: 补齐 TIP_PRUNED / TREE_MANDATE_UPDATED / ANCESTOR_INVALIDATED_ALERT
+    ni_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'node_interventions'").fetchone()
+    ni_ddl = str(ni_row["sql"] or "") if ni_row else ""
+    if ni_ddl and "'TIP_PRUNED'" not in ni_ddl:
+        _rebuild_from_schema(conn, "node_interventions", V03_SCHEMA_SQL)
+
+    # 3. 存量数据幂等回填与清洗
+    with rw_immediate_tx(conn):
+        # 3a. 回填 lineage_dead_ends.family_id
+        conn.execute(
+            """
+            UPDATE lineage_dead_ends
+            SET family_id = COALESCE(
+                (SELECT COALESCE(n.family_id, '') FROM lineage_nodes n WHERE n.node_id = lineage_dead_ends.node_id),
+                ''
+            )
+            WHERE COALESCE(family_id, '') = ''
+            """
+        )
+
+        # 3b. 回填 review_queue.manuscript_lineage_key（默认取自身 review_id）
+        conn.execute(
+            """
+            UPDATE review_queue
+            SET manuscript_lineage_key = review_id
+            WHERE COALESCE(manuscript_lineage_key, '') = ''
+            """
+        )
+
+        # 3c. 清洗存量 L2_FAILURE_RECORD.publish_tier = ''
+        conn.execute(
+            """
+            UPDATE internal_research_ledger
+            SET publish_tier = ''
+            WHERE ledger_type = 'L2_FAILURE_RECORD' AND COALESCE(publish_tier, '') != ''
+            """
+        )
+
+        # 3d. 回填存量活跃学派树的初始 slot_quota（至少为 1 或当前在途铲子数）
+        fam_rows = conn.execute(
+            "SELECT family_id, question_id, family_status, slot_quota FROM method_families"
+        ).fetchall()
+        for frow in fam_rows:
+            fid = str(frow["family_id"])
+            if str(frow["family_status"]) == "ACTIVE":
+                active_cnt = int(
+                    conn.execute(
+                        """
+                        SELECT COUNT(*) AS c FROM lineage_nodes
+                        WHERE family_id = ? AND node_status IN ('EXPLORING', 'ACTIVE_REVISING')
+                          AND COALESCE(control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
+                        """,
+                        (fid,),
+                    ).fetchone()["c"]
+                )
+                desired_quota = max(1, int(frow["slot_quota"] or 1), active_cnt)
+                if desired_quota != int(frow["slot_quota"] or 0):
+                    conn.execute(
+                        "UPDATE method_families SET slot_quota = ? WHERE family_id = ?",
+                        (desired_quota, fid),
+                    )
+            elif str(frow["family_status"]) == "ARCHIVED" and int(frow["slot_quota"] or 0) != 0:
+                conn.execute(
+                    "UPDATE method_families SET slot_quota = 0 WHERE family_id = ?",
+                    (fid,),
+                )
+
+        # 3e. 为存量已封存但无子节点且无任何前沿记录的活跃树未剪枝末端回填初始 OPEN 前沿（幂等）
+        leaf_rows = conn.execute(
+            """
+            SELECT n.node_id, n.question_id, n.family_id, n.will_md, n.mechanism_summary
+            FROM lineage_nodes n
+            JOIN method_families f ON f.family_id = n.family_id
+            JOIN subproblem_runtime_state s ON s.question_id = n.question_id
+            WHERE f.family_status = 'ACTIVE'
+              AND n.node_status = 'SEALED'
+              AND COALESCE(n.is_pruned, 0) = 0
+              AND NOT EXISTS (SELECT 1 FROM lineage_nodes c WHERE c.parent_node_id = n.node_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM tree_frontier_leads t
+                  WHERE t.family_id = n.family_id AND t.status IN ('OPEN', 'CLAIMED')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM lineage_nodes a
+                  WHERE a.family_id = n.family_id AND a.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
+              )
+            """
+        ).fetchall()
+        for leaf in leaf_rows:
+            nid = str(leaf["node_id"])
+            lead_id = f"lead_mig_{nid}"
+            goal = str(leaf["will_md"] or leaf["mechanism_summary"] or f"承接节点 {nid} 继续深化").strip()[:2000]
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO tree_frontier_leads(
+                    lead_id, question_id, family_id, source_node_id, created_by_source,
+                    lead_kind, anchor_node_id, secondary_node_ids_json, target_review_id,
+                    goal_md, priority, status, claimed_by_node_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'companion', 'EXTEND', ?, '[]', NULL, ?, 100, 'OPEN', NULL, ?, ?)
+                """,
+                (lead_id, str(leaf["question_id"]), str(leaf["family_id"]), nid, nid, goal, now, now),
+            )
+
+    # 4. 重建视图与重装 4 条防篡改硬触发器 + 1 条纪元继承触发器
+    conn.executescript(STAGE1_TRIGGER_SQL)
+    conn.executescript(V033_SEALED_HANDOFF_TRIGGER_SQL)
+    conn.executescript(V033_MINI_PAPERS_VIEW_SQL)
+    conn.commit()
+
+    # 5. 外键完整性硬校验
+    fk_violations = conn.execute("PRAGMA foreign_key_check;").fetchall()
+    if fk_violations:
+        raise FailClosedError(ERR_STORAGE, f"v0.3.3 迁移后外键完整性校验失败: {len(fk_violations)} 条异常")
+
+
 def init_database_schema(conn: sqlite3.Connection) -> None:
-    """幂等初始化 v0.3 全量 Schema 并完成 v0.2 旧库无损迁移。"""
+    """幂等初始化 v0.3.3 全量 Schema 并完成 v0.2/v0.3 旧库无损迁移。"""
     _detect_legacy_v2_database(conn)
     conn.executescript(BASE_SCHEMA_SQL)
     conn.executescript(V03_SCHEMA_SQL)
@@ -505,7 +701,7 @@ def init_database_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE operator_runtime_slots ADD COLUMN slot_tier TEXT NOT NULL DEFAULT 'normal'")
     if "worker_exited" not in slot_columns:
         conn.execute("ALTER TABLE operator_runtime_slots ADD COLUMN worker_exited INTEGER NOT NULL DEFAULT 0")
-    conn.executescript(SEALED_HANDOFF_TRIGGER_SQL)
+    conn.executescript(V033_SEALED_HANDOFF_TRIGGER_SQL)
     # 若旧库已有内/外藏数据而新补建了 FTS5 表，先 rebuild 索引再执行 UPDATE 回填，避免 FTS5 AFTER UPDATE 触发器索引失步
     conn.execute("INSERT INTO internal_research_fts(internal_research_fts) VALUES('rebuild')")
     conn.execute("INSERT INTO external_literature_fts(external_literature_fts) VALUES('rebuild')")
@@ -513,3 +709,4 @@ def init_database_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
     conn.executescript(V032_SCHEMA_SQL)
     _migrate_v032_constraints_and_backfill(conn)
+    _migrate_v033_schema_and_backfill(conn)

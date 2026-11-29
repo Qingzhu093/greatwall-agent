@@ -58,15 +58,17 @@ export function scanLocalWorktreePublicInputs(worktreeAbsPath) {
 }
 
 export function scanReadonlyDonorMounts(worktreeAbsPath) {
-  const donorsDir = path.join(worktreeAbsPath, '.greatwall_donors')
-  if (!fs.existsSync(donorsDir)) return []
-  try {
-    return fs.readdirSync(donorsDir, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => `.greatwall_donors/${e.name}`)
-  } catch {
-    return []
+  const found = []
+  for (const dirName of ['.greatwall_donors', '.greatwall_intra_donors', '.greatwall_library']) {
+    const dir = path.join(worktreeAbsPath, dirName)
+    if (!fs.existsSync(dir)) continue
+    try {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (e.isDirectory()) found.push(`${dirName}/${e.name}`)
+      }
+    } catch {}
   }
+  return found
 }
 
 function resolveCompanionSessionId(node) {
@@ -96,7 +98,7 @@ export async function runPreSpawnBriefingWithCompanion(port, node, { signal = nu
     keepAliveAfterIdle: false,
     archiveOnComplete: false,
     signal,
-    prompt: `阶段 PRE_SPAWN：请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="PRE_SPAWN")。消化本脉 latest_wave_takeaways、退修反馈和专题综述。融合分支先读 DONOR_MANIFEST.md。自主重写五段看板，合计不超过 5000 字，调用 save_lineage_briefing。`,
+    prompt: `阶段 PRE_SPAWN：请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="PRE_SPAWN")。消化本树战略委任状、同树兄弟在途占坑图、未消费审稿反馈和本树专题综述。融合节点先读 .greatwall_donors/ 或 .greatwall_intra_donors/。自主重写五段看板，合计不超过 8000 字，调用 save_lineage_briefing 确认 active_claim_md 占坑声明。`,
   })
   return compRes
 }
@@ -205,7 +207,7 @@ ${effectiveWill || '(请直接依据工作树与客观观测核对)'}
 ### 探索者退场前黑匣子轨迹摘要
 ${latestBlackbox || '(无额外轨迹)'}
 
-请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="HANDOFF_70")，A/B 双栏和遗嘱合计不超过 5000 字，mechanism_summary 少于 100 字。有夜科学赌注时用 holiday_bet_outcome 按观测核销。成熟的阶段稿用 manuscript_submissions 非阻塞送审。调用 submit_node_handoff 封存落库。`
+请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="HANDOFF_70")，A/B 双栏和遗嘱合计不超过 8000 字，mechanism_summary 不超过 200 字。有夜科学赌注时用 holiday_bet_outcome 按观测核销。通过 tree_next_action 与 proposed_frontier_leads 管理本树前沿池，成熟论文包（papers/<slug>/）用 manuscript_submissions 异步送审。调用 submit_node_handoff 封存落库。`
 
   const runner = typeof orchestrator.resumeOrSpawnAgent === 'function'
     ? orchestrator.resumeOrSpawnAgent

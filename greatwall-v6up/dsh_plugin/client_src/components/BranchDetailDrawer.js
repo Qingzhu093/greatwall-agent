@@ -54,11 +54,18 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
     }
   }
 
-  const familyNameMap = {};
+  const familyMetaMap = {};
   for (const f of families) {
     if (f?.family_id) {
-      familyNameMap[f.family_id] = String(f.mechanism_signature || f.family_id).slice(0, 42);
+      familyMetaMap[f.family_id] = f;
     }
+  }
+  const openLeadsByFamily = {};
+  for (const lead of insp.tree_frontier_leads || []) {
+    if (String(lead.status || "") !== "OPEN") continue;
+    const fid = String(lead.family_id || "");
+    if (!openLeadsByFamily[fid]) openLeadsByFamily[fid] = [];
+    openLeadsByFamily[fid].push(lead);
   }
 
   const ACTIVE_SET = new Set(["EXPLORING", "ACTIVE_REVISING", "AWAITING_TRIAGE", "PENDING_REVIEW", "BLOCKED_L4B"]);
@@ -114,7 +121,9 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
                     }),
                     famKeys.map((fid) => {
                       const fNodes = [...famMap[fid]].sort((a, b) => Number(a.generation || 1) - Number(b.generation || 1));
-                      const famLabel = familyNameMap[fid] || fid;
+                      const famMeta = familyMetaMap[fid] || {};
+                      const famLabel = String(famMeta.mechanism_signature || fid).slice(0, 42);
+                      const fLeads = openLeadsByFamily[fid] || [];
                       return jsxs("div", {
                         className: "gw-tree-fam",
                         children: [
@@ -122,9 +131,22 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
                             className: "gw-row",
                             children: [
                               jsx("span", { style: { fontWeight: 600 }, children: `├─ ${famLabel}` }),
-                              jsx("span", { className: "gw-muted gw-mono", children: fid })
+                              jsx("span", {
+                                className: "gw-muted gw-mono",
+                                children: `${fid} · 槽${famMeta.in_flight_shovels ?? fNodes.length}/${famMeta.slot_quota ?? 1} · 前沿${fLeads.length} · 保${famMeta.protection_waves_left ?? 0}`
+                              })
                             ]
                           }),
+                          famMeta.latest_tree_mandate_md
+                            ? jsx("div", { className: "gw-muted", style: { marginBottom: "4px" }, children: `树委任状：${String(famMeta.latest_tree_mandate_md).slice(0, 120)}` })
+                            : null,
+                          fLeads.length > 0
+                            ? jsx("div", {
+                                className: "gw-muted",
+                                style: { marginBottom: "4px" },
+                                children: `待挖前沿(${fLeads.length})：${fLeads.slice(0, 2).map((l) => `[${l.lead_kind}] ${String(l.goal_md || "").slice(0, 45)}`).join(" | ")}`
+                              })
+                            : null,
                           fNodes.map((n) => {
                             const win = Math.max(1, Number(n.effective_context_window || 500000));
                             const pct = Math.min(100, Math.round((Number(n.pressure_tokens || 0) / win) * 100));
@@ -198,7 +220,7 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
                                 jsx("div", {
                                   className: "gw-muted",
                                   title: `内部节点 ID: ${n.node_id}`,
-                                  children: `水位 ${pct}% · 收据 ${obsCount} 份 · 保护期 ${n.protection_generations_left ?? 0} 代`
+                                  children: `水位 ${pct}% · 收据 ${obsCount} 份${Number(n.is_pruned || 0) ? " · 已剪枝" : ""}${n.active_claim_md ? ` · 占坑: ${String(n.active_claim_md).slice(0, 48)}` : ""}`
                                 }),
                                 jsx("div", {
                                   className: "gw-bar",

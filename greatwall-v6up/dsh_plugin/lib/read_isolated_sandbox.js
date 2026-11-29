@@ -56,8 +56,6 @@ export const SHELL_TOOL_NAMES = new Set(['pwsh', 'bash', 'shell', 'run_command']
 
 const SHELL_WRITE_RE = /(?:>|>>|\bOut-File\b|\bSet-Content\b|\bAdd-Content\b|\bNew-Item\b|\bRemove-Item\b|\bMove-Item\b|\bCopy-Item\b|\btee\b|\brm\s|\bmv\s|\bcp\s|\btouch\s|\bmkdir\s)/i
 const ZERO_NATIVE_ROLES = new Set([
-  'logistics_coordinator',
-  'supervisory_committee',
   'library_chronicler',
   'conference_chair',
 ])
@@ -132,8 +130,11 @@ export function evaluateShellCommandGuard(commandText, opts) {
   if (PROTECTED_TOKEN_RE.test(cmd)) {
     return 'SANDBOX_VIOLATION: Shell 命令严禁触及受保护数据库、隐藏校准集或外部不可变冻结资产'
   }
-  if (/\.greatwall_donors\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
-    return 'SANDBOX_VIOLATION: .greatwall_donors/ 为只读双供体参考挂载目录，严禁写入或修改'
+  if (/(?:\.greatwall_donors|\.greatwall_intra_donors|\.greatwall_library)\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
+    return 'SANDBOX_VIOLATION: .greatwall_donors/、.greatwall_intra_donors/ 与 .greatwall_library/ 为只读参考挂载目录，严禁写入或修改'
+  }
+  if (role === 'library_verifier' && /\bsubmission\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
+    return 'SANDBOX_VIOLATION: library_verifier 的 submission/ 目录为物理只读审稿区，仅允许在 reviewer_scratch/ 内写入复验脚本'
   }
   if (/\.(?:md)\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
     if (PROCESS_MD_FORBIDDEN_RE.test(cmd) || /(?:HANDOFF|AUDIT|CLOSURE|BRIEFING)\.md/i.test(cmd)) {
@@ -298,7 +299,7 @@ export function createSandboxCallEvaluator(opts) {
     }
 
     if (isWriteTool) {
-      if (role === 'gw_chief' || role === 'lineage_companion' || role === 'library_verifier') {
+      if (role === 'gw_chief' || role === 'lineage_companion') {
         return `SANDBOX_VIOLATION: ${role} 为只读角色，严禁修改磁盘文件 (${name})`
       }
       for (const pVal of extractPathValues(args)) {
@@ -309,6 +310,9 @@ export function createSandboxCallEvaluator(opts) {
     }
 
     const baseForRel = effectiveSandboxDir || opts.workspaceRoot
+    const verifierScratchCanon = (role === 'library_verifier' && sandboxCanon)
+      ? resolveCanonicalTarget(path.join(effectiveSandboxDir, 'reviewer_scratch'))
+      : ''
     const pathVals = extractPathValues(args)
     for (const pVal of pathVals) {
       if (pVal.split(/[\\/]+/).some((segment) => segment === '..')) {
@@ -316,18 +320,22 @@ export function createSandboxCallEvaluator(opts) {
       }
       const canon = resolveCanonicalTarget(pVal, baseForRel)
       const isVerifierOwnSandbox = role === 'library_verifier' && Boolean(sandboxCanon) && isInsideRoot(canon, sandboxCanon)
+      const isChiefAllowedExternalRead = role === 'gw_chief'
+        && !isWriteTool
+        && /(?:library_capsules|snapshots|eval_artifacts|frozen_deliveries)/i.test(pVal)
+        && !/(?:greatwall\.db(?:-wal|-shm)?|_hidden_calibrations|blind_sandboxes)/i.test(pVal)
       if (PROTECTED_TOKEN_RE.test(pVal)) {
         const isCalForWorks = role === 'works_engineer' && /_hidden_calibrations/i.test(pVal) && !/greatwall\.db/i.test(pVal)
-        const isFinalDeliveryForChief = role === 'gw_chief' && /final_delivery/i.test(pVal) && !/(?:greatwall\.db|_hidden|blind_sandboxes|frozen_deliveries)/i.test(pVal)
+        const isFinalDeliveryForChief = role === 'gw_chief' && /final_delivery/i.test(pVal) && !/(?:greatwall\.db|_hidden|blind_sandboxes)/i.test(pVal)
         const isDbOrHidden = /(?:greatwall\.db(?:-wal|-shm)?|_hidden_calibrations|frozen_deliveries|GREATWALL_DATA_DIR|GREATWALL_DB_PATH|GREATWALL_PLUGIN_DATA_DIR)/i.test(pVal)
-        if (!isCalForWorks && !isFinalDeliveryForChief && !(isVerifierOwnSandbox && !isDbOrHidden)) {
+        if (!isCalForWorks && !isFinalDeliveryForChief && !isChiefAllowedExternalRead && !(isVerifierOwnSandbox && !isDbOrHidden)) {
           return `SANDBOX_VIOLATION: 角色 ${role} 严禁访问受保护资产 (${pVal})`
         }
       }
       if (role !== 'works_engineer') {
         for (const prot of protectedCanons) {
           if (isVerifierOwnSandbox) continue
-          if (role === 'gw_chief' && prot === finalDeliveryCanon) continue
+          if (role === 'gw_chief' && (prot === finalDeliveryCanon || isChiefAllowedExternalRead)) continue
           if (isInsideRoot(canon, prot)) {
             return `SANDBOX_VIOLATION: 禁止访问受保护外部数据区或隐藏资产 (${pVal})`
           }
@@ -339,25 +347,37 @@ export function createSandboxCallEvaluator(opts) {
       const isSpillOnlyRead = isPureReadTool && isAllowedDshSpillRead(canon)
       const worktreeInputsCanon = sandboxCanon ? path.join(sandboxCanon, 'inputs') : ''
       const worktreeDonorsCanon = sandboxCanon ? path.join(sandboxCanon, '.greatwall_donors') : ''
+      const worktreeIntraDonorsCanon = sandboxCanon ? path.join(sandboxCanon, '.greatwall_intra_donors') : ''
+      const worktreeLibraryCanon = sandboxCanon ? path.join(sandboxCanon, '.greatwall_library') : ''
 
       if (role === 'gw_chief') {
-        // 裁决一：允许 gw_chief 只读工作区公开文件、分支 worktrees/ 与 final_delivery/，严禁越出工作区或读隐藏集/DB
-        if (!isInsideRoot(canon, wsCanon) && !isSpillOnlyRead) {
-          return `SANDBOX_VIOLATION: gw_chief 仅限只读访问当前科研工作区 (${opts.workspaceRoot}) 内文件，禁止越界 ${pVal}`
+        // v0.3.3：允许 gw_chief 只读工作区、分支 worktrees/、final_delivery/ 及外置 library_capsules/snapshots/eval_artifacts/frozen_deliveries，铁血屏蔽 DB/_hidden/blind_sandboxes
+        if (!isInsideRoot(canon, wsCanon) && !isSpillOnlyRead && !isChiefAllowedExternalRead) {
+          return `SANDBOX_VIOLATION: gw_chief 仅限只读访问当前科研工作区 (${opts.workspaceRoot}) 与授权外置科研资产，禁止越界 ${pVal}`
         }
       } else if (role === 'explorer' || role === 'lineage_companion') {
         if (isWriteTool && worktreeInputsCanon && isInsideRoot(canon, worktreeInputsCanon)) {
           return `SANDBOX_VIOLATION: ${role} 严禁修改只读公开输入挂载目录 (${pVal})`
         }
-        if (isWriteTool && worktreeDonorsCanon && isInsideRoot(canon, worktreeDonorsCanon)) {
-          return `SANDBOX_VIOLATION: ${role} 严禁修改只读双供体源码挂载目录 .greatwall_donors/ (${pVal})`
+        if (
+          isWriteTool && (
+            (worktreeDonorsCanon && isInsideRoot(canon, worktreeDonorsCanon)) ||
+            (worktreeIntraDonorsCanon && isInsideRoot(canon, worktreeIntraDonorsCanon)) ||
+            (worktreeLibraryCanon && isInsideRoot(canon, worktreeLibraryCanon))
+          )
+        ) {
+          return `SANDBOX_VIOLATION: ${role} 严禁修改只读参考/胶囊挂载目录 (${pVal})`
         }
         if ((!sandboxCanon || !isInsideRoot(canon, sandboxCanon)) && !isPublicOrSpillRead) {
           return `SANDBOX_VIOLATION: ${role} 仅限在配对隔离工作树 (${effectiveSandboxDir}) 与公开只读输入区内访问，禁止越界 ${pVal}`
         }
       } else if (role === 'library_verifier') {
-        if ((!sandboxCanon || !isInsideRoot(canon, sandboxCanon)) && !isSpillOnlyRead) {
-          return `SANDBOX_VIOLATION: library_verifier 仅限在独立空白盲审沙箱 (${effectiveSandboxDir}) 内只读跑证，禁止越界 ${pVal}`
+        if (isWriteTool) {
+          if (!verifierScratchCanon || !isInsideRoot(canon, verifierScratchCanon)) {
+            return `SANDBOX_VIOLATION: library_verifier 仅允许在 reviewer_scratch/ 内写入复验脚本，严禁修改 submission/ 或外部文件 (${pVal})`
+          }
+        } else if ((!sandboxCanon || !isInsideRoot(canon, sandboxCanon)) && !isSpillOnlyRead) {
+          return `SANDBOX_VIOLATION: library_verifier 仅限在独立双区盲审沙箱 (${effectiveSandboxDir}) 内跑证，禁止越界 ${pVal}`
         }
       } else if (role === 'works_engineer') {
         if (!isInsideRoot(canon, wsCanon) && !isPublicOrSpillRead) {

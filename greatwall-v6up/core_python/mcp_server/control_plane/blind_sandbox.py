@@ -1,4 +1,11 @@
-"""控制面子域 2：独立空白盲审沙箱的现建装填、脱敏拷入、只读锁定与审毕清理。"""
+"""控制面子域 2（v0.3.3）：双区空白盲审沙箱的现建装填、四项权限补齐、单区只读锁定与审毕清理。
+
+双区结构：
+- `submission/`（递归 0o444 只读）：paper.md、appendix/、supporting/、obs_snapshots/、observations.json、
+  cited_premises_blind.json（脱敏引用前提）、instruments_readonly/（公开仪器只读副本）、
+  composite_capsules/（组合终核子篇胶囊）、public_inputs/（绑定口径公开题面与裁决）；
+- `reviewer_scratch/`（0o755 可写）：供盲审官编写独立复验脚本与极端反例并断网运行。
+"""
 
 from __future__ import annotations
 
@@ -18,8 +25,164 @@ from ..db_schema import (
 from .workspace_sync import (
     _SENSITIVE_COMMENT_RE,
     sync_approved_public_inputs,
-    sync_public_inputs_to_worktree,
 )
+
+_TEXT_SANITIZE_EXTS = frozenset(
+    {".py", ".json", ".txt", ".md", ".yaml", ".yml", ".toml", ".csv", ".tsv", ".cfg", ".ini", ".c", ".cpp", ".h", ".rs", ".jl", ".lean", ".tex", ".sh", ".ps1"}
+)
+
+
+def _copy_sanitized_tree(src: Path, dst: Path, *, sandbox_root: Path, staged_files: list[str]) -> None:
+    if not src.is_dir():
+        return
+    for tf in sorted(src.rglob("*")):
+        if not tf.is_file() or "__pycache__" in tf.parts or tf.suffix.lower() == ".pyc":
+            continue
+        if tf.name.startswith("PUBLISHED_AS_"):
+            continue
+        rel_sub = tf.relative_to(src)
+        out_fp = dst / rel_sub
+        out_fp.parent.mkdir(parents=True, exist_ok=True)
+        if tf.suffix.lower() in _TEXT_SANITIZE_EXTS:
+            out_fp.write_text(
+                _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", tf.read_text(encoding="utf-8", errors="replace")),
+                encoding="utf-8",
+            )
+        else:
+            shutil.copy2(tf, out_fp)
+        staged_files.append(out_fp.relative_to(sandbox_root).as_posix())
+
+
+def _stage_cited_premises_blind(
+    conn: sqlite3.Connection,
+    rev: sqlite3.Row,
+    submission_dir: Path,
+    sandbox_dir: Path,
+    staged_files: list[str],
+) -> None:
+    """【补齐 1】装填脱敏引用前提 `cited_premises_blind.json`（含 declared_citations 与挂载胶囊边）。"""
+    declared = []
+    try:
+        declared = json.loads(rev["declared_citations_json"] or "[]")
+    except Exception:
+        declared = []
+    mounted = [
+        str(r["target_id"])
+        for r in conn.execute(
+            "SELECT DISTINCT target_id FROM epistemic_edges WHERE source_id = ? AND edge_type = 'MOUNTED_CAPSULE'",
+            (str(rev["source_node_id"] or ""),),
+        ).fetchall()
+    ]
+    all_ids = list(dict.fromkeys([str(x).strip() for x in [*declared, *mounted] if str(x).strip()]))
+
+    premises: list[dict[str, Any]] = []
+    for ref_id in all_ids:
+        led = conn.execute(
+            """
+            SELECT entry_id, ledger_type, l3_entry_kind, goal_coverage, title, abstract_md,
+                   exact_verified_scope_md, exact_refuted_scope_md, is_active
+            FROM internal_research_ledger WHERE entry_id = ?
+            """,
+            (ref_id,),
+        ).fetchone()
+        if led is not None:
+            premises.append(
+                {
+                    "ref_id": str(led["entry_id"]),
+                    "source": str(led["ledger_type"]),
+                    "kind": led["l3_entry_kind"],
+                    "is_active": bool(led["is_active"]),
+                    "title": _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(led["title"] or "")),
+                    "abstract_md": _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(led["abstract_md"] or "")),
+                    "exact_verified_scope_md": _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(led["exact_verified_scope_md"] or "")),
+                    "exact_refuted_scope_md": _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(led["exact_refuted_scope_md"] or "")),
+                }
+            )
+            continue
+        ext = conn.execute(
+            """
+            SELECT ref_id, title, abstract_md, exact_preconditions_md, read_depth, support_scope
+            FROM external_literature_cards WHERE ref_id = ?
+            """,
+            (ref_id,),
+        ).fetchone()
+        if ext is not None:
+            premises.append(
+                {
+                    "ref_id": str(ext["ref_id"]),
+                    "source": "EXTERNAL_R",
+                    "read_depth": str(ext["read_depth"]),
+                    "support_scope": str(ext["support_scope"]),
+                    "title": str(ext["title"] or ""),
+                    "abstract_md": str(ext["abstract_md"] or ""),
+                    "exact_preconditions_md": str(ext["exact_preconditions_md"] or ""),
+                }
+            )
+        else:
+            premises.append({"ref_id": ref_id, "source": "MISSING_OR_UNKNOWN", "warning": "引用编号未在馆藏中找到"})
+
+    fp = submission_dir / "cited_premises_blind.json"
+    fp.write_text(json.dumps(premises, ensure_ascii=False, indent=2), encoding="utf-8")
+    staged_files.append(fp.relative_to(sandbox_dir).as_posix())
+
+
+def _stage_readonly_instruments(
+    conn: sqlite3.Connection,
+    workspace_root: str,
+    question_id: str,
+    submission_dir: Path,
+    sandbox_dir: Path,
+    staged_files: list[str],
+) -> None:
+    """【补齐 2】装填本题活跃公开仪器只读副本（物理绝对隔离 _hidden_calibrations）。"""
+    ws = Path(os.path.realpath(workspace_root or ""))
+    core_root = Path(__file__).resolve().parent.parent
+    inst_dir = submission_dir / "instruments_readonly"
+    inst_dir.mkdir(parents=True, exist_ok=True)
+    rows = conn.execute(
+        """
+        SELECT instrument_id, version, question_id, instrument_role, instrument_rel_path,
+               frozen_snapshot_path, artifact_schema, health_status, default_spec_json
+        FROM instruments
+        WHERE is_active = 1 AND (question_id = ? OR question_id = 'ALL')
+        ORDER BY instrument_id, version DESC
+        """,
+        (question_id,),
+    ).fetchall()
+    catalog: list[dict[str, Any]] = []
+    for r in rows:
+        iid = str(r["instrument_id"])
+        rel_p = str(r["instrument_rel_path"] or "").strip()
+        frozen_p = str(r["frozen_snapshot_path"] or "").strip()
+        src_fp: Path | None = None
+        if frozen_p and Path(frozen_p).is_file() and "_hidden" not in frozen_p.lower():
+            src_fp = Path(frozen_p)
+        elif ws.is_dir() and rel_p and (ws / rel_p).is_file() and "_hidden" not in (ws / rel_p).as_posix().lower():
+            src_fp = ws / rel_p
+        elif rel_p and (core_root / rel_p).is_file() and "_hidden" not in (core_root / rel_p).as_posix().lower():
+            src_fp = core_root / rel_p
+
+        local_rel = None
+        if src_fp is not None:
+            dst = inst_dir / f"{iid}_v{r['version']}_{src_fp.name}"
+            shutil.copy2(src_fp, dst)
+            local_rel = dst.relative_to(sandbox_dir).as_posix()
+            staged_files.append(local_rel)
+
+        catalog.append(
+            {
+                "instrument_id": iid,
+                "version": int(r["version"]),
+                "instrument_role": str(r["instrument_role"]),
+                "artifact_schema": str(r["artifact_schema"] or "python_run"),
+                "health_status": str(r["health_status"]),
+                "default_spec": json.loads(r["default_spec_json"] or "{}"),
+                "sandbox_rel_path": local_rel,
+            }
+        )
+    cat_fp = inst_dir / "INSTRUMENT_CATALOG.json"
+    cat_fp.write_text(json.dumps(catalog, ensure_ascii=False, indent=2), encoding="utf-8")
+    staged_files.append(cat_fp.relative_to(sandbox_dir).as_posix())
 
 
 def stage_blind_review_sandbox(
@@ -28,23 +191,25 @@ def stage_blind_review_sandbox(
     workspace_root: str,
     review_id: str,
 ) -> dict[str, Any]:
-    """为 `library_verifier` 现建独立空白盲审沙箱 `blind_sandbox_<review_id>/`，仅拷贝授权脱敏材料。
-
-    支持两种模式：
-    1. 常规审稿 `rev_###`：只拷贝 A 栏文本、脱敏候选脚本/证明/反例文件及关联 `[Obs###]` JSON（严禁 B 栏/DB/隐藏集/原 Worktree）；
-    2. Stage 3 终核 `STAGE3_FINAL_AUDIT:<delivery_id>`：只读拷贝 `<workspace>/final_delivery/` 五件套及被引 L3 边界清单。
-    """
+    """为 `library_verifier` 现建双区空白盲审沙箱 `blind_sandbox_<review_id>/{submission/, reviewer_scratch/}`。"""
     paths = resolve_storage_paths(workspace_root)
     safe_rev = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(review_id))
     sandbox_dir = paths["blind_sandboxes_dir"] / f"blind_sandbox_{safe_rev}"
     if sandbox_dir.exists():
         _rmtree_force(sandbox_dir)
     sandbox_dir.mkdir(parents=True, exist_ok=True)
+    submission_dir = sandbox_dir / "submission"
+    scratch_dir = sandbox_dir / "reviewer_scratch"
+    submission_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    (scratch_dir / "README.txt").write_text(
+        "本目录为盲审官受限可写区 reviewer_scratch/：可在此编写独立验证脚本与反例测试并断网运行；submission/ 严格只读禁止修改。\n",
+        encoding="utf-8",
+    )
 
     staged_files: list[str] = []
 
     if str(review_id).startswith("STAGE3_FINAL_AUDIT:"):
-        # v0.3 防审A放B：盲审官终核强制只读外部不可变冻结目录 frozen_delivery_dir_abs_path（严禁读工作区可变 final_delivery/）
         closure = conn.execute("SELECT frozen_delivery_dir_abs_path FROM project_closure_state WHERE id = 1").fetchone()
         frozen_raw = str(closure["frozen_delivery_dir_abs_path"] or "").strip() if closure else ""
         src_delivery = Path(frozen_raw) if (frozen_raw and Path(frozen_raw).is_dir()) else None
@@ -53,12 +218,14 @@ def stage_blind_review_sandbox(
                 ERR_NOT_FOUND,
                 f"Stage 3 不可变冻结目录不存在 ({frozen_raw!r})，拒绝回退读取可变工作区目录！",
             )
-        dst = sandbox_dir / "final_delivery"
+        dst = submission_dir / "final_delivery"
         shutil.copytree(src_delivery, dst, dirs_exist_ok=True)
+        # 保留顶层兼容链接/拷贝供既有脚本读取
+        compat_dst = sandbox_dir / "final_delivery"
+        shutil.copytree(src_delivery, compat_dst, dirs_exist_ok=True)
         for fp in sorted(dst.rglob("*")):
             if fp.is_file():
                 staged_files.append(fp.relative_to(sandbox_dir).as_posix())
-        # 同时导出所有活跃 L3 的原始 exact_verified_scope_md 供核查是否夸大
         l3_rows = conn.execute(
             """
             SELECT entry_id, question_id, l3_entry_kind, goal_coverage, verified_spec_revision,
@@ -68,76 +235,71 @@ def stage_blind_review_sandbox(
             ORDER BY question_id, entry_id
             """
         ).fetchall()
-        scope_file = sandbox_dir / "verified_l3_scopes.json"
-        scope_file.write_text(
-            json.dumps([dict(r) for r in l3_rows], ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        staged_files.append("verified_l3_scopes.json")
-        _set_tree_readonly(sandbox_dir, True)
-        return {"sandbox_abs_path": str(sandbox_dir), "staged_files": staged_files, "frozen_source_dir": str(src_delivery)}
+        scope_json = json.dumps([dict(r) for r in l3_rows], ensure_ascii=False, indent=2)
+        (submission_dir / "verified_l3_scopes.json").write_text(scope_json, encoding="utf-8")
+        (sandbox_dir / "verified_l3_scopes.json").write_text(scope_json, encoding="utf-8")
+        staged_files.append("submission/verified_l3_scopes.json")
+        _set_tree_readonly(submission_dir, True)
+        _set_tree_readonly(compat_dst, True)
+        return {
+            "sandbox_abs_path": str(sandbox_dir),
+            "submission_abs_path": str(submission_dir),
+            "reviewer_scratch_abs_path": str(scratch_dir),
+            "staged_files": staged_files,
+            "frozen_source_dir": str(src_delivery),
+        }
 
     rev = conn.execute("SELECT * FROM review_queue WHERE review_id = ?", (review_id,)).fetchone()
     if rev is None:
         raise FailClosedError(ERR_NOT_FOUND, f"盲审单 {review_id!r} 不存在")
 
-    # 1. 仅写脱敏后的 A 栏手稿（绝不放 B 栏、作者 ID 或分支 ID）
+    # 1. 写入脱敏论文正文 submission/paper.md（若含总控复审焦点 chief_audit_focus_md 则置顶提示）
     col_a = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(rev["column_a_snapshot_md"] or ""))
-    (sandbox_dir / "manuscript_column_a.md").write_text(
-        f"# {rev['manuscript_title']}\n\n{col_a}\n",
-        encoding="utf-8",
-    )
+    focus_md = str(rev["chief_audit_focus_md"] or "").strip() if "chief_audit_focus_md" in rev.keys() else ""
+    focus_banner = f"> **[总控独立复审核查焦点]**\n> {focus_md}\n\n" if focus_md else ""
+    paper_content = f"# {rev['manuscript_title']}\n\n{focus_banner}{col_a}\n"
+    (submission_dir / "paper.md").write_text(paper_content, encoding="utf-8")
+    (sandbox_dir / "manuscript_column_a.md").write_text(paper_content, encoding="utf-8")
+    staged_files.append("submission/paper.md")
     staged_files.append("manuscript_column_a.md")
 
-    # 2. 拷入脱敏代码/证明/反例文件（若有）及分支 tools/（脱敏剔除敏感标识）
+    # 2. 拷入脱敏论文包 appendix/ + supporting/（或兜底拷入入口脚本 + tools/ + runs/；修复无单文件入口漏拷 tools/ Bug！）
     node = conn.execute(
         "SELECT worktree_abs_path, retained_snapshot_abs_path, candidate_rel_path FROM lineage_nodes WHERE node_id = ?",
         (rev["source_node_id"],),
     ).fetchone()
     art_rel = str(rev["artifact_rel_path"] or (node["candidate_rel_path"] if node else "") or "").strip()
-    if art_rel:
-        rev_snap_raw = (
-            str(rev["artifact_snapshot_abs_path"] or "").strip()
-            if "artifact_snapshot_abs_path" in rev.keys()
-            else ""
-        )
-        snap_raw = str(node["retained_snapshot_abs_path"] or "").strip() if node is not None else ""
-        wt_raw = str(node["worktree_abs_path"] or "").strip() if node is not None else ""
-        if rev_snap_raw and Path(rev_snap_raw).is_dir():
-            src_base = Path(rev_snap_raw)
-        elif snap_raw and Path(snap_raw).is_dir():
-            src_base = Path(snap_raw)
-        elif wt_raw:
-            src_base = Path(wt_raw)
-        else:
-            src_base = None
-        if src_base is not None and src_base.is_dir():
-            cand_src = src_base / art_rel
-            if cand_src.is_file():
-                dst = sandbox_dir / art_rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                raw = cand_src.read_text(encoding="utf-8", errors="replace")
-                dst.write_text(_SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", raw), encoding="utf-8")
-                staged_files.append(Path(art_rel).as_posix())
-            tools_src = src_base / "tools"
-            if tools_src.is_dir():
-                text_exts = {".py", ".json", ".txt", ".md", ".yaml", ".yml", ".toml", ".csv", ".cfg", ".ini"}
-                for tf in sorted(tools_src.rglob("*")):
-                    if not tf.is_file() or "__pycache__" in tf.parts or tf.suffix == ".pyc":
-                        continue
-                    rel_t = tf.relative_to(src_base)
-                    dst_t = sandbox_dir / rel_t
-                    dst_t.parent.mkdir(parents=True, exist_ok=True)
-                    if tf.suffix.lower() in text_exts:
-                        dst_t.write_text(
-                            _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", tf.read_text(encoding="utf-8", errors="replace")),
-                            encoding="utf-8",
-                        )
-                    else:
-                        shutil.copy2(tf, dst_t)
-                    staged_files.append(rel_t.as_posix())
+    paper_dir_rel = str(rev["manuscript_dir_rel_path"] or "").strip() if "manuscript_dir_rel_path" in rev.keys() else ""
+    rev_snap_raw = str(rev["artifact_snapshot_abs_path"] or "").strip() if "artifact_snapshot_abs_path" in rev.keys() else ""
+    snap_raw = str(node["retained_snapshot_abs_path"] or "").strip() if node is not None else ""
+    wt_raw = str(node["worktree_abs_path"] or "").strip() if node is not None else ""
+    src_base: Path | None = None
+    for cand in (rev_snap_raw, snap_raw, wt_raw):
+        if cand and Path(cand).is_dir():
+            src_base = Path(cand)
+            break
 
-    # 3. 拷入绑定 [Obs###] 脱敏客观收据 JSON
+    if src_base is not None:
+        pdir_src = (src_base / paper_dir_rel) if paper_dir_rel else None
+        if pdir_src is not None and pdir_src.is_dir():
+            _copy_sanitized_tree(pdir_src / "appendix", submission_dir / "appendix", sandbox_root=sandbox_dir, staged_files=staged_files)
+            _copy_sanitized_tree(pdir_src / "supporting", submission_dir / "supporting", sandbox_root=sandbox_dir, staged_files=staged_files)
+        # 无论是否声明单一 art_rel，一律兜底拷入 tools/ 与 runs/ 文本摘要
+        if art_rel and (src_base / art_rel).is_file():
+            raw_code = (src_base / art_rel).read_text(encoding="utf-8", errors="replace")
+            sanitized_code = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", raw_code)
+            for base_dst in (submission_dir / "appendix", sandbox_dir):
+                dst_art = base_dst / Path(art_rel)
+                dst_art.parent.mkdir(parents=True, exist_ok=True)
+                dst_art.write_text(sanitized_code, encoding="utf-8")
+                staged_files.append(dst_art.relative_to(sandbox_dir).as_posix())
+        if (src_base / "tools").is_dir():
+            _copy_sanitized_tree(src_base / "tools", submission_dir / "appendix" / "tools", sandbox_root=sandbox_dir, staged_files=staged_files)
+            _copy_sanitized_tree(src_base / "tools", sandbox_dir / "tools", sandbox_root=sandbox_dir, staged_files=staged_files)
+        if (src_base / "runs").is_dir() and not (submission_dir / "supporting").exists():
+            _copy_sanitized_tree(src_base / "runs", submission_dir / "supporting" / "runs", sandbox_root=sandbox_dir, staged_files=staged_files)
+
+    # 3. 拷入绑定 [Obs###] 脱敏客观收据 JSON 与冻结代码快照
     obs_ids = json.loads(rev["bound_obs_ids_json"] or "[]")
     obs_records: list[dict[str, Any]] = []
     if obs_ids:
@@ -158,7 +320,7 @@ def stage_blind_review_sandbox(
                 src = Path(r["frozen_code_snapshot_path"]).resolve()
                 if not src.is_dir() or not src.is_relative_to(paths["eval_artifacts_dir"].resolve()):
                     raise FailClosedError(ERR_NOT_FOUND, f"观测 {r['obs_id']} 的冻结代码快照缺失或越界")
-                code_snapshot = f"obs_snapshots/{r['obs_id']}"
+                code_snapshot = f"submission/obs_snapshots/{r['obs_id']}"
                 dst = sandbox_dir / code_snapshot
                 shutil.copytree(src, dst, symlinks=False)
                 staged_files.extend(
@@ -178,17 +340,23 @@ def stage_blind_review_sandbox(
                     "code_snapshot_rel_path": code_snapshot,
                 }
             )
-    (sandbox_dir / "observations.json").write_text(
-        json.dumps(obs_records, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    staged_files.append("observations.json")
+    obs_json_text = json.dumps(obs_records, ensure_ascii=False, indent=2)
+    (submission_dir / "observations.json").write_text(obs_json_text, encoding="utf-8")
+    (sandbox_dir / "observations.json").write_text(obs_json_text, encoding="utf-8")
+    staged_files.append("submission/observations.json")
 
+    # 4. 【补齐 1】脱敏引用前提 cited_premises_blind.json
+    _stage_cited_premises_blind(conn, rev, submission_dir, sandbox_dir, staged_files)
+
+    # 5. 【补齐 2】本题活跃公开仪器只读副本 instruments_readonly/
+    _stage_readonly_instruments(conn, workspace_root, str(rev["question_id"]), submission_dir, sandbox_dir, staged_files)
+
+    # 6. 【补齐 3】COMPOSITE_FULL_GOAL 挂载全部子篇完整不可变胶囊
     if rev["source_type"] == "COMPOSITE_FULL_GOAL":
-        ids = json.loads(rev["composite_entry_ids_json"])
+        ids = json.loads(rev["composite_entry_ids_json"] or "[]")
         entries = conn.execute(
             """
-            SELECT entry_id, title, exact_verified_scope_md, body_proof_or_code_md
+            SELECT entry_id, title, exact_verified_scope_md, body_proof_or_code_md, capsule_dir_abs_path
             FROM internal_research_ledger WHERE entry_id IN (SELECT value FROM json_each(?))
             ORDER BY entry_id
             """,
@@ -196,40 +364,63 @@ def stage_blind_review_sandbox(
         ).fetchall()
         if len(entries) != len(ids):
             raise FailClosedError(ERR_NOT_FOUND, "组合完备核验的子论文缺失")
-        (sandbox_dir / "composite_entries.json").write_text(
-            _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", json.dumps([dict(r) for r in entries], ensure_ascii=False)),
-            encoding="utf-8",
-        )
-        staged_files.append("composite_entries.json")
+        comp_json = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", json.dumps([dict(r) for r in entries], ensure_ascii=False))
+        (submission_dir / "composite_entries.json").write_text(comp_json, encoding="utf-8")
+        (sandbox_dir / "composite_entries.json").write_text(comp_json, encoding="utf-8")
+        staged_files.append("submission/composite_entries.json")
+        caps_dst = submission_dir / "composite_capsules"
+        for ent in entries:
+            cpath = str(ent["capsule_dir_abs_path"] or "").strip()
+            if cpath and Path(cpath).is_dir():
+                _copy_sanitized_tree(Path(cpath), caps_dst / str(ent["entry_id"]), sandbox_root=sandbox_dir, staged_files=staged_files)
 
-    # 4. 只读拷入公开题面、公开输入与手稿绑定 `spec_revision` 的《补充裁决文档》至 inputs/
-    #    （若手稿绑定旧口径 vK < latest_spec_revision，挂载历史快照 ruling_revisions/vK/，绝不把事后新裁决混进旧手稿盲审！）
+    # 7. 只读拷入公开题面与手稿绑定 spec_revision 的裁决文档
     try:
-        p0 = conn.execute(
-            "SELECT shared_inputs_json, latest_spec_revision FROM parse0_contract WHERE contract_id = 'active'"
-        ).fetchone()
+        p0 = conn.execute("SELECT shared_inputs_json FROM parse0_contract WHERE contract_id = 'active'").fetchone()
         shared_rels = json.loads(p0["shared_inputs_json"] or "[]") if p0 else []
-        latest_spec_rev = int(p0["latest_spec_revision"] or 0) if p0 else 0
     except Exception:
         shared_rels = []
-        latest_spec_rev = 0
     rev_spec = int(rev["spec_revision"] or 0) if "spec_revision" in rev.keys() else 0
     mounted_inputs = sync_approved_public_inputs(
+        workspace_root,
+        submission_dir,
+        shared_rels,
+        spec_revision=rev_spec,
+        question_id=str(rev["question_id"] or "") or None,
+    )
+    for rel_m in mounted_inputs:
+        staged_files.append(f"submission/{rel_m}")
+    # 同步兼容顶层 inputs/ 只读视图
+    sync_approved_public_inputs(
         workspace_root,
         sandbox_dir,
         shared_rels,
         spec_revision=rev_spec,
         question_id=str(rev["question_id"] or "") or None,
     )
-    staged_files.extend(mounted_inputs)
 
-    _set_tree_readonly(sandbox_dir, True)
+    # 仅锁死 submission/ 与顶层兼容文件为只读，保持 reviewer_scratch/ 可写！
+    _set_tree_readonly(submission_dir, True)
+    for top_item in sandbox_dir.iterdir():
+        if top_item.name == "reviewer_scratch":
+            continue
+        if top_item.is_file():
+            try:
+                os.chmod(top_item, 0o444)
+            except OSError:
+                pass
+        elif top_item.is_dir():
+            _set_tree_readonly(top_item, True)
 
-    return {"sandbox_abs_path": str(sandbox_dir), "staged_files": staged_files}
+    return {
+        "sandbox_abs_path": str(sandbox_dir),
+        "submission_abs_path": str(submission_dir),
+        "reviewer_scratch_abs_path": str(scratch_dir),
+        "staged_files": sorted(set(staged_files)),
+    }
 
 
 def _set_tree_readonly(root: Path, readonly: bool) -> None:
-    """轻量设置/恢复目录内文件只读属性（不触及复杂 OS ACL，跨平台零报错）。"""
     if not root.exists():
         return
     mode = 0o444 if readonly else 0o666
@@ -257,4 +448,3 @@ def cleanup_blind_review_sandbox(workspace_root: str, review_id: str) -> dict[st
     if existed:
         _rmtree_force(sandbox_dir)
     return {"cleaned": existed, "removed": existed and not sandbox_dir.exists(), "sandbox_abs_path": str(sandbox_dir)}
-

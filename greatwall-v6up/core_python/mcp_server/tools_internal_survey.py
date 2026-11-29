@@ -195,23 +195,25 @@ def tool_publish_internal_survey_report(
 ) -> dict[str, Any]:
     enforce_role_tool_permission(conn, caller_role, "publish_internal_survey_report", session_id=session_id)
     report = report_md.strip()
-    if not 200 <= len(report) <= 4000:
-        raise FailClosedError(ERR_INVALID_INPUT, f"专题综述当前 {len(report)} 字，须为 200–4000 字，请调整后重交")
+    if not 200 <= len(report) <= 16000:
+        raise FailClosedError(ERR_INVALID_INPUT, f"专题综述当前 {len(report)} 字，须为 200–16000 字，请调整后重交")
     if _DIRECTIVE.search(report):
         raise FailClosedError(ERR_INVALID_INPUT, "专题综述不应向探索者直接下达路线指令，请仅客观综合证据")
     obs_ids = list(dict.fromkeys(cited_obs_ids or []))
-    cited = set(cited_entry_ids) | set(obs_ids)
-    paragraphs = _extract_factual_paragraphs(report)
-    if cited != set(_CITATION.findall(report)) or not paragraphs or any(not _CITATION.search(para) for para in paragraphs):
-        raise FailClosedError(ERR_INVALID_INPUT, "专题综述的每段事实须标注精确编号，正文引用须与提交列表一致")
+    entry_ids = list(dict.fromkeys(cited_entry_ids or []))
+    in_text_refs = list(dict.fromkeys(_CITATION.findall(report)))
+    all_entry_refs = list(dict.fromkeys([*entry_ids, *(r for r in in_text_refs if r.startswith(("L3-", "L2-", "R")))]))
+    all_obs_refs = list(dict.fromkeys([*obs_ids, *(r for r in in_text_refs if r.startswith(("Obs", "obs_")))]))
+    if not all_entry_refs and not all_obs_refs:
+        raise FailClosedError(ERR_INVALID_INPUT, "专题综述至少须有效引用 1 条真实馆藏条目或正式观测编号")
     now = utc_now_iso()
     with rw_immediate_tx(conn):
         row = _survey_request(conn, survey_req_id)
         if row["status"] not in ("PENDING", "RUNNING"):
             raise FailClosedError(ERR_LOCKED, f"专题综述 {survey_req_id} 已结案")
         scope = row["question_id"] if row["focus_scope"] == "QUESTION_ONLY" else None
-        entries = validate_library_citations(conn, cited_entry_ids, question_id=scope)
-        for obs_id in obs_ids:
+        entries = validate_library_citations(conn, all_entry_refs, question_id=scope)
+        for obs_id in all_obs_refs:
             obs = conn.execute(
                 "SELECT question_id FROM observations WHERE obs_id = ? AND obs_status IN ('VALID_PASS','MEASURED_REJECTION','VALID_UNDECIDED')",
                 (obs_id,),
@@ -224,7 +226,7 @@ def tool_publish_internal_survey_report(
                 cited_obs_ids_json = ?, chronicler_session_id = ?, updated_at = ?, fulfilled_at = ?
             WHERE survey_req_id = ?
             """,
-            (report, json.dumps(entries), json.dumps(obs_ids), session_id, now, now, survey_req_id),
+            (report, json.dumps(entries), json.dumps(all_obs_refs), session_id, now, now, survey_req_id),
         )
         message = f"图书馆专题综述 {survey_req_id} 已送达，可调用 get_internal_survey_report 查阅。"
         target = row["requester_node_id"]

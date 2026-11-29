@@ -97,6 +97,12 @@ ALLOWED_TRIAGE_ACTIONS = frozenset(
 )
 ALLOWED_FORK_MODES = frozenset({"orthogonal", "lateral", "cross_pollinate", "synthesis", "human_seeded"})
 ALLOWED_LEMMA_GAP_STATUSES = frozenset({"OPEN", "FULFILLED", "CANCELLED"})
+ALLOWED_LEMMA_GAP_SOURCES = frozenset({"companion", "composite_verifier", "chief_human"})
+ALLOWED_LEAD_KINDS = frozenset({"EXTEND", "BACKTRACK_BRANCH", "INTRA_MERGE", "REVISE_MANUSCRIPT"})
+ALLOWED_LEAD_STATUSES = frozenset({"OPEN", "CLAIMED", "DONE", "DROPPED"})
+ALLOWED_LEAD_SOURCES = frozenset({"parse0_seed", "companion", "conference_communique", "chief_human"})
+ALLOWED_TREE_NEXT_ACTIONS = frozenset({"CONTINUE", "WAIT_FOR_LEMMA", "CONCLUDE"})
+ALLOWED_MODERATE_DECISIONS = frozenset({"CONTINUE_DEBATE", "CONVERGE_TO_COMMUNIQUE"})
 
 # ============================================================================
 # 图书馆工程、盲审与宏观大外环枚举
@@ -124,11 +130,15 @@ ALLOWED_REVIEW_SOURCE_TYPES = frozenset(
 # 裁决 3：Stage 1 新增 PARTIAL_PASS，用于主结论击穿但含已验真局部引理时直通 Stage 2 降级收编
 ALLOWED_STAGE1_VERDICTS = frozenset({"PASS", "PARTIAL_PASS", "REVISE", "REFUTED"})
 ALLOWED_FINAL_VERDICTS = frozenset({"ACCEPT", "ACCEPT_NARROWED", "REVISE", "REFUTED", "REJECT_DUPLICATE"})
-ALLOWED_CLAIMED_EDGE_TYPES = frozenset({"REQUIRED_PREMISE", "INDEPENDENT_SUPPORT", "MOTIVATING_REF"})
-ALLOWED_FACT_EDGE_TYPES = frozenset({"READ", "RETRIEVED", "USED_TOOL"})
+ALLOWED_CLAIMED_EDGE_TYPES = frozenset({"REQUIRED_PREMISE", "INDEPENDENT_SUPPORT", "MOTIVATING_REF", "INTRA_TREE_MERGE"})
+ALLOWED_FACT_EDGE_TYPES = frozenset({"READ", "RETRIEVED", "USED_TOOL", "MOUNTED_CAPSULE"})
 ALLOWED_WAVE_STATUSES = frozenset(
     {
         "ASSEMBLING",
+        "ROUND_1_OPEN_POSTS",
+        "ROUND_2_PEER_REPLIES",
+        "CHAIR_MODERATION",
+        "FOLLOWUP_DEBATE",
         "ROUND_1_CRITIQUE",
         "ROUND_2_REBUTTAL",
         "SURVEY_REFRESHING",
@@ -141,7 +151,16 @@ ALLOWED_WAVE_STATUSES = frozenset(
     }
 )
 ALLOWED_WAVE_VERDICT_ACTIONS = frozenset(
-    {"OPEN_NEW_BRANCH", "PROTECT", "SPAWN_SYNTHESIS", "HIBERNATE", "DISCRIMINATOR", "PAUSE_FOR_HUMAN", "CONVERGE_SUBPROBLEM"}
+    {
+        "SET_TREE_SLOTS",
+        "PRUNE_BRANCH_TIP",
+        "ARCHIVE_FAMILY",
+        "OPEN_NEW_TREE",
+        "SPAWN_SYNTHESIS",
+        "DISCRIMINATOR",
+        "CONVERGE_SUBPROBLEM",
+        "PAUSE_FOR_HUMAN",
+    }
 )
 
 ALLOWED_CONFERENCE_SPEECH_ACTS = frozenset({
@@ -174,7 +193,14 @@ ALLOWED_INTERVENTION_ACTIONS = frozenset(
         "HUMAN_CHAT_DETECTED",
         "CODE_RECONCILED",
         "RESUME_REQUESTED",
-        "EARLY_HANDOFF_AUTHORIZED", "ADVISOR_NOTE_SENT", "NODE_HIBERNATED", "NODE_RETIRED", "NODE_REACTIVATED",
+        "EARLY_HANDOFF_AUTHORIZED",
+        "ADVISOR_NOTE_SENT",
+        "NODE_HIBERNATED",
+        "NODE_RETIRED",
+        "NODE_REACTIVATED",
+        "TIP_PRUNED",
+        "TREE_MANDATE_UPDATED",
+        "ANCESTOR_INVALIDATED_ALERT",
     }
 )
 ALLOWED_INTERVENTION_ACTORS = frozenset({"human_ui", "control_plane", "chief_approved", "chief_direct"})

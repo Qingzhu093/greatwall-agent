@@ -1,18 +1,25 @@
 /**
- * GreatWall v0.3 宏观大外环四拍脉冲确定性驱动器（WaveConferenceRunner，裁决 5）。
+ * GreatWall v0.3.3 脉冲研讨会确定性驱动器（WaveConferenceRunner）。
  *
- * 四拍严格顺序（全程支持宿主重启断点续跑）：
- * - 第 1 拍（代码硬对账）：Python 控制面已在 `check_and_open_wave_conference` 中确定性完成；
- *   若已封存参会助手 `< 2` 名，会议直接创建为 `SURVEY_REFRESHING`，跳过第 2 拍红蓝互辩；
- * - 第 2 拍（红蓝 2 轮互辩）：Node 侧按 Round 1 -> Round 2 顺序通过 `resumeOrSpawnAgent` 唤醒
- *   已封存 `gw-comp-<node_id>`（物理撤除档案写工具，仅挂 `submit_conference_statement`），
- *   结束后唤醒 `gw-chair-<conference_id>` 调用 `record_conference_minutes` 切至 `SURVEY_REFRESHING`；
- * - 第 3 拍：零外网 `library_chronicler` 刷新总览后，会议才进入 `ADJUDICATING`；
- * - 第 4 拍（宏观拍板）：原地 `resume` 同一 `gw-chair-<conference_id>` 读最新总览调 `submit_conference_verdict`；
- * - 会后清理：所有参会已封存助手与主席会话严格按「先 `dispose()`、再 `archiveSession()`」封存。
+ * 新状态机（彻底取消旧 `SURVEY_REFRESHING` 中场综述拍，全程支持宿主重启断点续跑）：
+ * 1. `ROUND_1_OPEN_POSTS`（兼容旧 `ROUND_1_CRITIQUE`）：唤醒所有尚未发首帖的参会已封存伴随
+ *    （挂载 `SEALED_COMPANION_CONFERENCE_TOOLS` 只读 6 工具 + `conferenceId`），先跨树查馆再自由挂帖（<=6000 字）；
+ * 2. `ROUND_2_PEER_REPLIES`（兼容旧 `ROUND_2_REBUTTAL`）：全员自由跟帖互评（`reply_to_post_nos`）；
+ * 3. `CHAIR_MODERATION`：唤醒 `conference_chair`（传 `conferenceId`）审阅共享看板并调用 `moderate_conference_round`；
+ * 4. `FOLLOWUP_DEBATE`：仅唤醒 `board_state.pending_followup_targets` 中被点名末端围绕 `current_focus_md` 答辩，答毕自动回弹 `CHAIR_MODERATION`；
+ * 5. `ADJUDICATING`：原地 `resume` 同一 `gw-chair-<conference_id>` 对照硬账本三大件与讨论看板直接签发三段式《研讨会公报》（`submit_conference_verdict`）。
  * @module dsh-greatwall-v6up/orchestrator/wave_conference_runner
  */
 import { SEALED_COMPANION_CONFERENCE_TOOLS, formatNodeSessionTitle } from '../prompts.js'
+
+function safeJsonParse(raw, fallback) {
+  if (raw && typeof raw === 'object') return raw
+  try {
+    return JSON.parse(String(raw || ''))
+  } catch {
+    return fallback
+  }
+}
 
 export class WaveConferenceRunner {
   constructor(port) {
@@ -20,97 +27,179 @@ export class WaveConferenceRunner {
   }
 
   /**
-   * 根据会议当前状态推进大外环（幂等可重入，支持重启后从任意一拍继续）。
+   * 根据脉冲研讨会当前状态推进一步（幂等可重入，支持重启后从任意一拍续跑）。
    * @param {object} conf wave_conferences 表快照对象
    * @param {AbortSignal | null} signal
    */
   async advanceConference(conf, signal = null) {
     if (!conf?.conference_id) return { advanced: false, reason: 'missing_conference' }
+    if (signal?.aborted) return { advanced: false, reason: 'aborted' }
+
     const cid = String(conf.conference_id)
     const qid = String(conf.question_id || '')
     const waveNo = Number(conf.wave_no || 1)
     const status = String(conf.status || '')
     const chairSid = String(conf.chair_session_id || `gw-chair-${cid}`)
 
-    const participants = conf.participant_nodes ?? JSON.parse(conf.participant_nodes_json ?? '[]')
-    const agenda = JSON.parse(conf.agenda_json ?? '{}')
-    const ledger = JSON.parse(conf.critiques_ledger_json ?? '[]')
+    const participants = Array.isArray(conf.participant_nodes)
+      ? conf.participant_nodes
+      : safeJsonParse(conf.participant_nodes_json, [])
+    const agenda = safeJsonParse(conf.agenda_json, {})
+    const ledger = safeJsonParse(conf.critiques_ledger_json, [])
+    const boardState = safeJsonParse(conf.board_state_json, {})
     const agendaText = [
-      ...(agenda.questions ?? []), agenda.human_agenda_md, agenda.streetlight_warning,
+      ...(agenda.questions ?? []),
+      agenda.human_agenda_md,
+      agenda.streetlight_warning,
+      agenda.saturation_signal,
     ].filter(Boolean).join('\n')
 
-    const maxRounds = Math.max(2, Math.min(4, Number(agenda.discussion_rounds || 2)))
-
-    if (status === 'ROUND_1_CRITIQUE' || status === 'ROUND_2_REBUTTAL') {
-      const startRound = status === 'ROUND_1_CRITIQUE' ? 1 : 2
-      for (let roundNo = startRound; roundNo <= maxRounds; roundNo++) {
-        if (signal?.aborted) return { advanced: false, reason: 'aborted' }
-        const alreadySpoken = new Set(ledger.filter((item) => item.round === roundNo).map((item) => item.node_id))
-        const speechRules = roundNo === 1
-          ? '使用 PROPOSE_AND_SELF_AUDIT，列实证底座、自查失效范围，将未验证模块放入 unverified_ideas。'
-          : `阅读前面各轮全部发言。选择 CRITIQUE_SEAM、ENDORSE_AND_OFFER、WARN_STREETLIGHT 或 CONFIRM_TAKEAWAY。${participants.length >= 2 ? 'target_node_ids 必须点名至少一位其他参会者。' : ''}`
-        const roundResults = await Promise.all(participants.filter((p) => !alreadySpoken.has(p.node_id)).map((p) => {
-          const nid = p.node_id
-          const bid = p.branch_id
-          const compSid = p.companion_session_id || `gw-comp-${nid}`
-          return this.port.resumeOrSpawnAgent({
-            role: 'lineage_companion',
-            sessionId: compSid,
-            nodeId: nid,
-            branchId: bid,
-            questionId: qid,
-            uiLabel: formatNodeSessionTitle('lineage_companion', { questionId: qid, nodeId: nid, suffix: `圆桌W${waveNo}R${roundNo}` }),
-            shortTransaction: true,
-            archiveOnComplete: roundNo >= maxRounds,
-            allowedMcpOverride: SEALED_COMPANION_CONFERENCE_TOOLS,
-            signal,
-            prompt: `【Wave ${waveNo} 同行研讨 · 第 ${roundNo}/${maxRounds} 轮】\n${agendaText}\n以封存节点 ${nid} 代表参会。调用 get_companion_context(branch_id="${bid}", node_id="${nid}", mode="CONFERENCE_PARTICIPANT") 阅读硬账本和已提交的发言。调用 submit_conference_statement(conference_id="${cid}", node_id="${nid}", round_no=${roundNo}, ...)，最多 1200 字。${speechRules}`,
-          })
-        }))
-        if (roundResults.some((r) => r?.isAbnormalEnd)) {
-          return { advanced: false, reason: `round_${roundNo}_abnormal_end` }
-        }
+    // 1) Round 1：全员跨树查馆后自由挂首帖（<=6000 字）
+    if (status === 'ROUND_1_OPEN_POSTS' || status === 'ROUND_1_CRITIQUE') {
+      const alreadySpoken = new Set(ledger.filter((item) => Number(item.round) === 1).map((item) => item.node_id))
+      const pending = participants.filter((p) => !alreadySpoken.has(p.node_id))
+      const results = await Promise.all(pending.map((p) => {
+        const nid = p.node_id
+        const bid = p.branch_id
+        const compSid = p.companion_session_id || `gw-comp-${nid}`
+        return this.port.resumeOrSpawnAgent({
+          role: 'lineage_companion',
+          sessionId: compSid,
+          nodeId: nid,
+          branchId: bid,
+          questionId: qid,
+          conferenceId: cid,
+          uiLabel: formatNodeSessionTitle('lineage_companion', { questionId: qid, nodeId: nid, suffix: `研讨W${waveNo}R1` }),
+          shortTransaction: true,
+          archiveOnComplete: false,
+          allowedMcpOverride: SEALED_COMPANION_CONFERENCE_TOOLS,
+          signal,
+          prompt: [
+            `【脉冲研讨会 Wave ${waveNo} · 第 1 轮自由挂帖（ROUND_1_OPEN_POSTS）】`,
+            agendaText,
+            `你以封存前线末端 ${nid}（学派树 ${p.family_id || 'unknown'}）代表参会。`,
+            `1) 先调 get_companion_context(branch_id="${bid}", node_id="${nid}", mode="CONFERENCE_PARTICIPANT") 与 query_library_catalog(question_id="${qid}", node_id="${nid}")；若本子题存在他树 L3/L2 馆藏，必须先调用 get_library_entry 查阅至少 1 篇他树馆藏（跨树查卷门禁）；`,
+            `2) 随后调用 submit_conference_statement(conference_id="${cid}", node_id="${nid}", round_no=1, speech_act="PROPOSE_AND_SELF_AUDIT", statement_md="...", unverified_ideas=[...]) 发布首帖（<=6000 字）：交代实证底座、核心瓶颈、自查失效边界，并把未经验证的构想放入 unverified_ideas。`,
+          ].join('\n'),
+        })
+      }))
+      if (results.some((r) => r?.isAbnormalEnd)) {
+        return { advanced: false, reason: 'round_1_abnormal_end' }
       }
+      return { advanced: true, nextExpectedStatus: 'ROUND_2_PEER_REPLIES' }
+    }
 
-      // 上半场多轮交锋结束，由圆桌主席落盘纪要切 SURVEY_REFRESHING
+    // 2) Round 2：全员同行自由跟帖互评（reply_to_post_nos）
+    if (status === 'ROUND_2_PEER_REPLIES' || status === 'ROUND_2_REBUTTAL') {
+      const alreadySpoken = new Set(ledger.filter((item) => Number(item.round) === 2).map((item) => item.node_id))
+      const pending = participants.filter((p) => !alreadySpoken.has(p.node_id))
+      const results = await Promise.all(pending.map((p) => {
+        const nid = p.node_id
+        const bid = p.branch_id
+        const compSid = p.companion_session_id || `gw-comp-${nid}`
+        return this.port.resumeOrSpawnAgent({
+          role: 'lineage_companion',
+          sessionId: compSid,
+          nodeId: nid,
+          branchId: bid,
+          questionId: qid,
+          conferenceId: cid,
+          uiLabel: formatNodeSessionTitle('lineage_companion', { questionId: qid, nodeId: nid, suffix: `研讨W${waveNo}R2` }),
+          shortTransaction: true,
+          archiveOnComplete: false,
+          allowedMcpOverride: SEALED_COMPANION_CONFERENCE_TOOLS,
+          signal,
+          prompt: [
+            `【脉冲研讨会 Wave ${waveNo} · 第 2 轮同行自由跟帖（ROUND_2_PEER_REPLIES）】`,
+            agendaText,
+            `请调用 get_companion_context(branch_id="${bid}", node_id="${nid}", mode="CONFERENCE_PARTICIPANT") 阅读全部第 1 轮挂帖（含帖号 #post_no），并按需查馆交叉核对。`,
+            `随后调用 submit_conference_statement(conference_id="${cid}", node_id="${nid}", round_no=2, reply_to_post_nos=[...], target_node_ids=[...], speech_act="CRITIQUE_SEAM|ENDORSE_AND_OFFER|WARN_STREETLIGHT|CONFIRM_TAKEAWAY", statement_md="...") 提交 <=6000 字跟帖，直击接口缝隙、跨树嫁接机会或反路灯警示。`,
+          ].join('\n'),
+        })
+      }))
+      if (results.some((r) => r?.isAbnormalEnd)) {
+        return { advanced: false, reason: 'round_2_abnormal_end' }
+      }
+      return { advanced: true, nextExpectedStatus: 'CHAIR_MODERATION' }
+    }
+
+    // 3) 主持人中段调度：定向点名 1–3 名末端追辩（<=3 轮）或收敛直入 ADJUDICATING
+    if (status === 'CHAIR_MODERATION') {
+      const used = Number(boardState.followup_rounds_used || 0)
       await this.port.resumeOrSpawnAgent({
         role: 'conference_chair',
         sessionId: chairSid,
         questionId: qid,
-        uiLabel: `[圆桌主席] ${qid} Wave ${waveNo} 纪要`,
+        conferenceId: cid,
+        uiLabel: `[研讨会主持] ${qid} Wave ${waveNo} 调度`,
         shortTransaction: false,
         archiveOnComplete: false,
         signal,
-        prompt: `【宏观大外环 Wave ${waveNo} · 上半场纪要】请调用 get_conference_dossier(conference_id="${cid}") 审阅本波代码硬账本与全部 ${maxRounds} 轮同行发言，提炼证据共识、接口风险与承重缺口，调用 record_conference_minutes(conference_id="${cid}", minutes_md="...") 提交不超过 6000 字的纪要以触发综述官刷新《子题全局总览》。`,
+        prompt: [
+          `【脉冲研讨会 Wave ${waveNo} · 主持人中段调度（CHAIR_MODERATION，已追辩 ${used}/3 轮）】`,
+          `请调用 get_conference_dossier(conference_id="${cid}") 审阅硬账本三大件、确定性状态盘与共享看板全部帖子。`,
+          used < 3
+            ? `若关键接口冲突或跨树嫁接细节尚未厘清，调用 moderate_conference_round(conference_id="${cid}", decision="CONTINUE_DEBATE", target_node_ids=[1~3个末端], focus_md="...") 点名定向追辩；若信息已充分，调用 moderate_conference_round(conference_id="${cid}", decision="CONVERGE_TO_COMMUNIQUE", minutes_md="...") 直接收敛进入 ADJUDICATING。`
+            : `追辩轮次已达上限 3/3，请直接调用 moderate_conference_round(conference_id="${cid}", decision="CONVERGE_TO_COMMUNIQUE", minutes_md="...") 收敛进入 ADJUDICATING 签发公报。`,
+        ].join('\n'),
       })
-      return { advanced: true, nextExpectedStatus: 'SURVEY_REFRESHING' }
+      return { advanced: true, nextExpectedStatus: 'FOLLOWUP_OR_ADJUDICATING' }
     }
 
-    // 第 3 拍总览发布后圆桌才能进入 ADJUDICATING。
-    if (status === 'SURVEY_REFRESHING') {
-      await this.port.spawnAndRunAgent({
-        role: 'library_chronicler',
-        questionId: qid,
-        uiLabel: `[综述终稿官] ${qid} Wave ${waveNo} 总览`,
-        shortTransaction: true,
-        archiveOnComplete: true,
-        signal,
-        prompt: `【宏观大外环 Wave ${waveNo} · 第 3 拍刷新总览】请调用 get_chronicler_snapshot(question_id="${qid}", conference_id="${cid}")，结合硬账本、圆桌纪要与全量已审 L3/L2，调用 publish_living_survey(question_id="${qid}", conference_id="${cid}", ...) 发布不超过 4000 字核心四栏。第四栏只录承重缺口，边缘争议移入独立 marginal_notes_md 附栏。`,
-      })
-      return { advanced: true, nextExpectedStatus: 'ADJUDICATING' }
+    // 4) 定向追辩轮次：仅唤醒被点名的 1–3 名末端围绕 focus_md 答辩
+    if (status === 'FOLLOWUP_DEBATE') {
+      const curRound = Number(boardState.current_round_no || 3)
+      const pendingTargets = Array.isArray(boardState.pending_followup_targets) ? boardState.pending_followup_targets : []
+      const respondedSet = new Set(Array.isArray(boardState.responded_followup_targets) ? boardState.responded_followup_targets : [])
+      const focusMd = String(boardState.current_focus_md || '请围绕主持人点名焦点给出实证回应。')
+      const partByNode = new Map(participants.map((p) => [p.node_id, p]))
+      const todo = pendingTargets.filter((nid) => !respondedSet.has(nid) && partByNode.has(nid))
+
+      const results = await Promise.all(todo.map((nid) => {
+        const p = partByNode.get(nid)
+        const bid = p.branch_id
+        const compSid = p.companion_session_id || `gw-comp-${nid}`
+        return this.port.resumeOrSpawnAgent({
+          role: 'lineage_companion',
+          sessionId: compSid,
+          nodeId: nid,
+          branchId: bid,
+          questionId: qid,
+          conferenceId: cid,
+          uiLabel: formatNodeSessionTitle('lineage_companion', { questionId: qid, nodeId: nid, suffix: `追辩W${waveNo}R${curRound}` }),
+          shortTransaction: true,
+          archiveOnComplete: false,
+          allowedMcpOverride: SEALED_COMPANION_CONFERENCE_TOOLS,
+          signal,
+          prompt: [
+            `【脉冲研讨会 Wave ${waveNo} · 定向追辩第 ${curRound} 轮（FOLLOWUP_DEBATE）】`,
+            `主持人点名焦点：\n${focusMd}`,
+            `请调用 get_companion_context(branch_id="${bid}", node_id="${nid}", mode="CONFERENCE_PARTICIPANT") 查看最新讨论看板，再调用 submit_conference_statement(conference_id="${cid}", node_id="${nid}", round_no=${curRound}, speech_act="CRITIQUE_SEAM|ENDORSE_AND_OFFER|WARN_STREETLIGHT|CONFIRM_TAKEAWAY", reply_to_post_nos=[...], statement_md="...") 精准回应（<=6000 字）。`,
+          ].join('\n'),
+        })
+      }))
+      if (results.some((r) => r?.isAbnormalEnd)) {
+        return { advanced: false, reason: `followup_${curRound}_abnormal_end` }
+      }
+      return { advanced: true, nextExpectedStatus: 'CHAIR_MODERATION' }
     }
 
-    // 第 4 拍：原地 resume 同一 gw-chair-<conference_id> 读最新总览后签发 6 类宏观调整单
+    // 5) 最终拍板：原地 resume 同一 gw-chair-<conference_id> 签发三段式《研讨会公报》
     if (status === 'ADJUDICATING') {
       await this.port.resumeOrSpawnAgent({
         role: 'conference_chair',
         sessionId: chairSid,
         questionId: qid,
-        uiLabel: `[圆桌主席] ${qid} Wave ${waveNo} 拍板`,
+        conferenceId: cid,
+        uiLabel: `[研讨会主持] ${qid} Wave ${waveNo} 签发公报`,
         shortTransaction: true,
         archiveOnComplete: true,
         signal,
-        prompt: `【宏观大外环 Wave ${waveNo} · 第 4 拍宏观拍板】综述官已刷新最新《子题全局总览》！请先调用 get_conference_dossier(conference_id="${cid}") 仔细研读 latest_living_survey 中的 Explicit Gaps 与各分支保护期状态，然后调用 submit_conference_verdict(conference_id="${cid}", actions=[...], rationale_md="...") 使用 action_type 签发宏观调整单。按需点名跨脉供体与嫁接目标，或选择组合核验、饱和止盈。尊重成长保护期。`,
+        prompt: [
+          `【脉冲研讨会 Wave ${waveNo} · 签发三段式《研讨会公报》（ADJUDICATING）】`,
+          `请先调用 get_conference_dossier(conference_id="${cid}") 核对三大硬账本件（原始判据对照卡、方法树槽位矩阵、饱和与路灯信号灯）与确定性状态盘，再调用 submit_conference_verdict(conference_id="${cid}", communique_public_md="...", tree_mandates={...}, node_takeaways={...}, actions=[...], rationale_md="...") 签发公报。`,
+          `严守四道 Pre-flight 硬门禁：总槽位 sum(slot_quota) <= M、保护期内与开会后新出 L3 树禁归档、禁复活 ARCHIVED 死树、真跨树合体双亲不同树、饱和收敛排他。`,
+        ].join('\n'),
       })
       return { advanced: true, nextExpectedStatus: 'COMPLETED_OR_PENDING_HUMAN' }
     }

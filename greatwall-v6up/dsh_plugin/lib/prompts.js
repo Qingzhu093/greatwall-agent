@@ -21,17 +21,16 @@ export const ROLE_EFFORT_MAP = Object.freeze({
   external_surveyor: 'medium',
   lineage_companion: 'medium',
   works_engineer: 'medium',
-  logistics_coordinator: 'low',
-  supervisory_committee: 'low',
 })
 
 export const ROLE_MCP_TOOLS = Object.freeze(Object.fromEntries(
   Object.entries(contracts.role_mcp_tools).map(([role, tools]) => [role, Object.freeze(tools)]),
 ))
 
-/** 已封存伴随助手进入圆桌参会态时的只读窄工具子集（物理卸载全部档案写工具）。 */
+/** 已封存伴随助手进入研讨会参会态时的只读窄工具子集（物理卸载全部档案写与发起综述工具）。 */
 export const SEALED_COMPANION_CONFERENCE_TOOLS = Object.freeze([
   'get_companion_context',
+  'read_lineage_graph',
   'get_living_survey',
   'query_library_catalog',
   'get_library_entry',
@@ -46,12 +45,12 @@ export function resolvePlatformShellTool(platform = process.platform) {
 }
 
 /**
- * 平台感知的 10 角色原生 DSH 工具允许清单：
+ * 平台感知的 8 角色原生 DSH 工具允许清单：
  * - `explorer` / `works_engineer`: 读写 fs + search + 平台 Shell
- * - `library_verifier`: 只读 fs + search + 平台 Shell（挂载独立空白盲审沙箱）
+ * - `library_verifier`: 只读 submission/ + 受限可写 reviewer_scratch/ + 平台 Shell
  * - `lineage_companion` / `gw_chief`: 只读 fs + search
  * - `external_surveyor`: 仅 web_search / web_fetch（唯一联网，零本地 fs 防院内泄露）
- * - `library_chronicler` / `conference_chair` / `logistics_coordinator` / `supervisory_committee`: `[]`（物理 0 原生工具）
+ * - `library_chronicler` / `conference_chair`: `[]`（物理 0 原生工具）
  */
 export function resolvePlatformAllowedTools(role, platform = process.platform) {
   const shell = resolvePlatformShellTool(platform)
@@ -60,7 +59,7 @@ export function resolvePlatformAllowedTools(role, platform = process.platform) {
     case 'works_engineer':
       return ['read', 'write', 'edit', 'read_image', 'glob', 'grep', shell]
     case 'library_verifier':
-      return ['read', 'glob', 'grep', shell]
+      return ['read', 'write', 'edit', 'glob', 'grep', shell]
     case 'lineage_companion':
     case 'gw_chief':
       return ['read', 'glob', 'grep']
@@ -68,8 +67,6 @@ export function resolvePlatformAllowedTools(role, platform = process.platform) {
       return ['web_search', 'web_fetch']
     case 'library_chronicler':
     case 'conference_chair':
-    case 'logistics_coordinator':
-    case 'supervisory_committee':
     default:
       return []
   }
@@ -83,13 +80,11 @@ export const ROLE_SHORT_LABELS = Object.freeze({
   gw_chief: '科研总控',
   explorer: '探索',
   lineage_companion: '伴随',
-  logistics_coordinator: '后勤总管',
   external_surveyor: '对外采编',
   library_chronicler: '综述终稿官',
-  conference_chair: '圆桌主席',
+  conference_chair: '研讨会主席',
   library_verifier: '图书馆盲审',
   works_engineer: '科研仪器科',
-  supervisory_committee: '监察委员会',
 })
 
 export function formatNodeSessionTitle(role, { questionId = '', branchId = '', nodeId = '', suffix = '' } = {}) {

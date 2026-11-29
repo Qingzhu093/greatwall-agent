@@ -19,6 +19,8 @@ from typing import Any
 
 from .control_plane.blind_sandbox import stage_blind_review_sandbox
 from .control_plane.delivery_freeze import finalize_stage3_closure_on_verifier_accept
+from .control_plane.effects_outbox import enqueue_runtime_effect
+from .control_plane.paper_capsule import freeze_l3_paper_capsule
 from .control_plane.scheduler_rules import check_stage2_closure_gate_data
 from .control_plane.subproblem_locks import (
     evaluate_subproblem_locks,
@@ -123,6 +125,31 @@ def tool_get_blind_manuscript(
     )
 
 
+def _maybe_record_verifier_ambiguous_alert(
+    conn: sqlite3.Connection, *, question_id: str, review_id: str, alert_md: str, now: str
+) -> str | None:
+    clean = str(alert_md or "").strip()
+    if len(clean) < 5:
+        return None
+    aid = f"ca_{uuid.uuid4().hex[:10]}"
+    conn.execute(
+        """
+        INSERT INTO compliance_alerts(alert_id, stage, status, blocking_questions_json, notes, created_at)
+        VALUES (?, 'AMBIGUOUS_SPEC_ALERT', 'ALERT_AMBIGUOUS_SPEC', ?, ?, ?)
+        """,
+        (aid, json.dumps([question_id], ensure_ascii=False), f"[library_verifier:{review_id}] {clean[:2000]}", now),
+    )
+    enqueue_runtime_effect(
+        conn,
+        effect_key=f"ambig_alert:{aid}",
+        kind="NOTIFY_CHIEF",
+        target_type="PROJECT",
+        target_id="gw-chief",
+        payload={"event_type": "AMBIGUOUS_SPEC_ALERT", "alert_id": aid, "question_id": question_id, "review_id": review_id, "notes": clean[:1000]},
+    )
+    return aid
+
+
 def tool_submit_stage1_blind_ledger(
     conn: sqlite3.Connection,
     caller_role: str,
@@ -135,6 +162,7 @@ def tool_submit_stage1_blind_ledger(
     revision_or_refutation_reason: str | None = None,
     exact_refuted_scope_md: str | None = None,
     exploit_ticket_payload: dict[str, Any] | None = None,
+    ambiguous_spec_alert_md: str = "",
 ) -> dict[str, Any]:
     """锁定 Stage 1 不可逆 Evidence Ledger，按 PASS / PARTIAL_PASS / REVISE / REFUTED 分流。"""
     enforce_role_tool_permission(conn, caller_role, "submit_stage1_blind_ledger", session_id=session_id)
@@ -178,6 +206,9 @@ def tool_submit_stage1_blind_ledger(
             exploit_tid = enqueue_exploit_ticket_if_present(
                 conn, question_id=question_id, review_id=review_id, exploit_ticket_payload=exploit_ticket_payload, now=now
             )
+            ambig_aid = _maybe_record_verifier_ambiguous_alert(
+                conn, question_id=question_id, review_id=review_id, alert_md=ambiguous_spec_alert_md, now=now
+            )
         msg = (
             "Stage 1 盲审账本已锁定为 PARTIAL_PASS（主结论有缺口但局部引理严密）！请立即调 get_unblinded_manuscript_and_peers 进入 Stage 2 裁定 ACCEPT_NARROWED 同事务收编 L3+L2。"
             if sv == "PARTIAL_PASS"
@@ -188,7 +219,7 @@ def tool_submit_stage1_blind_ledger(
             tool_name="submit_stage1_blind_ledger",
             question_id=question_id,
             next_step_guidance=msg,
-            data={"review_id": review_id, "stage1_verdict": sv, "rigor_score": rigor_score, "review_status": "STAGE2_UNBLIND", "exploit_ticket_id": exploit_tid},
+            data={"review_id": review_id, "stage1_verdict": sv, "rigor_score": rigor_score, "review_status": "STAGE2_UNBLIND", "exploit_ticket_id": exploit_tid, "ambiguous_spec_alert_id": ambig_aid},
         )
 
     if sv == "REVISE":
@@ -430,6 +461,8 @@ def tool_submit_stage2_unblind_verdict(
     reviewer_comment_md: str = "",
     tags: list[str] | None = None,
     confirmed_citations: list[str] | None = None,
+    ambiguous_spec_alert_md: str = "",
+    workspace_root: str = "",
 ) -> dict[str, Any]:
     """Stage 2 终判与 Stage 3 不可变冻结目录一步原子终签。"""
     enforce_role_tool_permission(conn, caller_role, "submit_stage2_unblind_verdict", session_id=session_id)
@@ -545,10 +578,7 @@ def tool_submit_stage2_unblind_verdict(
         if score is not None or (rigor is not None and fv in ("ACCEPT", "ACCEPT_NARROWED", "REJECT_DUPLICATE")):
             validate_review_score(field, score)
     composite = rev["source_type"] == "COMPOSITE_FULL_GOAL"
-    reduction_percentages = re.findall(r"(?<![\d.+−-])(\d+(?:\.\d+)?)\s*[%％]", cross_draft_comparison_notes)
-    substantial_reduction = is_equivalent_reduction and any(20 <= float(p) <= 100 for p in reduction_percentages)
-    if novelty_score is not None and novelty_score <= 3 and not substantial_reduction:
-        fv = "REJECT_DUPLICATE"
+    # v0.3.3：废除 novelty<=3 机械强改 REJECT_DUPLICATE 与 20% 正则抠字，由盲审官在 Stage 2 深度翻卷后显式裁决
     if fv == "REJECT_DUPLICATE":
         with rw_immediate_tx(conn):
             require_unclosed_stage2(conn, review_id)
@@ -641,17 +671,17 @@ def tool_submit_stage2_unblind_verdict(
         raise FailClosedError(ERR_INVALID_INPUT, "PARTIAL_PASS 须使用 ACCEPT_NARROWED 录用局部结论")
     if significance_score is not None and significance_score <= 4:
         ptier_u = "MARGINAL_NOTE"
-    if ptier_u == "BASELINE_UPDATE" and significance_score is not None and significance_score < 7:
-        raise FailClosedError(ERR_INVALID_INPUT, "BASELINE_UPDATE 要求 significance_score >= 7")
     if composite and (fv != "ACCEPT" or cov_u != "FULL_GOAL" or ptier_u == "MARGINAL_NOTE"):
         raise FailClosedError(ERR_INVALID_INPUT, "组合完备稿录用须通过完整目标核验（ACCEPT、FULL_GOAL）")
-    overall = round(0.40 * rigor + 0.25 * novelty_score + 0.35 * significance_score, 1) if rigor is not None else None
+    overall = round(0.40 * rigor + 0.25 * novelty_score + 0.35 * significance_score, 1) if (rigor is not None and novelty_score is not None and significance_score is not None) else None
 
     if (fv == "ACCEPT_NARROWED" or bool(is_equivalent_reduction)) and cov_u == "FULL_GOAL":
         raise FailClosedError(
             ERR_INVALID_INPUT,
             "防伪完成硬护栏：ACCEPT_NARROWED 或 is_equivalent_reduction=true 严禁标为 FULL_GOAL！请设为 PARTIAL_OR_LEMMA 或 EQUIVALENT_REDUCTION。",
         )
+    if cov_u == "FULL_GOAL" and ptier_u == "MARGINAL_NOTE":
+        ptier_u = "BASELINE_UPDATE"
 
     clean_title = str(title or "").strip()
     clean_abs = str(abstract_md or "").strip()
@@ -698,16 +728,35 @@ def tool_submit_stage2_unblind_verdict(
         )
 
         entry_id = next_prefixed_id(conn, "internal_research_ledger", "entry_id", "L3-")
+        capsule_dir_abs = ""
+        capsule_manifest_obj: dict[str, Any] = {}
+        if workspace_root:
+            capsule_dir_abs, capsule_manifest_obj = freeze_l3_paper_capsule(
+                conn,
+                workspace_root=workspace_root,
+                review_row=rev,
+                entry_id=entry_id,
+                title=clean_title,
+                abstract_md=clean_abs,
+                exact_verified_scope_md=clean_scope,
+                body_proof_or_code_md=str(rev["column_a_snapshot_md"] or ""),
+                rigor_score=rigor,
+                novelty_score=novelty_score,
+                significance_score=significance_score,
+                overall_score=overall,
+                reviewer_comment_md=reviewer_comment_md,
+            )
+
         conn.execute(
             """
             INSERT INTO internal_research_ledger(
                 entry_id, question_id, ledger_type, l3_entry_kind, goal_coverage, l2_category,
                 title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md,
-                body_proof_or_code_md, bound_obs_ids_json, verified_review_id,
-                verified_spec_revision, publish_tier, is_active, created_at,
+                body_proof_or_code_md, bound_obs_ids_json, capsule_dir_abs_path, capsule_manifest_json,
+                verified_review_id, verified_spec_revision, publish_tier, is_active, created_at,
                 author_node_id, author_branch_id, author_family_id, tags_json, cited_entries_json,
                 rigor_score, novelty_score, significance_score, overall_score, reviewer_comment_md
-            ) VALUES (?, ?, 'L3_VERIFIED', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, 'L3_VERIFIED', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 entry_id,
@@ -720,6 +769,8 @@ def tool_submit_stage2_unblind_verdict(
                 clean_refuted or None,
                 str(rev["column_a_snapshot_md"] or ""),
                 json.dumps(bound_obs, ensure_ascii=False),
+                capsule_dir_abs,
+                json.dumps(capsule_manifest_obj, ensure_ascii=False),
                 review_id,
                 rev_spec,
                 ptier_u,
@@ -797,6 +848,9 @@ def tool_submit_stage2_unblind_verdict(
         exploit_tid = enqueue_exploit_ticket_if_present(
             conn, question_id=qid, review_id=review_id, exploit_ticket_payload=exploit_ticket_payload, now=now
         )
+        ambig_aid = _maybe_record_verifier_ambiguous_alert(
+            conn, question_id=qid, review_id=review_id, alert_md=ambiguous_spec_alert_md, now=now
+        )
 
     # 锁一即刻停派检查（FULL_GOAL 且匹配子题生效口径时立刻停派同题并入队 DRAIN）
     lock_eval = evaluate_subproblem_locks(conn, question_id=qid)
@@ -807,6 +861,7 @@ def tool_submit_stage2_unblind_verdict(
         question_id=qid,
         next_step_guidance=(
             f"审稿单 {review_id} 终判 {fv}，已入库 {entry_id} ({kind_u}/{cov_u}/{ptier_u}, v{rev_spec})"
+            + (f" 并固化不可变胶囊 {capsule_dir_abs}" if capsule_dir_abs else "")
             + (f" 与失灵边界 {created_narrowed_l2_id}" if created_narrowed_l2_id else "")
             + (f"，核销并唤醒 {len(woken_gaps)} 条悬赏缺口" if woken_gaps else "")
             + "。"
@@ -815,6 +870,8 @@ def tool_submit_stage2_unblind_verdict(
             "review_id": review_id,
             "final_verdict": fv,
             "created_l3_id": entry_id,
+            "capsule_dir_abs_path": capsule_dir_abs,
+            "capsule_manifest": capsule_manifest_obj,
             "created_narrowed_l2_id": created_narrowed_l2_id,
             "l3_entry_kind": kind_u,
             "goal_coverage": cov_u,
@@ -823,6 +880,7 @@ def tool_submit_stage2_unblind_verdict(
             "verified_spec_revision": rev_spec,
             "fulfilled_gaps": woken_gaps,
             "exploit_ticket_id": exploit_tid,
+            "ambiguous_spec_alert_id": ambig_aid,
             "subproblem_lock_eval": lock_eval.get("evaluated", []),
         },
     )
@@ -870,8 +928,9 @@ def tool_propose_salvaged_lemma(
             INSERT INTO review_queue(
                 review_id, question_id, source_node_id, source_type, proposer_session_id,
                 review_status, manuscript_title, spec_revision, column_a_snapshot_md, column_b_snapshot_md,
-                bound_obs_ids_json, artifact_rel_path, sanitized_code_diff_md, created_at, updated_at
-            ) VALUES (?, ?, ?, 'AUDITOR_SALVAGED_LEMMA', ?, 'STAGE1_BLIND', ?, ?, ?, ?, ?, ?, '', ?, ?)
+                bound_obs_ids_json, artifact_rel_path, artifact_snapshot_abs_path,
+                manuscript_lineage_key, non_blocking, sanitized_code_diff_md, created_at, updated_at
+            ) VALUES (?, ?, ?, 'AUDITOR_SALVAGED_LEMMA', ?, 'STAGE1_BLIND', ?, ?, ?, ?, ?, ?, ?, ?, 1, '', ?, ?)
             """,
             (
                 rev_id,
@@ -884,6 +943,8 @@ def tool_propose_salvaged_lemma(
                 str(column_b_scope_notes_md or "").strip(),
                 json.dumps(clean_obs, ensure_ascii=False),
                 node["candidate_rel_path"],
+                node["retained_snapshot_abs_path"],
+                rev_id,
                 now,
                 now,
             ),

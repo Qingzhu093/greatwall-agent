@@ -356,16 +356,18 @@ window.__ModuleLoader__.load({
 		            ? jsx("div", { className: "gw-muted", children: emptyProposalHint })
 		            : proposals.map((p) => {
 		                const actionLabelMap = {
-		                  APPROVE_WAVE_VERDICT: "圆桌波次裁决",
+		                  APPROVE_WAVE_VERDICT: "研讨会公报批复",
 		                  AMEND_RULING_DRAFT: "改题升版裁定",
 		                  AUTHORIZE_PARTIAL_DELIVERY: "授权部分结题",
 		                  ADVANCE_EPOCH: "推进新纪元归档",
 		                };
 		                const titleZh = actionLabelMap[p.action_type] || p.action_type;
 		                let waveActions = [];
+		                let execDiffMd = "";
 		                try {
 		                  const parsed = typeof p.payload_json === "string" ? JSON.parse(p.payload_json || "{}") : (p.payload || {});
 		                  if (Array.isArray(parsed?.actions)) waveActions = parsed.actions;
+		                  if (parsed?.executive_diff_md) execDiffMd = String(parsed.executive_diff_md);
 		                } catch {}
 		                return jsxs("div", {
 		                  className: "gw-item",
@@ -377,20 +379,24 @@ window.__ModuleLoader__.load({
 		                        jsx("span", { className: "gw-badge gw-b-warn", children: p.proposal_id })
 		                      ]
 		                    }),
+		                    execDiffMd
+		                      ? jsx("div", { className: "gw-summary", style: { fontWeight: 600, marginTop: "4px" }, children: execDiffMd })
+		                      : null,
 		                    waveActions.length > 0
 		                      ? jsx("ul", {
 		                          style: { margin: "4px 0 6px 16px", padding: 0 },
 		                          children: waveActions.map((act, idx) => {
-		                            const targetTag = act.node_id
-		                              ? ` · ${act.node_id}`
-		                              : (act.branch_id
-		                                  ? ` · ${act.branch_id}`
-		                                  : (act.primary_donor_node_id && act.secondary_donor_node_id
-		                                      ? ` · ${act.primary_donor_node_id}+${act.secondary_donor_node_id}`
-		                                      : (act.source_node_id ? ` · ${act.source_node_id}` : "")));
-		                            const detailTxt = act.synthesis_goal_md || act.description || act.gap_directive_md || act.mandate || act.note || act.reason || act.rationale || act.mechanism_signature || "";
+		                            const kind = act.type || act.action_type || act.action || "ACTION";
+		                            const targetTag = act.family_id
+		                              ? ` · ${act.family_id}${act.slot_quota != null ? `(槽${act.slot_quota})` : ""}`
+		                              : (act.node_id || act.target_node_id
+		                                  ? ` · ${act.node_id || act.target_node_id}`
+		                                  : (act.primary_node_id && act.secondary_node_id
+		                                      ? ` · ${act.primary_node_id}+${act.secondary_node_id}`
+		                                      : (act.mode || act.convergence_mode ? ` · ${act.mode || act.convergence_mode}` : "")));
+		                            const detailTxt = act.synthesis_goal_md || act.seed_goal_md || act.description || act.summary_md || act.reason || act.rationale_md || act.mechanism_signature || "";
 		                            return jsx("li", {
-		                              children: `${act.action}${targetTag}${detailTxt ? `：${String(detailTxt).slice(0, 120)}` : ""}`
+		                              children: `${kind}${targetTag}${detailTxt ? `：${String(detailTxt).slice(0, 120)}` : ""}`
 		                            }, `${p.proposal_id}-act-${idx}`);
 		                          })
 		                        })
@@ -432,25 +438,38 @@ window.__ModuleLoader__.load({
 		          }),
 		          l3List.length === 0
 		            ? jsx("div", { className: "gw-muted", children: "尚无通过两阶段独立盲审的 L3 条目。" })
-		            : l3List.slice(0, 8).map((item) =>
-		                jsxs("div", {
+		            : l3List.slice(0, 8).map((item) => {
+		                let capCount = 0;
+		                try {
+		                  const man = typeof item.capsule_manifest_json === "string" ? JSON.parse(item.capsule_manifest_json || "{}") : (item.capsule_manifest || {});
+		                  if (Array.isArray(man?.files)) capCount = man.files.length;
+		                } catch {}
+		                return jsxs("div", {
 		                  className: "gw-item",
 		                  children: [
 		                    jsxs("div", {
 		                      className: "gw-row",
 		                      children: [
-		                        jsx("strong", { className: "gw-mono", children: `${item.entry_id} (${item.question_id}/v${item.verified_spec_revision || 0})` }),
-		                        jsx("span", {
-		                          className: stateBadgeClass(item.goal_coverage === "FULL_GOAL" ? "STOPPED_SOLVED" : "INFO"),
-		                          children: `${item.goal_coverage || item.l3_entry_kind}${item.publish_tier === "VERIFIED_INCREMENTAL" ? " · 归档" : " · 基线"}`
+		                        jsx("strong", { className: "gw-mono", children: `${item.entry_id} (${item.question_id}/v${item.verified_spec_revision || 0}${item.author_family_id ? ` · ${item.author_family_id}` : ""})` }),
+		                        jsxs("div", {
+		                          className: "gw-actions",
+		                          children: [
+		                            item.capsule_dir_abs_path
+		                              ? jsx("span", { className: "gw-badge gw-b-ok", title: item.capsule_dir_abs_path, children: `胶囊(${capCount || "已固化"})` })
+		                              : null,
+		                            jsx("span", {
+		                              className: stateBadgeClass(item.goal_coverage === "FULL_GOAL" ? "STOPPED_SOLVED" : "INFO"),
+		                              children: `${item.goal_coverage || item.l3_entry_kind}${item.publish_tier === "MARGINAL_NOTE" ? " · 边缘" : (item.publish_tier === "VERIFIED_INCREMENTAL" ? " · 增量" : " · 基线")}`
+		                            })
+		                          ]
 		                        })
 		                      ]
 		                    }),
 		                    jsx("div", { children: item.title }),
 		                    jsx("div", { className: "gw-muted", children: String(item.exact_verified_scope_md || item.abstract_md || "").slice(0, 180) })
 		                  ]
-		                }, item.entry_id)
-		              )
+		                }, item.entry_id);
+		              })
 		        ]
 		      })
 		    ]
@@ -548,7 +567,10 @@ window.__ModuleLoader__.load({
 		                      className: "gw-row",
 		                      children: [
 		                        jsx("strong", { className: "gw-mono", children: `${g.gap_id} (${g.question_id})` }),
-		                        jsx("span", { className: "gw-badge gw-b-warn", children: `阻塞节点 ${g.blocked_node_id}` })
+		                        jsx("span", {
+		                          className: "gw-badge gw-b-warn",
+		                          children: g.blocked_node_id ? `阻塞节点 ${g.blocked_node_id}` : `来源 ${g.created_by_source || "composite/chief"}`
+		                        })
 		                      ]
 		                    }),
 		                    jsx("div", { children: g.formal_statement_md })
@@ -560,11 +582,19 @@ window.__ModuleLoader__.load({
 		      jsxs("div", {
 		        className: "gw-card",
 		        children: [
-		          jsx("div", { className: "gw-card-hd", children: `宏观大外环圆桌会议 (${waves.length})` }),
+		          jsx("div", { className: "gw-card-hd", children: `脉冲研讨会看板与《研讨会公报》流 (${waves.length})` }),
 		          waves.length === 0
-		            ? jsx("div", { className: "gw-muted", children: "尚未触发波次圆桌会议。" })
-		            : waves.slice(0, 6).map((w) =>
-		                jsxs("div", {
+		            ? jsx("div", { className: "gw-muted", children: "尚未触发脉冲研讨会。" })
+		            : waves.slice(0, 6).map((w) => {
+		                let boardPosts = [];
+		                let followupUsed = 0;
+		                try {
+		                  const bs = typeof w.board_state_json === "string" ? JSON.parse(w.board_state_json || "{}") : (w.board_state || {});
+		                  boardPosts = Array.isArray(bs.posts) ? bs.posts : [];
+		                  followupUsed = Number(bs.followup_rounds_used || 0);
+		                } catch {}
+		                const commText = String(w.communique_public_md || w.minutes_md || "").trim();
+		                return jsxs("div", {
 		                  className: "gw-item",
 		                  children: [
 		                    jsxs("div", {
@@ -574,28 +604,29 @@ window.__ModuleLoader__.load({
 		                        jsx("span", { className: stateBadgeClass(w.status), children: w.status })
 		                      ]
 		                    }),
-		                    w.minutes_md
+		                    jsx("div", { className: "gw-muted", children: `看板帖数 ${boardPosts.length} · 动态追辩 ${followupUsed}/3 轮` }),
+		                    commText
 		                      ? jsxs("div", {
 		                          children: [
 		                            jsx("div", {
 		                              className: "gw-summary",
-		                              children: expandedWaves[w.conference_id] || String(w.minutes_md).length <= 180
-		                                ? String(w.minutes_md)
-		                                : `${String(w.minutes_md).slice(0, 180)}…`
+		                              children: expandedWaves[w.conference_id] || commText.length <= 220
+		                                ? commText
+		                                : `${commText.slice(0, 220)}…`
 		                            }),
-		                            String(w.minutes_md).length > 180
+		                            commText.length > 220
 		                              ? jsx("button", {
 		                                  className: "gw-link-btn",
 		                                  onClick: () => setExpandedWaves((prev) => ({ ...prev, [w.conference_id]: !prev[w.conference_id] })),
-		                                  children: expandedWaves[w.conference_id] ? "收起纪要" : "展开完整纪要"
+		                                  children: expandedWaves[w.conference_id] ? "收起公报" : "展开完整公报"
 		                                })
 		                              : null
 		                          ]
 		                        })
 		                      : null
 		                  ]
-		                }, w.conference_id)
-		              )
+		                }, w.conference_id);
+		              })
 		        ]
 		      })
 		    ]
@@ -659,11 +690,18 @@ window.__ModuleLoader__.load({
 		    }
 		  }
 
-		  const familyNameMap = {};
+		  const familyMetaMap = {};
 		  for (const f of families) {
 		    if (f?.family_id) {
-		      familyNameMap[f.family_id] = String(f.mechanism_signature || f.family_id).slice(0, 42);
+		      familyMetaMap[f.family_id] = f;
 		    }
+		  }
+		  const openLeadsByFamily = {};
+		  for (const lead of insp.tree_frontier_leads || []) {
+		    if (String(lead.status || "") !== "OPEN") continue;
+		    const fid = String(lead.family_id || "");
+		    if (!openLeadsByFamily[fid]) openLeadsByFamily[fid] = [];
+		    openLeadsByFamily[fid].push(lead);
 		  }
 
 		  const ACTIVE_SET = new Set(["EXPLORING", "ACTIVE_REVISING", "AWAITING_TRIAGE", "PENDING_REVIEW", "BLOCKED_L4B"]);
@@ -719,7 +757,9 @@ window.__ModuleLoader__.load({
 		                    }),
 		                    famKeys.map((fid) => {
 		                      const fNodes = [...famMap[fid]].sort((a, b) => Number(a.generation || 1) - Number(b.generation || 1));
-		                      const famLabel = familyNameMap[fid] || fid;
+		                      const famMeta = familyMetaMap[fid] || {};
+		                      const famLabel = String(famMeta.mechanism_signature || fid).slice(0, 42);
+		                      const fLeads = openLeadsByFamily[fid] || [];
 		                      return jsxs("div", {
 		                        className: "gw-tree-fam",
 		                        children: [
@@ -727,9 +767,22 @@ window.__ModuleLoader__.load({
 		                            className: "gw-row",
 		                            children: [
 		                              jsx("span", { style: { fontWeight: 600 }, children: `├─ ${famLabel}` }),
-		                              jsx("span", { className: "gw-muted gw-mono", children: fid })
+		                              jsx("span", {
+		                                className: "gw-muted gw-mono",
+		                                children: `${fid} · 槽${famMeta.in_flight_shovels ?? fNodes.length}/${famMeta.slot_quota ?? 1} · 前沿${fLeads.length} · 保${famMeta.protection_waves_left ?? 0}`
+		                              })
 		                            ]
 		                          }),
+		                          famMeta.latest_tree_mandate_md
+		                            ? jsx("div", { className: "gw-muted", style: { marginBottom: "4px" }, children: `树委任状：${String(famMeta.latest_tree_mandate_md).slice(0, 120)}` })
+		                            : null,
+		                          fLeads.length > 0
+		                            ? jsx("div", {
+		                                className: "gw-muted",
+		                                style: { marginBottom: "4px" },
+		                                children: `待挖前沿(${fLeads.length})：${fLeads.slice(0, 2).map((l) => `[${l.lead_kind}] ${String(l.goal_md || "").slice(0, 45)}`).join(" | ")}`
+		                              })
+		                            : null,
 		                          fNodes.map((n) => {
 		                            const win = Math.max(1, Number(n.effective_context_window || 500000));
 		                            const pct = Math.min(100, Math.round((Number(n.pressure_tokens || 0) / win) * 100));
@@ -803,7 +856,7 @@ window.__ModuleLoader__.load({
 		                                jsx("div", {
 		                                  className: "gw-muted",
 		                                  title: `内部节点 ID: ${n.node_id}`,
-		                                  children: `水位 ${pct}% · 收据 ${obsCount} 份 · 保护期 ${n.protection_generations_left ?? 0} 代`
+		                                  children: `水位 ${pct}% · 收据 ${obsCount} 份${Number(n.is_pruned || 0) ? " · 已剪枝" : ""}${n.active_claim_md ? ` · 占坑: ${String(n.active_claim_md).slice(0, 48)}` : ""}`
 		                                }),
 		                                jsx("div", {
 		                                  className: "gw-bar",
@@ -925,6 +978,8 @@ window.__ModuleLoader__.load({
 		  if (!snap.operator_plane) return jsx("div", { className: "gw-card gw-muted", children: "签署课题后可查看与调整运行安排。" });
 
 		  const states = snap.subproblem_runtime_state || [];
+		  const families = data?.inspector?.method_families || [];
+		  const openLeadsCount = (data?.inspector?.tree_frontier_leads || []).filter((l) => l.status === "OPEN").length;
 		  const nodes = (data?.inspector?.lineage_nodes || []).filter((n) =>
 		    ["EXPLORING", "ACTIVE_REVISING", "BLOCKED_L4B", "RETIRED"].includes(n.node_status));
 		  const ledger = snap.operator_slot_ledger || {};
@@ -1000,6 +1055,39 @@ window.__ModuleLoader__.load({
 		                children: states.map((q) => jsx("li", {
 		                  children: `${q.question_id} · ${q.dispatch_state} · ${q.dispatch_policy} · 优先级 ${q.priority_weight} · 分支上限 ${q.max_active_branches}`,
 		                }, q.question_id)),
+		              }),
+		        ],
+		      }),
+
+		      // 1b. 学派树森林槽位速览（v0.3.3 多游标学派树）
+		      jsxs("div", {
+		        className: "gw-card",
+		        children: [
+		          jsxs("div", {
+		            className: "gw-card-hd",
+		            children: [
+		              jsx("span", { children: `学派树森林与前沿池 (${families.length} 树 · ${openLeadsCount} 待挖前沿)` }),
+		            ],
+		          }),
+		          families.length === 0
+		            ? jsx("div", { className: "gw-muted", children: "尚无学派树记录。" })
+		            : jsx("ul", {
+		                children: families.slice(0, 12).map((f) => jsxs("li", {
+		                  children: [
+		                    `${f.question_id} · ${f.family_id} [${f.family_status}] · 铲子 ${f.in_flight_shovels || 0}/${f.slot_quota ?? 1} · 前沿 ${f.open_frontier_leads_count || 0} · 保护 ${f.protection_waves_left ?? 0} 波 `,
+		                    f.family_status === "ACTIVE"
+		                      ? jsxs("span", {
+		                          children: [
+		                            button("+1槽", () => cmd("family_manage", { details: { family_id: f.family_id, mode: "set_slots", slot_quota: Number(f.slot_quota ?? 1) + 1 } })),
+		                            " ",
+		                            Number(f.slot_quota ?? 1) > 0
+		                              ? button("-1槽", () => cmd("family_manage", { details: { family_id: f.family_id, mode: "set_slots", slot_quota: Math.max(0, Number(f.slot_quota ?? 1) - 1) } }))
+		                              : null,
+		                          ],
+		                        })
+		                      : button("重激活", () => cmd("family_manage", { details: { family_id: f.family_id, mode: "reactivate", slot_quota: 1 } })),
+		                  ],
+		                }, f.family_id)),
 		              }),
 		        ],
 		      }),

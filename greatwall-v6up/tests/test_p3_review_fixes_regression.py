@@ -71,16 +71,13 @@ class TestP3ReviewFixesRegression(unittest.TestCase):
         )
 
     def _make_branch(self, fid: str = "fam_reg") -> tuple[str, str, Path]:
-        self.assertTrue(
-            self._call(
-                "register_method_family", "logistics_coordinator", "sl",
-                question_id="Q1", family_id=fid,
-                mechanism_signature="核心机理", orthogonal_contrast="基线",
-            )["ok"]
-        )
-        b = self._call(
-            "fork_branch", "logistics_coordinator", "sl",
-            question_id="Q1", fork_mode="orthogonal", target_family_id=fid,
+        from core_python.mcp_server.tools_operator import tool_chief_seed_branch
+        b = tool_chief_seed_branch(
+            self.conn, "gw_chief", "gw-chief-test", str(self.ws),
+            question_id="Q1", family_signature=f"核心机理 {fid}",
+            blueprint_md=f"围绕 {fid} 开展首代实证与基线验证蓝图。",
+            orthogonal_contrast="基线", slot_quota=1,
+            human_rpc_id=f"rpc_p3_{fid}",
         )
         self.assertTrue(b["ok"], b)
         return b["data"]["branch_id"], b["data"]["node_id"], Path(b["data"]["worktree_abs_path"])
@@ -124,22 +121,27 @@ class TestP3ReviewFixesRegression(unittest.TestCase):
         _write_file(wt / "tools" / "util.py", "def helper():\n    return 42\n")
         _write_file(wt / "solve.py", "from tools.util import helper\nprint(helper())\n")
 
-        self.assertTrue(
-            self._call(
-                "submit_node_handoff", "lineage_companion", "sc",
-                node_id=nid, branch_id=bid, question_id="Q1",
-                mechanism_summary="完备构造", evidence_grade="ARTIFACT_ONLY",
-                column_a_facts_md="已验证 solve.py 与 tools/util.py",
-                column_b_hypothesis_md="无额外未证假设",
-                will_md="可直接送审", obs_ids=[], dead_ends=[],
-                candidate_rel_path="solve.py", is_empty_crash=False,
-            )["ok"]
+        ho2 = self._call(
+            "submit_node_handoff", "lineage_companion", "sc",
+            node_id=nid, branch_id=bid, question_id="Q1",
+            mechanism_summary="完备构造", evidence_grade="ARTIFACT_ONLY",
+            column_a_facts_md="已验证 solve.py 与 tools/util.py",
+            column_b_hypothesis_md="无额外未证假设",
+            will_md="可直接送审", obs_ids=[], dead_ends=[],
+            candidate_rel_path="solve.py", is_empty_crash=False,
+            manuscript_submissions=[{
+                "title": "Q1 完整定理投稿",
+                "abstract_md": "已验证 solve.py 与 tools/util.py 构造完整。",
+                "claim_and_proof_md": "完整构造与可执行复现脚本 solve.py + tools/util.py 均已核验无误。",
+                "exact_scope_md": "Q1 全域",
+                "bound_obs_ids": [],
+                "artifact_rel_path": "solve.py",
+                "declared_citations": [],
+                "tags": ["FULL_GOAL"],
+            }],
         )
-        rid = self._call(
-            "triage_node", "logistics_coordinator", "sl",
-            node_id=nid, assigned_family_id="fam_reg", triage_level="LEVEL_1",
-            action="SUBMIT_BLIND_REVIEW", rationale="送审",
-        )["data"]["created_review_id"]
+        self.assertTrue(ho2["ok"], ho2)
+        rid = ho2["data"]["created_lemma_review_ids"][0]
         self._call("get_blind_manuscript", "library_verifier", "sv1", review_id=rid)
         self._call(
             "submit_stage1_blind_ledger", "library_verifier", "sv1",
@@ -649,21 +651,26 @@ def evaluate(artifact, spec, tier="official"):
             self.conn.execute("UPDATE parse0_contract SET subquestions_json = '[\"Q1\", \"Q2\"]'")
         b1, n1, wt1 = self._make_branch("fam_s3_q1")
         _write_file(wt1 / "q1_solve.py", "print('q1')\n")
-        self.assertTrue(
-            self._call(
-                "submit_node_handoff", "lineage_companion", "sc",
-                node_id=n1, branch_id=b1, question_id="Q1",
-                mechanism_summary="Q1完整解", evidence_grade="ARTIFACT_ONLY",
-                column_a_facts_md="推导完整并产出 q1_solve.py", column_b_hypothesis_md="无",
-                will_md="可直接送审", obs_ids=[], dead_ends=[],
-                candidate_rel_path="q1_solve.py", is_empty_crash=False,
-            )["ok"]
+        ho8 = self._call(
+            "submit_node_handoff", "lineage_companion", "sc",
+            node_id=n1, branch_id=b1, question_id="Q1",
+            mechanism_summary="Q1完整解", evidence_grade="ARTIFACT_ONLY",
+            column_a_facts_md="推导完整并产出 q1_solve.py", column_b_hypothesis_md="无",
+            will_md="可直接送审", obs_ids=[], dead_ends=[],
+            candidate_rel_path="q1_solve.py", is_empty_crash=False,
+            manuscript_submissions=[{
+                "title": "Q1 完整定理投稿",
+                "abstract_md": "推导完整并产出可执行脚本 q1_solve.py。",
+                "claim_and_proof_md": "完整推导并产出独立可运行的 q1_solve.py 验证脚本。",
+                "exact_scope_md": "Q1 全域",
+                "bound_obs_ids": [],
+                "artifact_rel_path": "q1_solve.py",
+                "declared_citations": [],
+                "tags": ["FULL_GOAL"],
+            }],
         )
-        rid = self._call(
-            "triage_node", "logistics_coordinator", "sl",
-            node_id=n1, assigned_family_id="fam_s3_q1", triage_level="LEVEL_1",
-            action="SUBMIT_BLIND_REVIEW", rationale="送审",
-        )["data"]["created_review_id"]
+        self.assertTrue(ho8["ok"], ho8)
+        rid = ho8["data"]["created_lemma_review_ids"][0]
         self._call("get_blind_manuscript", "library_verifier", "sv1", review_id=rid)
         self._call(
             "submit_stage1_blind_ledger", "library_verifier", "sv1",

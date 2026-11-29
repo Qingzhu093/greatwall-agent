@@ -236,43 +236,63 @@ test('v0.3-6: WaveConferenceRunner 四拍圆桌（封存伴随零写权唤醒 Ro
 
   const runner = new WaveConferenceRunner(fakePort)
 
-  // 第 2 拍：2 名已封存伴随按 Round 1 -> Round 2 唤醒，物理仅挂 SEALED_COMPANION_CONFERENCE_TOOLS，随后主席落纪要
-  const res2 = await runner.advanceConference({
+  // 第 1 拍：ROUND_1_OPEN_POSTS 唤醒 2 名已封存伴随，物理仅挂 SEALED_COMPANION_CONFERENCE_TOOLS
+  const res1 = await runner.advanceConference({
     conference_id: 'wc_q1_1',
     question_id: 'Q1',
     wave_no: 1,
-    status: 'ROUND_1_CRITIQUE',
+    status: 'ROUND_1_OPEN_POSTS',
     participant_nodes: [
-      { node_id: 'node_a', branch_id: 'b_a', companion_session_id: 'gw-comp-node_a' },
-      { node_id: 'node_b', branch_id: 'b_b', companion_session_id: 'gw-comp-node_b' },
+      { node_id: 'node_a', branch_id: 'b_a', family_id: 'fam_a', companion_session_id: 'gw-comp-node_a' },
+      { node_id: 'node_b', branch_id: 'b_b', family_id: 'fam_b', companion_session_id: 'gw-comp-node_b' },
     ],
     chair_session_id: 'gw-chair-wc_q1_1',
   })
-  assert.equal(res2.advanced, true)
-  assert.equal(res2.nextExpectedStatus, 'SURVEY_REFRESHING')
+  assert.equal(res1.advanced, true)
+  assert.equal(res1.nextExpectedStatus, 'ROUND_2_PEER_REPLIES')
 
   const compCalls = trace.filter((x) => x.role === 'lineage_companion')
-  assert.equal(compCalls.length, 4, '2 名参会助手 × 2 轮交锋 = 4 次唤醒')
-  for (const [idx, c] of compCalls.entries()) {
+  assert.equal(compCalls.length, 2, 'Round 1 应唤醒 2 名参会封存伴随')
+  for (const c of compCalls) {
     assert.deepEqual(c.allowedMcpOverride.sort(), [...SEALED_COMPANION_CONFERENCE_TOOLS].sort(), '封存伴随参会必须物理撤除写工具')
     assert.ok(!c.allowedMcpOverride.includes('submit_node_handoff'))
     assert.ok(!c.allowedMcpOverride.includes('save_lineage_briefing'))
-    assert.equal(c.archiveOnComplete, idx >= 2, 'Round 1 保持解档供 Round 2 续谈，Round 2 会后必须归档伴随会话')
+    assert.equal(c.archiveOnComplete, false, 'Round 1 保持解档供 Round 2 / 追辩续谈')
   }
-  assert.ok(trace.some((x) => x.role === 'conference_chair' && x.sessionId === 'gw-chair-wc_q1_1'))
 
-  // 第 3 拍（或单分支跳过第 2 拍直入 SURVEY_REFRESHING）：零外网 library_chronicler 刷新总览
+  // 第 2 拍：CHAIR_MODERATION 唤醒主持人调度（彻底取消旧 SURVEY_REFRESHING 中场综述拍）
   trace.length = 0
-  const res3 = await runner.advanceConference({
+  const resMod = await runner.advanceConference({
     conference_id: 'wc_q1_1',
     question_id: 'Q1',
     wave_no: 1,
-    status: 'SURVEY_REFRESHING',
+    status: 'CHAIR_MODERATION',
+    board_state_json: JSON.stringify({ followup_rounds_used: 0, posts: [] }),
+    chair_session_id: 'gw-chair-wc_q1_1',
   })
-  assert.equal(res3.nextExpectedStatus, 'ADJUDICATING')
-  assert.equal(trace[0].role, 'library_chronicler')
+  assert.equal(resMod.nextExpectedStatus, 'FOLLOWUP_OR_ADJUDICATING')
+  assert.equal(trace[0].role, 'conference_chair')
+  assert.equal(trace[0].sessionId, 'gw-chair-wc_q1_1')
 
-  // 第 4 拍：原地 resume 同一主席会话拍板并归档
+  // 第 3 拍：FOLLOWUP_DEBATE 仅唤醒被点名末端
+  trace.length = 0
+  const resFu = await runner.advanceConference({
+    conference_id: 'wc_q1_1',
+    question_id: 'Q1',
+    wave_no: 1,
+    status: 'FOLLOWUP_DEBATE',
+    participant_nodes: [
+      { node_id: 'node_a', branch_id: 'b_a', family_id: 'fam_a', companion_session_id: 'gw-comp-node_a' },
+      { node_id: 'node_b', branch_id: 'b_b', family_id: 'fam_b', companion_session_id: 'gw-comp-node_b' },
+    ],
+    board_state_json: JSON.stringify({ current_round_no: 3, pending_followup_targets: ['node_a'], responded_followup_targets: [], current_focus_md: '核验正定性' }),
+    chair_session_id: 'gw-chair-wc_q1_1',
+  })
+  assert.equal(resFu.nextExpectedStatus, 'CHAIR_MODERATION')
+  assert.equal(trace.length, 1)
+  assert.equal(trace[0].sessionId, 'gw-comp-node_a')
+
+  // 第 4 拍：原地 resume 同一主席会话签发三段式《研讨会公报》并归档
   trace.length = 0
   const res4 = await runner.advanceConference({
     conference_id: 'wc_q1_1',
@@ -471,8 +491,8 @@ test('v0.3-10: 全部 10 份角色 System Prompt 具备 Tool Guidance + Guardrai
   }
 
   const chairMd = fs.readFileSync(path.join(agentsDir, 'conference_chair.md'), 'utf8')
-  for (const act of ['OPEN_NEW_BRANCH', 'PROTECT', 'SPAWN_SYNTHESIS', 'HIBERNATE', 'DISCRIMINATOR', 'PAUSE_FOR_HUMAN']) {
-    assert.ok(chairMd.includes(act), `conference_chair.md 缺少真实圆桌裁决枚举: ${act}`)
+  for (const act of ['SET_TREE_SLOTS', 'PRUNE_BRANCH_TIP', 'ARCHIVE_FAMILY', 'OPEN_NEW_TREE', 'SPAWN_SYNTHESIS', 'DISCRIMINATOR', 'CONVERGE_SUBPROBLEM', 'PAUSE_FOR_HUMAN']) {
+    assert.ok(chairMd.includes(act), `conference_chair.md 缺少真实公报动作枚举: ${act}`)
   }
 
   const survMd = fs.readFileSync(path.join(agentsDir, 'external_surveyor.md'), 'utf8')

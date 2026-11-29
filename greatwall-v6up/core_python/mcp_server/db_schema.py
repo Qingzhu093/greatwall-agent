@@ -36,8 +36,13 @@ from .db import (  # noqa: F401
     ALLOWED_INTERVENTION_ACTORS,
     ALLOWED_L2_CATEGORIES,
     ALLOWED_L3_ENTRY_KINDS,
+    ALLOWED_LEAD_KINDS,
+    ALLOWED_LEAD_SOURCES,
+    ALLOWED_LEAD_STATUSES,
+    ALLOWED_LEMMA_GAP_SOURCES,
     ALLOWED_LEMMA_GAP_STATUSES,
     ALLOWED_METRIC_DIRECTIONS,
+    ALLOWED_MODERATE_DECISIONS,
     ALLOWED_NODE_CONTROL_STATES,
     ALLOWED_NODE_STATUSES,
     ALLOWED_OBS_STATUSES,
@@ -56,6 +61,7 @@ from .db import (  # noqa: F401
     ALLOWED_SURVEY_OUTCOMES,
     ALLOWED_SURVEY_STATUSES,
     ALLOWED_TICKET_RESOLUTIONS,
+    ALLOWED_TREE_NEXT_ACTIONS,
     ALLOWED_TRIAGE_ACTIONS,
     ALLOWED_TRIAGE_LEVELS,
     ALLOWED_VERDICT_3STATE,
@@ -128,6 +134,7 @@ def resolve_storage_paths(workspace_root: str = "", *, create_dirs: bool = True)
     skills_dir = data_dir / "skills"
     ruling_revisions_dir = data_dir / "ruling_revisions"
     frozen_deliveries_dir = data_dir / "frozen_deliveries"
+    library_capsules_dir = data_dir / "library_capsules"
 
     if create_dirs:
         for d in (
@@ -141,6 +148,7 @@ def resolve_storage_paths(workspace_root: str = "", *, create_dirs: bool = True)
             skills_dir,
             ruling_revisions_dir,
             frozen_deliveries_dir,
+            library_capsules_dir,
         ):
             d.mkdir(parents=True, exist_ok=True)
 
@@ -157,6 +165,7 @@ def resolve_storage_paths(workspace_root: str = "", *, create_dirs: bool = True)
         "skills_ledger_path": skills_dir / "SKILL_LEDGER.json",
         "ruling_revisions_dir": ruling_revisions_dir,
         "frozen_deliveries_dir": frozen_deliveries_dir,
+        "library_capsules_dir": library_capsules_dir,
     }
 
 

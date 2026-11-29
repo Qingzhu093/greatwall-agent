@@ -578,13 +578,14 @@ def cancel_works_ticket(
 
 
 def pass_stage1_parse0_gate(conn: sqlite3.Connection) -> dict[str, Any]:
-    """裁决五：确定性 Stage 1 -> Stage 2 放行门禁（取代原 supervisory_committee 空壳角色）。
+    """v0.3.3 确定性 Stage 1 -> Stage 2 放行门禁（彻底替代原 supervisory_committee 与 logistics_coordinator 开局环节）。
 
-    校验 Parse 0 契约已签、初始仪器已核查 (`stage1_works_checked=1`) 且首批分支已开枝，
-    满足条件后在单写者事务内毫秒级推进至 `STAGE2_EVOLVE` 并落盘 `compliance_alerts` 审计留痕。
+    校验 Parse 0 契约已签且初始仪器已核查 (`stage1_works_checked=1`)；
+    若声明了 `seed_families` 且已建树，或未声明 `seed_families`（进入 Stage 2 后由 0 末端冷启动研讨会开拓首批正交树），
+    均在单写者事务内毫秒级推进至 `STAGE2_EVOLVE` 并落盘 `compliance_alerts` 审计留痕。
     """
     p0 = conn.execute(
-        "SELECT stage, human_signed_at, goal_and_completion_md, stage1_works_checked FROM parse0_contract WHERE contract_id = 'active'"
+        "SELECT stage, human_signed_at, goal_and_completion_md, stage1_works_checked, seed_families_json FROM parse0_contract WHERE contract_id = 'active'"
     ).fetchone()
     if p0 is None:
         return {"passed": False, "stage": "STAGE1_PARSE0", "reason": "parse0_not_initialized"}
@@ -594,9 +595,14 @@ def pass_stage1_parse0_gate(conn: sqlite3.Connection) -> dict[str, Any]:
         return {"passed": False, "stage": "STAGE1_PARSE0", "reason": "parse0_unsigned_or_empty_goal"}
     if int(p0["stage1_works_checked"] or 0) != 1:
         return {"passed": False, "stage": "STAGE1_PARSE0", "reason": "stage1_works_not_checked"}
-    branch_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM lineage_nodes").fetchone()
-    if int(branch_cnt["cnt"] or 0) <= 0:
-        return {"passed": False, "stage": "STAGE1_PARSE0", "reason": "no_initial_branch_spawned"}
+    try:
+        seed_fams = json.loads(p0["seed_families_json"] or "[]")
+    except Exception:
+        seed_fams = []
+    if isinstance(seed_fams, list) and len(seed_fams) > 0:
+        branch_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM lineage_nodes").fetchone()
+        if int(branch_cnt["cnt"] or 0) <= 0:
+            return {"passed": False, "stage": "STAGE1_PARSE0", "reason": "no_initial_branch_spawned"}
 
     now = utc_now_iso()
     aid = f"ca_{uuid.uuid4().hex[:10]}"
@@ -610,7 +616,7 @@ def pass_stage1_parse0_gate(conn: sqlite3.Connection) -> dict[str, Any]:
             INSERT INTO compliance_alerts(alert_id, stage, status, blocking_questions_json, notes, created_at)
             VALUES (?, 'PARSE0_GATE', 'PASSED', '[]', ?, ?)
             """,
-            (aid, "确定性门禁放行：Parse 0 已签、初始仪器已核查、首批正交分支已就位，推进至 STAGE2_EVOLVE。", now),
+            (aid, "确定性门禁放行：Parse 0 已签、初始仪器已核查，推进至 STAGE2_EVOLVE。", now),
         )
     return {
         "passed": True,

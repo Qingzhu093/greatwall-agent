@@ -1,178 +1,104 @@
 # GreatWall Agent 设施工程架构说明（Infrastructure Engineering）
 
-> **适用版本**：GreatWall Agent `v0.3.2`  
-> **文档定位**：本文面向系统架构师与开源协作者，从零前提视角系统性地拆解 GreatWall Agent 的**设施工程（Infrastructure Engineering）**。设施工程是整个科研系统的运行底座与人机交互控制面：向内，它用确定性代码管理跨进程通信、并发事务、会话生命周期、目录沙箱隔离与故障恢复；向外，它通过常驻总控会话（`gw_chief`）与只读状态面板，把高并发后台的复杂运行状态转化为低噪音、可控的人机协作体验。
+> **适用版本**：GreatWall Agent `v0.3.3`  
+> **文档定位**：本文面向系统架构师与开源协作者，从零前提视角系统拆解 GreatWall Agent 的**设施工程（Infrastructure Engineering）**。设施工程是整座科研系统的运行底座与**人机协同控制中枢**：向内，它用确定性代码管理跨进程通信、单写者并发事务、会话生命周期、双向目录沙箱隔离与故障恢复；向外，它通过视野与权限全面升级的常驻总控会话（`gw_chief`）、多游标树置顶锚点卡、Executive Diff 审批卡与右侧「树森林 · 论文胶囊 · 公报」工作台，把高并发后台的运行态转化为丝滑、高信噪比的人机科研协作体验。
 
 ---
 
 ## 1. 设施工程要解决哪些实际问题？
 
-当系统在一台桌面机器上同时运行多个大模型会话，让它们连续十几个小时并行推导、编写代码、运行隔离评测并召开跨分支同行研讨会，同时还要允许人类研究者随时介入指挥、提供思路或手动修改代码时，系统会遇到七类与具体学科无关、却直接决定系统能否稳定运转的基础设施难题：
+当系统在一台机器上同时运行多个大模型会话，让它们连续十余小时在多棵学派谱系树上并行推导、写代码、跑隔离评测并召开跨树同行研讨会，同时允许人类首席科学家（PI）随时介入点拨、调整路线或手改代码时，系统必须解决七类核心工程与人机工效难题：
 
-1. **数据库状态与后台进程脱节（状态撕裂）**  
-   如果编排器一边修改数据库里的节点状态，一边直接发起异步网络调用去创建或销毁会话，只要中途遇到网络异常、进程崩溃或桌面端重启，就会出现“数据库记着已暂停，后台会话仍在消耗额度”或“探索会话早已退出，并发槽位却被永久占死”的僵局。
-2. **辅助会话常驻内存导致资源浪费与跨轮串库**  
-   伴随助手、会议主席等辅助角色并不需要全程挂在内存里干等，否则程序重启就会丢失句柄。另一方面，如果用户在侧栏不小心点开上一轮实验残留的历史会话，没有跨轮隔离机制的话，旧会话可能会把旧课题的脏数据写进新一轮数据库。
-3. **沙箱越界防护与正常工具使用的摩擦**  
-   如果不做目录隔离，探索者很容易跨分支读取其他路线的草稿、偷看隐藏校准集，甚至修改评测脚本。但如果路径守卫写得过于粗糙（例如探索者调用 `glob("*.py")` 未传路径时默认落到主工作区根目录就被拦，或者搜索正则表达式里的省略号 `...` 被简单字符串匹配误判为目录穿越 `..`），就会引发大量无意义的拦截报错。
-4. **人类注意力过载**  
-   当单模型执行能力足够强后，限制多智能体系统整体效率的瓶颈往往不再是算力，而是人类的注意力预算（人类研究者同时最多有效跟进 3–5 个活跃对话）。如果把十几个后台会话、低级报错和审批表单全部直接摊给人类，研究者很快就会被拖成疲惫的“人工调度员”。
-5. **把“防模型作弊的红线”错扣在“人类日常运维通道”上**  
-   防止模型伪造实验结果或绕过评审直接入库，必须由系统硬规则死守；但“今晚优先跑 Q2”“让 Q1 跑完这一轮就先停下”“把重复路线撤编别再自动补生”属于人类研究者的正常调度权。如果连调整优先级都要填写多层审批单，系统就会变得极难操作。
-6. **慢任务堵死快控制，以及“写库成功”被误报为“现场已停稳”**  
-   联网查文献或重型数值仿真常耗时数分钟，如果主控制循环同步等待慢任务，人类的暂停指令就会迟迟得不到响应；反过来，如果数据库刚改完暂停标志，界面就立刻提示“已停止”，但后台评测进程其实还在运行占槽，人类就无法判断何时可以安全切入。
-7. **人类中途亲自接管并修改代码后，缺乏清晰的让权与对账机制**  
-   当人类研究者暂停某个分支、亲自与探索者对话甚至手改几行核心代码后再交还托管时，系统必须做到两点：一是在人类对话期间绝不插话抢控制权；二是在交还托管时用文件哈希核对哪些代码已被修改，防止把旧代码跑出的实验收据张冠李戴地算在新代码头上。
-
-**设施工程的核心设计边界非常明确**：用确定性代码和数据库约束管住并发一致性、隔离安全、注意力保护与运行控制流，**绝不越权干预任何具体科学真伪的裁定**。
+1. **数据库状态与后台进程脱节（状态撕裂）**：若编排器一边改数据库一边直接调异步接口启停会话，中途遇断网或重启就会造成“数据库记已停、进程仍在空烧额度”或“会话已死、并发槽位永久占死”。
+2. **辅助会话常驻内存浪费与跨轮串库**：伴随助手、会议主席等角色无需全程驻留内存；若人类误点开上一轮课题残留的历史会话，必须防止旧会话把脏数据串写进新一轮数据库。
+3. **沙箱越界防护与正常科研写作、验算及总控审阅的摩擦**：
+   - 既要严禁探索者偷读外树草稿、隐藏校准集或生成过程性汇报公文，又要允许其在 `<worktree>/papers/<slug>/` 起草学术论文、只读挂载馆藏胶囊，并允许盲审官在受控 `reviewer_scratch/` 编写独立反例验证脚本；
+   - 同时，当节点快照与 `L3` 论文胶囊外置到工作区外存储后，**绝不能把需要替人类审码把关的 `gw_chief` 拦在门外变成“半盲”**。
+4. **低阶传话筒官僚角色空转与人类注意力过载**：早期用低阶 LLM 会话充当阶段盖章员（原监察委）和传话调度员（原后勤总管），既增加延迟又易漏调死锁；退役它们后，必须把树级/树内调度权顺畅归还给人类 PI × `gw_chief`。
+5. **混淆“防模型作弊红线”与“人类主任调度自由”**：绕过盲审直接入库必须物理焊死；但人类协同立项、增减单树铲子配额、剪枝点穴、解锁下一子题、带修改批复《研讨会公报》或发起独立复审，应当面一句话即时生效，绝不制造繁琐障碍。
+6. **慢任务堵死快控制与虚假提前报喜**：重型仿真不能阻塞暂停指令；数据库刚改标志而后台进程尚未退出时，绝不能谎报“已停稳”。
+7. **人类亲自接管改码后的让权与免摩擦接力**：人类进探索会话对话或改码时系统必须无条件退避让权，恢复托管时自动做 SHA-256 对账并顺畅衔接重测与论文整理。
 
 ---
 
-## 2. 总体架构：双层物理分离与两类边界划分
+## 2. 总体架构：双层物理分离、去官僚硬化与系统边界划分
 
-### 2.1 上下两层物理架构：Node.js 薄插件 + Python 单写者内核
-
-GreatWall 在物理上拆分为上下两层，通过标准的 `stdio JSON-RPC 2.0` 管道通信：
+### 2.1 Node.js 薄插件 + Python 单写者状态内核
 
 ```mermaid
 flowchart TB
-    H["人类研究者\n常驻总控会话 gw_chief · 侧栏只读面板 · 按需直连任意分支会话"] --> NODE["上层：DSH Cordis 插件层 (Node.js / ESM)\n会话托管(create/resume) · 并发槽位分配 · 同步沙箱守卫 · 人类授权门禁 · HTTP 只读路由"]
-    NODE <-->|"stdio JSON-RPC 2.0 + $/cancelRequest 实时取消"| PY["下层：Python 确定性状态内核\n快池 (fast_pool <50ms) + 计算池 (compute_pool) + 单写者事务锁"]
-    PY <--> DB[("SQLite WAL 状态库 (33 张物理表)\n$PLUGIN_DATA/workspaces/<ws_hash>/greatwall.db")]
+    H["人类首席科学家 (PI)\n常驻总控 gw_chief (立项/审码/调树/批公报) · 树森林与胶囊侧栏 · 按需直连任意探索节点"] --> NODE["上层：DSH Cordis 插件层 (Node.js / ESM)\n会话托管(create/resume) · 并发槽位分配 · 同步沙箱守卫 · Human-Mandate Gate · HTTP 只读投影"]
+    NODE <-->|"stdio JSON-RPC 2.0 + $/cancelRequest 实时取消"| PY["下层：Python 确定性状态内核\n快池 (fast_pool <50ms) + 计算池 (compute_pool) + 单写者事务锁 + 确定性阶段守卫"]
+    PY <--> DB[("SQLite WAL 状态库\n$PLUGIN_DATA/workspaces/<ws_hash>/greatwall.db")]
 ```
 
-- **上层：DSH Cordis 插件层（`dsh_plugin/`）尽量保持轻薄**  
-  它不维护第二份业务状态真源，只负责与 DeepSeek Harness（DSH `>= 0.2.2-rc.5`）宿主运行时对接：按需创建、从磁盘恢复或归档子会话；向每个角色挂载最小权限工具集；在工具执行前同步运行沙箱守卫和人类授权门禁；采样实时上下文 Token 压力并同步给内核；为侧栏只读面板提供鉴权 HTTP 接口。
-- **下层：Python 确定性状态内核（`core_python/`）掌握唯一状态真源**  
-  全部业务状态机、SQLite 读写与跨进程隔离评测都在 Python 内核完成。为了防止重计算阻塞轻量控制，内核内部划分为两条物理隔离的线程池：
-  - **`fast_pool`（快池）**：专职处理状态快照查询、上下文水位同步、运行安排写入、暂停与让权等毫秒级（`< 50ms`）控制请求，永远不被耗时实验堵死；
-  - **`compute_pool`（计算池）**：专职运行隔离评测、校准集回归与终局交付打包。一旦上层发出 `AbortSignal`，插件层立即通过 `$/cancelRequest` 透传取消信号，底层直接终止计算子进程树，并在写库前再次检查取消标记，防止已取消的任务把半成品写入数据库。
-- **单写者串行落盘铁律**  
-  SQLite 开启 `PRAGMA journal_mode = WAL` 与 `PRAGMA foreign_keys = ON`。只读查询走独立的只读连接并发执行；所有写事务统一经过进程级写锁（`_SINGLE_WRITER_LOCK`）与 `BEGIN IMMEDIATE` 串行提交，配合工作区级单实例进程锁（`host.lock`），彻底消除多进程双开与 `SQLITE_BUSY` 写锁冲突。
+- **上层（`dsh_plugin/`）保持极薄**：不维护第二份状态真源，专职对接 DSH (`>= 0.2.2-rc.5`) 宿主生命周期、挂载角色最小工具集、执行同步沙箱守卫与人类授权门禁、采样上下文 Token 水位并消费异步副作用。
+- **下层（`core_python/`）掌握唯一真源**：划分为毫秒级状态控制快池（`fast_pool`）与重型评测计算池（`compute_pool`，支持 `$/cancelRequest` 实时杀子进程树）；所有写操作统一经过进程级单写者锁（`_SINGLE_WRITER_LOCK`）与 `BEGIN IMMEDIATE` 串行提交，配合 `host.lock` 单实例锁彻底根除并发写冲突。
+- **阶段门禁确定性直通（退役低阶橡皮图章）**：Stage 1 立项就绪检查（契约落盘、初始仪器与外藏核查完成、首批正交学派树建档）与 Stage 3 终稿冻结包实时 SHA-256 比对结项，全部由 Python 单写者事务内的确定性守卫毫秒级原子完成；运行期若发现题面口径存在数学/物理歧义，伴随助手、盲审官或研讨会主席直接通过工具的可选字段 `ambiguous_spec_alert_md` 写入 `compliance_alerts`，自动置顶呈报 `gw_chief`。
 
-### 2.2 明确切分「不可逾越的科研防伪底线」与「人机日常运维自由」
+### 2.2 科研防伪硬底线 vs. `gw_chief` 人机协同调度全权
 
-设施工程在权限设计上执行一条清晰的分界线：
-
-| 边界类别 | 具体硬性规定 | 谁能豁免？ |
-| :--- | :--- | :--- |
-| **科研防伪底线（数据面）** | 1. 一线探索者严禁联网、前 37% 上下文禁读内部知识库、52% 反思期与 70% 交接期强制只读。<br>2. 没有任何运维指令（包括 `gw_chief`）可以绕过独立沙箱两阶段评审直接向 `L3_VERIFIED` 写确证结果（由数据库触发器 `trg_l3_require_verified_review` 硬性拦截）。<br>3. 人类手动改码后，恢复托管前必须做 SHA-256 指纹对账，未重跑评测的新代码不能冒充已测成果。 | **任何角色均不可豁免** |
-| **日常运行治理（控制面）** | 调整子题优先权重、限制单题并发分支数、设置暂停新派发与在途收尾方式、将重复路线软撤编、随时手动召开跨分支同行研讨会（`open_wave_conference` 并附带特邀议题）、向具体分支发送指导便签、基于人类蓝图种下新分支。 | **人类通过常驻总控 `gw_chief` 当面一句话即可原子生效** |
+| 边界类别 | 硬性规定 | 可否豁免 |
+| :--- | :--- | :---: |
+| **科研防伪底线（数据面 · 焊死于触发器与沙箱）** | 1. 探索者严禁联网、纯血树前 37% 硬锁外树正向馆藏、52% 反思期与 70% 交接期强制只读。<br>2. **任何角色（含 `gw_chief`）均严禁替探索者直接修改代码，严禁偷读 `_hidden_calibrations/` 或在审盲审沙箱，严禁绕过独立空白沙箱两阶段盲审直接写入 `L3_VERIFIED`**（受触发器 `trg_l3_require_verified_review` 硬锁保护）。<br>3. 人工改码恢复托管前必经 SHA-256 指纹对账，未重测代码严禁绑定旧 `[Obs-###]`。 | **绝对不可豁免** |
+| **`gw_chief` 主任级调度自由（控制面 · 人类当面授权直执）** | 对话式协同起草/签署 `Parse 0` 立项契约、调整子题权重与总槽位上限 $M$、动态增减单棵树并发铲子配额 `slot_quota`、下发树委任状与整树广播便签、定点剪除路灯废枝、向 `tree_frontier_leads` 注入回溯/内融高优任务、跨树直接嫁接开合体树、带修改补丁批复《研讨会公报》、提前解锁后续子题 `Q2` 或手动触发多篇 `L3` 组合终核、维护悬赏缺口、对疑似误判稿发起换会话独立重审或点名沉船打捞。 | **人类在 `gw_chief` 当面一句话（凭 `human_rpc_id`）原子生效** |
 
 ---
 
 ## 3. 会话生命周期、纪元隔离与双向沙箱守卫
 
-### 3.1 固定会话编号、磁盘恢复与动态权限切换
-
-利用 DSH 原生将每个会话的完整事件流落盘的能力，系统不再把辅助角色长期挂在内存里：
-
-1. **常驻总控会话（`gw-chief-<ws_hash>`）**  
-   开启 `keepAliveAfterIdle: true` 与 `archiveOnComplete: false`，常驻侧栏供人类随时对话。桌面端重启后通过 `ctx.agents.resume` 从磁盘无损续接。若用户在侧栏手动新建 `greatwall-chief` 预设会话，宿主 `agent/created` 钩子会自动认领并挂载全套工具与置顶摘要卡。
-2. **探索者会话（`gw-exp-<node_id>`）**  
-   与单个探索节点绑定，在节点活跃期间保持运行；支持在 52% 暂停编程反思和 70% 交接总结时动态切换为只读态（`setSessionReadonly(sessionId, true, phase)`）；人类中途接管时保留会话不归档，节点彻底封存后才释放并归档。
-3. **跨阶段伴随助手（`gw-comp-<node_id>`）与会议主席（`gw-chair-<conf_id>`）**  
-   伴随助手在 0% 写完行前摘要后立即 `dispose` 释放内存；到了 37% 问诊、70% 交接封存以及后续代表本分支出席同行研讨会时，按同一固定编号从磁盘恢复。**关键安全检查**：恢复瞬间钩子会实时查询 SQLite——一旦发现该节点已经 70% 封存（`briefing_sealed_at IS NOT NULL`），宿主物理卸载其所有档案写工具，仅挂载会议发言工具 `submit_conference_statement`，杜绝已封存档案被二次篡改。
-4. **跨轮纪元栅栏（`epoch_id`）**  
-   每个会话在创建时绑定当前工作区的 `parse0_contract.epoch_id`。如果人类重置并开启了新一轮课题（`epoch_id + 1`），旧轮次残留会话一旦发起任何 MCP 写操作，内核立即返回 `ERR_STALE_EPOCH` 硬拦截，并将旧总控会话自动转为只读档案。
+### 3.1 按需磁盘恢复与伴随日常态/参会态物理剥权
+1. **常驻总控（`gw-chief-<ws_hash>`）**：常驻侧栏、重启自动 `resume`，自动认领用户新建的 `greatwall-chief` 预设会话。
+2. **探索者（`gw-exp-<node_id>`）**：绑定独立节点目录 `worktrees/<node_id>/`，支持 `52%` 与 `70%` 动态只读锁定，封存后释放归档。
+3. **伴随助手（`gw-comp-<node_id>`）与研讨会主席（`gw-chair-<conf_id>`）**：按固定编号按需从磁盘恢复、用完即 `dispose` 释放内存。**关键安全分水岭**：当已封存末端节点的伴随（`briefing_sealed_at IS NOT NULL`）被唤醒出席脉冲研讨会时，宿主在恢复瞬间**物理卸载其全部日常写档案工具与发起专题综述工具**，仅挂载会议态只读查卷与发言工具集（`SEALED_COMPANION_CONFERENCE_TOOLS`），杜绝参会讨论反向篡改本树档案。
+4. **纪元栅栏（`epoch_id`）**：每轮课题绑定递增 `epoch_id`（由触发器 `trg_lineage_session_epoch` 自动同步新节点），旧纪元残留会话发起任何写调用立即报 `ERR_STALE_EPOCH` 拦截。
 
 ### 3.2 双向目录隔离与沙箱守卫细则（`read_isolated_sandbox.js`）
-
-系统的文件与网络隔离严格区分“外部 → 内部”和“内部 → 外部”两个方向：
-
-- **外部 → 内部（只读公开输入）**：工作区下的公开目录（`inputs/`、`source_materials/`、`problem_pack/`、`data/`、`rulings/`、`attachments/` 等及顶层公开文档）对有文件权限的角色只读开放。每当创建新分支或盲审沙箱时，控制面会将对应口径版本的公开输入只读同步到 `<sandbox>/inputs/`。
-- **内部 → 外部（受控数据外置）**：SQLite 数据库、观测代码快照（`eval_artifacts/`）、分支物理快照（`snapshots/`）、隐藏校准集（`_hidden_calibrations/`）、临时盲审沙箱（`blind_sandboxes/`）和终局冻结交付包（`frozen_deliveries/`）**全部存放在工作区之外的 `$PLUGIN_DATA/workspaces/<ws_hash>/`**，并配合环境变量清理，让探索者和盲审沙箱在物理上无法触及。
-- **同步工具调用守卫（`installRoleSandboxGuard`）的具体规则**：
-  1. **缺省路径自动锚定**：探索者或盲审官调用 `read / glob / grep` 未显式传 `path`（或传 `'.'`）时，守卫自动将其参数重写为该会话绑定的隔离目录（`worktree_abs_path` 或 `blind_sandbox_dir`），防止默认落入宿主主工作区触发误拦。
-  2. **按路径段精确校验上级目录**：不采用粗暴的 `includes('..')` 子串匹配（避免误伤正则里的 `...` 或区间写法 `1..10`），而是将路径按 `[/\\]` 切分后逐段检查 `segment === '..'`，再调用 `fs.realpathSync` 逐层解析最深存在祖先路径并做规范化前缀包含核验，彻底阻断符号链接逃逸。
-  3. **禁止生成过程性 Markdown 公文**：对 `HANDOFF*.md`、`*_AUDIT.md`、`*_CLOSURE.md`、`REVIEW*.md` 等过程性汇报文件名实施硬拦截（`NO_MD_DOSSIER_POLICY`），倒逼模型把状态、交接和审稿结论规范写入 SQLite 窄工具。
-  4. **分相位动态只读锁**：
-     - 当只读相位为 `HOLIDAY_52`（52% 暂停编程反思期）时，拦截所有文件写、Shell 和评测调用，**唯一放行 `explorer` 调用 `submit_holiday_bet`**；
-     - 当只读相位为 `HANDOFF_70`（70% 交接期）或 `ARCHIVED`（已封存档案）时，拦截全部写工具、Shell 和状态变更 MCP 工具。
-  5. **网络与 Shell 红线**：`library_verifier` 盲审沙箱内正则拦截所有联网命令（`curl`、`wget`、`Invoke-WebRequest`、`urllib`、`requests`、`socket` 等）及 `worktrees` 引用；全院仅 `external_surveyor` 允许使用 `web_search / web_fetch`（并自动将 arXiv PDF/摘要链接改写为更易解析的 `/html/` 地址），且物理禁止其调用任何本地文件或 Shell 工具。
+- **受控资产全部外置**：`greatwall.db`、观测代码快照（`eval_artifacts/`）、节点保留快照（`snapshots/`）、不可变论文胶囊（`library_capsules/`）、隐藏校准集（`_hidden_calibrations/`）、临时盲审沙箱（`blind_sandboxes/`）与终局冻结包（`frozen_deliveries/`）全部存放于工作区外的 `$PLUGIN_DATA/workspaces/<ws_hash>/`。
+- **精细化同步工具守卫（六条物理准则）**：
+  1. **缺省路径自动锚定与精确路径段防逃逸**：缺省路径自动锚定至本会话隔离根目录；按路径段检查 `'..'` 并结合 `fs.realpathSync` 规范化前缀校验，既防符号链接逃逸又不误伤正则省略号 `...`。
+  2. **放行 `<worktree>/papers/<slug>/` 学术写作，严禁根目录过程公文**：拦截 `HANDOFF*.md`、`*_AUDIT.md`、`REVIEW*.md` 等过程性公文写入，但**显式放行 `<worktree>/papers/<slug>/` 下的微型论文 `paper.md`、`appendix/` 与 `supporting/` 正常起草**。
+  3. **三类只读参考挂载区硬保护**：对探索者工作树内的 `inputs/`（公开题面）、`.greatwall_donors/`（跨树合体双供体）、`.greatwall_intra_donors/`（`0%` 树内融合兄弟供体）与 **`.greatwall_library/`（`37%+` 只读挂载的馆藏 `L3` 论文胶囊）** 实施严格只读保护，拦截一切 `write / edit` 与写文件 Shell 命令。
+  4. **双区空白盲审沙箱精准隔离**：对 `library_verifier` 绑定的 `blind_sandbox_<review_id>/`，`submission/` 子树物理锁死只读并拦截任何写命令；**唯一放行路径严格位于 `<sandbox>/reviewer_scratch/` 内的受限 `write` 与断网 `shell`**，支持盲审官亲手编写独立反例与验算脚本，同时宿主强制覆写其 MCP 调用绑定的 `review_id` 防跨单串读。
+  5. **`gw_chief` 全景只读审码放行（消除外置资产盲区）**：允许 `gw_chief` 通过只读 `read / glob / grep` 审阅当前科研工作区（含公开输入、`evaluators/` 公开源码、活跃 `worktrees/`、`final_delivery/`）**以及本工作区外置受控只读资产目录 `library_capsules/`、`snapshots/`、`eval_artifacts/` 与 `frozen_deliveries/`**；继续物理拦截一切写工具、Shell 命令、`greatwall.db`、`_hidden_calibrations/` 与在审 `blind_sandboxes/`。
+  6. **唯一联网角色物理断内网**：仅 `external_surveyor` 拥有 `web_search / web_fetch`（自动将 arXiv 链接转为 `/html/`），物理剥夺其一切本地文件与 Shell 工具。
 
 ---
 
-## 4. 异步副作用队列（Outbox）、真实槽位账本与四态回执
+## 4. 事务后副作用队列（Outbox）、多游标槽位账本与四态回执
 
-### 4.1 事务后副作用队列（`runtime_effects`）
-
-为解决“数据库改了但后台进程没动”和“慢任务卡住主循环”两大难题，内核采用经典的 **Transactional Outbox** 模式：
-
-- **同事务写入**：任何需要触发外部动作的状态变更（如派生新节点、暂停在途节点、强杀会话、唤醒被阻塞分支、刷新总览、运行院内专题综述、启动同行研讨会、广播口径变更、投递导师便签等），都在同一 SQLite 写事务内递增实体的代数版本号（`control_generation`）并向 `runtime_effects` 插入一条待执行记录。系统共定义 **11 类副作用**：
-  `SPAWN_PAIR`、`DRAIN_AND_STOP_NODE`、`CANCEL_NODE_SESSION`、`WAKE_BLOCKED_BRANCH`、`REFRESH_LIVING_SURVEY`、`RUN_INTERNAL_SURVEY`、`RUN_WAVE_CONFERENCE`、`NOTIFY_POLICY_CHANGED`、`NOTIFY_CHIEF`、`DELIVER_BRANCH_NOTE`、`DELIVER_HANDBACK_RECEIPT`。
-- **按目标并发消费与租约续期**：Node 插件层的 `EffectsConsumer` 领取任务时写入 **60 秒租约**（长任务自动续租）。不同目标的副作用互不阻塞并行执行——例如后台正在跑一份耗时 2 分钟的院内专题综述，完全不会耽误另一条分支的紧急暂停或新节点启动。
-- **代数版本号防竞态**：在会话真正发出第一条提示词之前，宿主会再次核对数据库最新的 `control_generation`；如果在排队期间人类刚刚下令暂停或撤编该节点，会话当场优雅销毁，绝不出现“已取消却又跑起来”的幽灵任务。
-
-### 4.2 Node 与 Python 统一口径的槽位账本（含 `+1` 人类优先槽）
-
-- **诚实的两阶段释槽**：当节点被下令停止时，数据库 **0 秒内立即禁止新派发**；但只要对应的探索会话或在途评测进程尚未彻底退出，Python 状态快照与 Node `WorkerSlotAllocator` 会统一将该槽位标记为 **`DRAINING`（正在收尾占槽）**。只有当进程真正退出并回写 `operator_runtime_slots.worker_exited = 1` 后，该槽位才释放为 `FREE`。已处于 `HUMAN_ACTIVE`（人类接管中）、`HIBERNATED` 或 `RETIRED` 状态的节点不占后台并发槽。
-- **`+1` 人类优先保留槽**：在常规并发上限 `maxWorkers` 之外，系统永久预留 1 个专属槽位，仅在人类通过 `chief_seed_branch` 种下新分支或显式点名恢复某条分支时动用，确保人类意图永远不必等待后台长队列。
-
-### 4.3 四态操作回执（`operation_receipts`）
-
-每次通过 `gw_chief` 或控制面板执行运行调度，内核都会持久化一条带唯一 `op_id` 的回执，诚实反映现场真实进度，绝不提前报喜：
-
-| 回执状态 | 准确含义 |
-| :--- | :--- |
-| `SETTLED` | 指令对应的数据库状态与后台进程动作已全部落定 |
-| `DRAINING` | 新派发已立即生效，但仍有在途节点正在收尾退场（附带 `pending_targets` 清单） |
-| `PARTIAL_FAILED` | 部分目标执行失败（附带失败原因与可重试提示） |
-| `SUPERSEDED` | 尚未完全落定前已被人类更新的一条同类指令覆盖 |
+1. **事务后 Outbox（`runtime_effects`）**：所有跨进程宿主动作（拉起节点对、温和收尾停机、取消会话、唤醒待引理树杈、运行按需专题综述、驱动脉冲研讨会 `RUN_WAVE_CONFERENCE`、通知总控、单发或整树广播导师便签等）均在同一 SQLite 写事务内递增 `control_generation` 入队，由后台消费者按 60 秒租约并发幂等执行，崩溃重启零撕裂续跑。
+2. **诚实的多游标槽位账本（含 `+1` 人类优先槽）**：
+   - 每个子题维护最大并发活跃铲子上限 `max_active_branches = M`，下辖各活跃学派树持有并发铲子配额 `slot_quota = k_i`（满足 $\sum k_i \le M$）；
+   - 节点或学派树受命缩编/归档时，数据库 0 秒停派新活，在途进程退出前诚实标记为 `DRAINING`，彻底退出回写 `worker_exited = 1` 后才释放为 `FREE`；
+   - 常驻保留 `+1` 人类优先槽，专供 `chief_seed_branch` 蓝图种树、`inject_frontier_lead(spawn_immediately=True)` 树内点穴或人工点名恢复立即点火。
+3. **四态操作回执（`operation_receipts`）**：如实跟踪每条运维指令处于 `SETTLED`、`DRAINING`、`PARTIAL_FAILED` 或 `SUPERSEDED`。
 
 ---
 
-## 5. 常驻总控（`gw_chief`）与人机协作机制
+## 5. 常驻总控（`gw_chief`）六大扩权与人机工效（Ergonomics）设计
 
-### 5.1 三层防失忆上下文体系
+### 5.1 全景透明的只读溯源体系
+- **`chief_trace_entity` 全实体覆盖**：支持 `question / family / node / entry / review / conference / proposal / gap / obs` 九类实体多跳追账——其中新增的 **`family` 视图**一次返回该学派树的机制签名、`slot_quota`、在跑铲子 `active_claim_md` 占坑图、完整节点拓扑（含分叉、内融与剪枝标记）、`tree_frontier_leads` 待挖池与最新树委任状。
+- **`chief_read` 分页深读升级**：支持直读 `contract`、`question/<qid>/dashboard`（确定性 SQL 状态盘）、`conference/<cid>/communique`（《研讨会公报》全文）、`conference/<cid>/board`（看板交锋帖与追辩流）、`node/<nid>/will`（探索者遗嘱）、`entry/<id>/capsule/<rel_path>`（胶囊附录代码）及跨纪元历史归档。
 
-`gw_chief` 既要充当长程运行的总控调度官，又要能帮人类审阅几百行分支代码、讨论数学推导。为了防止长对话压缩后忘记调度纪律，其上下文被物理切分为三层：
+### 5.2 `Human-Mandate Gate` 六大当面直执权（告别低效束缚）
+在真实人类对话回合（携带宿主验证的 `human_rpc_id` 或有效 `handback_id`）中，`gw_chief` 可通过 `chief_operate`、`chief_seed_branch` 与 `chief_send_branch_note` 一句话直执：
+1. **对话式协同立项（`init_or_update_parse0`）**：浏览工作区 `inputs/` 后与人类商定各子题原始完成判据、首批正交学派树与铲子分配，当面确认即刻落盘点火，免去手填外部大 JSON。
+2. **学派树与树内前沿点穴（`family_manage / prune_tip / inject_frontier_lead / spawn_synthesis_tree`）**：动态调单树铲子配额、改写树委任状、整树广播导师便签、无死锁归档死树；直接剪除路灯废枝、向指定树插入最高优（`priority=300`）回溯分叉或 `0%` 双兄弟内融任务，或跨两棵树当场嫁接开合体新树。
+3. **研讨会深度协同与“带补丁批复公报”**：开会前/中向看板注入 PI 核心质询议题（`inject_conference_agenda`）；在 `WAVE_CONFIRM` 拍板《公报》时支持 **`approve_wave_verdict(overrides=...)`**——直接按人类口述微调铲子配额、剔除误杀动作或追加委任状批注，重过 Pre-flight 校验后原子落地，彻底告别“要么照单全收、要么整场会白开”的僵局。
+4. **子题防卡死解锁与组合终核直发（`subproblem_govern`）**：专治首题久攻不下——支持人类提前解锁 `Q2` 开启并行探索、点名多篇互补 `L3` 送空白沙箱跑组合完备终核，或手动新增/清理 `open_lemma_gaps` 伪缺口唤醒挂起树杈。
+5. **阳光学术救济（`review_remedy`）**：严守不直接改写 `L3` 底线，但支持对疑似被单个盲审会话误杀的好手稿发起**换全新沙箱会话的独立复审**（附 `chief_audit_focus_md` 核查焦点），或点名对任意历史节点启动 `Auditor` 沉船引理打捞。
+6. **精简聚焦的高危确认卡**：仅对后台自动上浮提案及 **修改已生效题面判据（`AMEND_RULING_DRAFT`）、跨纪元清空重建（`ADVANCE_EPOCH`）、终局部分交付（`AUTHORIZE_PARTIAL_DELIVERY`）与 `WAVE_CONFIRM` 公报确认** 4 类宪章级动作生成双端幂等 Action Card。
 
-1. **第 1 层：永不压缩的置顶动态真源摘要卡（`<= 1500` 字）**  
-   通过 `systemPrompt.context` 在每次推理前由宿主实时从 SQLite 拼接注入，固定包含四个模块：① 真实槽位占用与各子题在跑/收尾/撤编状态；② 当前生效的运行安排（`run_arrangements`）及到期条件；③ 人类置顶的科研共识备忘（`chief_pinned_notes`，`<= 400` 字）；④ 待决的高危审批卡与分支转办单（`handback_records`）。即使聊天历史经历了多轮自动压缩，总控对全局硬状态依然零失忆。
-2. **第 2 层：四级截断预览与 4000 字分页读取器（`chief_read`）**  
-   列表接口和事件通知严格控制内联长度，只展示核心摘要并附带资源标识与关联外键（Recall Pointer）。需要深看细节时，总控按 UTF-16 游标调用 `chief_read(resource, offset, limit=4000)` 分页阅读子题总览、交接手稿、去思维链的精简对话记录（`transcript`）、审稿账本、研讨会纪要、馆藏论文或院内专题综述；需要审码时直接使用只读的 `read / glob / grep` 或宿主提供的黑盒轨迹查看工具 `chief_get_node_recent_activity`。
-3. **第 3 层：两阶段事件过滤与原生自动压缩**  
-   95% 的高频过程事件（探针调用、水位常规跳动、常规续跑）只写入 SQLite 与右侧只读面板，不推送给 `gw_chief`；只有里程碑入库、熔断告警、分支转办单与低频状态心跳才会进入总控收件箱。
-
-### 5.2 三道防失控护栏与版本化运行安排（`run_arrangements`）
-
-1. **人类授权回合门禁（`Human-Mandate Gate`）**  
-   宿主在 `gw_chief` 的同步工具守卫中校验：唯有当前对话回合是由**人类亲手发消息开启**（携带宿主真实的 `rpcId`），或者关联了带真实人类凭证的未核销分支转办单（`handback_id`），才放行 `chief_operate`、`chief_send_branch_note` 和 `chief_seed_branch`。如果是后台定时事件或里程碑通知自动唤醒总控，总控物理上只能查账、整理汇报或提交待审提案，绝对无法擅自砍分支或改策略。
-2. **版本化运行安排的四个正交控制维度**  
-   人类通过总控下达的日常运行策略统一落入 `run_arrangements` 表，包含四个互不干扰的维度：
-   - **抢槽权重（`priority_weight`）**：软性调节不同子题获取算力槽位的优先顺序，与表示数学前置依赖的硬锁 `question_order` 严格分离；
-   - **单题并发上限（`max_active_branches`）**：开新枝、融合扩枝与常规续跑共用同一配额校验函数 `check_question_branch_quota`；
-   - **派发开关与在途收尾粒度**：`dispatch_policy` 支持 `NORMAL / NO_NEW_DISPATCH / PAUSED_ALL`；对已经在跑的节点，`inflight_drain_mode` 精确提供三档收尾方式——跑完当前回合即停（`FINISH_CURRENT_TURN`）、跑完本代 70% 交接即停（`FINISH_CURRENT_HANDOFF`）、3 秒宽限立即让权（`IMMEDIATE_YIELD`）；
-   - **软撤编与到期自动恢复**：被撤编的分支标记为 `RETIRED`（所属路线可级联归档为 `ARCHIVED`），调度器自动跳过不再补生；每条安排支持 `MANUAL`（手动解除）、`AT_TIME`（定时到期）或 `AFTER_INFLIGHT_BATCH`（当前在途批次结束后自动恢复），同作用域的新安排会自动将旧安排标为 `SUPERSEDED`。
-3. **四类高危变更强制走审批卡（`control_proposals`）**  
-   只有四类会改变课题基准或清空进度的重大操作不能由总控单方面直接落盘，必须生成待审提案卡（支持 DSH 原生 Action Card 与控制台双端幂等确认）：
-   - `AMEND_RULING_DRAFT`（修改或追加题面口径文档，递增 `spec_revision`）；
-   - `AUTHORIZE_PARTIAL_DELIVERY`（越过或提前批准部分结题交付）；
-   - `ADVANCE_EPOCH`（推进新纪元重置当前工作区）；
-   - `APPROVE_WAVE_VERDICT`（在 `WAVE_CONFIRM` 模式下确认同行研讨会决议）。
-
-### 5.3 四条深度人机科研协同路径
-
-1. **非侵入式分支指导便签（`chief_send_branch_note`）**：研究者发现某条支线漏掉某个边界条件时，无需停机，直接发一条指导便签——在线节点温和注入上下文，离线节点存入 `pending_advisor_notes_json` 并在下一回合必达，全过程记入 `node_interventions` 留痕。
-2. **完整思路蓝图种枝（`chief_seed_branch`）**：人类与总控共同推导出完整证明思路或算法方案（支持最多 `8000` 字）后，一键创建 `HUMAN_SEEDED` 类型新分支，动用 `+1` 人类优先槽立刻启动（自带 1 代成长保护期，产出同样须经独立盲审）。
-3. **按需定制院内专题综述（`request_internal_survey`）**：在总控窗口直接委派断网的 `library_chronicler` 精读馆藏，快速汇总某子题所有已证结论、证伪路径与剩余缺口。
-4. **直连子节点改码对账与越界转办（`handback_to_chief`）**：人类可随时暂停并直接点开任意探索者会话对话或修改工作树代码；系统检测到人类发言后立刻优雅让权（`PAUSE_DRAINING -> HUMAN_ACTIVE`），交还托管时自动做 SHA-256 指纹对账。如果人类在子分支窗口顺口提了全局调度要求，探索者调用 `handback_to_chief` 将原话与人类授权凭证打包转交给 `gw_chief` 统一处理。
+### 5.3 三项关键人机工效（Ergonomics）保障
+1. **树感知置顶「全院现况锚点卡」与高信噪比收件箱**：每次推理前注入的永不压缩置顶卡改为**按学派树聚合展示活跃铲子与占坑数**（如 `Q1 [3/4铲]: fam_alg(2/2) fam_spec(1/2)`），并将 **`SATURATION_CANDIDATE`（连续两波零核心增量建议止盈）、`STREETLIGHT_WARNING`（路灯边缘补丁堆积）、`AMBIGUOUS_SPEC_ALERT`（题面口径歧义）与 `WAVE_COMMUNIQUE_PUBLISHED`** 纳入置顶高亮与收件箱唤醒，让 `gw_chief` 在关键拐点主动提醒人类决策。
+2. **长篇《研讨会公报》的 `Executive Diff` 审批卡**：公报取消字数上限后，待拍板卡片顶部自动生成 **`<= 300` 字结构化变更账单**（四通道收敛对账结论 + 各树铲子配额增减对比表 + 新建/合体/归档/剪枝清单），支持一键展开公报全文或直接在聊天框口述微调放行。
+3. **右侧只读工作台全面对齐 `v0.3.3`（[`client_src/`](../../greatwall-v6up/dsh_plugin/client_src/)）**：彻底淘汰旧四栏综述白板，升级为直观的 **「子题完成判据进度 & 信号灯」+「多游标学派树森林图（展示配额 $k_i$、占坑声明、分叉/内融边与剪枝态）」+「`L3` 微型论文胶囊浏览器（直看正文、附录代码与三维审稿单）」+「《研讨会公报》与看板交锋折叠流」**。
 
 ---
 
-## 6. 宿主集成铁律与附录速查
+## 6. 宿主集成铁律速查
 
-### 6.1 DSH `0.2.2-rc.5` 运行时集成红线
-1. **严格 JSON Schema 子集**：全部 MCP 工具的 `inputSchema` 禁用 `oneOf / anyOf / allOf / $ref`，且数组类型必须显式声明 `items`，由 `tool_registry.py` 单一维护并自动生成 `contracts.generated.json`。
-2. **禁止 Preset 重复声明全局根服务**：8 套角色预设复用的全局上下文压缩与 Token 计量服务均在根层挂载，严禁在子 Preset 中重复声明导致 Cordis 服务泄漏。
-3. **规范的销毁与归档顺序**：任何会话结束时，必须严格先调用 `handle.dispose()` 释放内存句柄与钩子，再调用宿主 `archiveSession()` 归档；探索者会话在 Windows 无头子进程下必须继承父会话权限预设（`_inheritParentPermissionState`），避免 PowerShell 子进程初始化异常。
-
-### 6.2 设施工程核心数据表与工具清单
-- **核心 SQLite 表（12 张）**：`parse0_contract`、`compliance_alerts`、`saved_graph_queries`、`project_closure_state`、`subproblem_runtime_state`、`runtime_effects`、`node_interventions`、`control_proposals`、`run_arrangements`、`operation_receipts`、`chief_pinned_notes`、`handback_records`、`epoch_archives`、`operator_runtime_slots`。
-- **`gw_chief` 授权工具（10 个内核 + 1 个宿主）**：`chief_get_overview_snapshot`、`chief_trace_entity`、`chief_read`、`chief_operate`、`chief_send_branch_note`、`chief_seed_branch`、`chief_preview_impact`、`chief_propose_control_action`、`request_internal_survey`、`get_internal_survey_report`，以及宿主注册的 `chief_get_node_recent_activity`。
-- **`supervisory_committee` 授权工具（4 个）**：`get_supervisory_audit_snapshot`、`check_stage2_closure_gate`、`record_compliance_check`、`register_saved_graph_query`。
-
-### 6.3 已知权衡与局限
-- **应用层沙箱 vs. 容器级强隔离**：当前本地直跑沙箱依赖路径规范化与 Shell 关键字守卫，部署成本极低且跨平台响应快，但不具备 Docker / 微虚拟机级别的内核防逃逸能力。
-- **单宿主深度绑定**：当前插件层深度耦合 DSH Cordis 生命周期与前端运行时，跨宿主迁移（如对接 ACP 协议）仍属于后续路线图工作。
+1. **严格 JSON Schema 子集**：禁用 `oneOf / anyOf / allOf / $ref`，数组必带 `items`，由 `tool_registry.py`（44 窄工具）单源生成 `contracts.generated.json`。
+2. **单根挂载与规范销毁顺序**：根服务禁止在子 Preset 重复声明；会话结束严格执行“先 `handle.dispose()`、后 `archiveSession()`”；Windows 探索者继承父会话权限状态（`_inheritParentPermissionState`）。

@@ -19,8 +19,6 @@ export const ROLE_TO_PRESET = Object.freeze({
   external_surveyor: 'greatwall-external-surveyor',
   library_chronicler: 'greatwall-chronicler',
   conference_chair: 'greatwall-db-only',
-  logistics_coordinator: 'greatwall-db-only',
-  supervisory_committee: 'greatwall-db-only',
 })
 
 function parseYamlScalar(rawVal, platform) {

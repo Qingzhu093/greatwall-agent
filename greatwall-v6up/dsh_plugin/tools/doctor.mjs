@@ -161,7 +161,7 @@ function checkToolContractsSync(pySnapshot) {
   if (!pySnapshot) {
     return {
       id: 'tool_contracts_sync',
-      title: 'Python ↔ Node 窄工具与 10 角色跨层契约同步',
+      title: 'Python ↔ Node 窄工具与 8 角色跨层契约同步',
       status: 'error',
       required: true,
       detail: '因 Python 运行时检查失败，无法比对跨层契约',
@@ -169,8 +169,8 @@ function checkToolContractsSync(pySnapshot) {
   }
 
   const mismatches = []
-  if (pySnapshot.schema_version !== '0.3.2') mismatches.push({ field: 'schema_version' })
-  if (pySnapshot.tool_count !== 53 || ALL_MCP_TOOLS.size !== 53) mismatches.push({ field: 'tool_count' })
+  if (pySnapshot.schema_version !== '0.3.3') mismatches.push({ field: 'schema_version' })
+  if (pySnapshot.tool_count !== 44 || ALL_MCP_TOOLS.size !== 44) mismatches.push({ field: 'tool_count' })
   const pyRoles = pySnapshot.role_mcp_tools || {}
   const pyAllTools = [...new Set(Object.values(pyRoles).flat())]
 
@@ -199,7 +199,7 @@ function checkToolContractsSync(pySnapshot) {
   if (mismatches.length > 0) {
     return {
       id: 'tool_contracts_sync',
-      title: 'Python ↔ Node 窄工具与 10 角色跨层契约同步',
+      title: 'Python ↔ Node 窄工具与 8 角色跨层契约同步',
       status: 'error',
       required: true,
       detail: `发现 ${mismatches.length} 处跨层契约漂移: ${mismatches.map((m) => m.field).join(', ')}`,
@@ -209,7 +209,7 @@ function checkToolContractsSync(pySnapshot) {
 
   return {
     id: 'tool_contracts_sync',
-    title: 'Python ↔ Node 窄工具与 10 角色跨层契约同步',
+    title: 'Python ↔ Node 窄工具与 8 角色跨层契约同步',
     status: 'ok',
     required: true,
     detail: `${ALL_MCP_TOOLS.size} 窄工具 / ${CANONICAL_ROLES.length} 角色路由 / ${READONLY_BLOCKED_MCP_TOOLS.size} 只读禁写 / ${LONG_RUNNING_MCP_TOOLS.size} 长耗时 / ${TURN_CONCLUDING_TOOLS.size} 回合收尾工具全部 100% 同步`,
@@ -289,16 +289,18 @@ function checkAgentTemplates() {
   if (!fs.existsSync(path.join(CORE_PYTHON_ROOT, 'config.json'))) {
     missing.push('config.json')
   }
-  const legacySurveyor = path.join(CORE_PYTHON_ROOT, 'agents', 'library_surveyor.md')
-  const extras = fs.existsSync(legacySurveyor) ? ['agents/library_surveyor.md (旧 v0.2 遗留未清理)'] : []
+  const legacyTemplates = ['library_surveyor.md', 'logistics_coordinator.md', 'supervisory_committee.md']
+  const extras = legacyTemplates
+    .filter((f) => fs.existsSync(path.join(CORE_PYTHON_ROOT, 'agents', f)))
+    .map((f) => `agents/${f} (已退役旧模板未清理)`)
   const ok = missing.length === 0 && extras.length === 0
   return {
     id: 'agent_templates',
-    title: '10 份角色系统提示词与 core_python/config.json',
+    title: '8 份角色系统提示词与 core_python/config.json',
     status: ok ? 'ok' : 'error',
     required: true,
     detail: ok
-      ? `10 份 v0.3 角色模板与 config.json 完整就绪（零旧版残留）`
+      ? `8 份 v0.3.3 角色模板与 config.json 完整就绪（零旧版残留）`
       : `模板异常: ${[...missing.map((x) => `缺失 ${x}`), ...extras].join('; ')}`,
   }
 }

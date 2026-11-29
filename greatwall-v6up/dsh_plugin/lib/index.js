@@ -3,7 +3,7 @@
  *
  * 职责极度聚焦：
  * - 导出动态探测 Schemastery / Standard Schema v1 回退的 `Config`；
- * - 幂等补注册 8 套单源 Preset（覆盖全院 10 大角色，含 `greatwall-chief`）；
+ * - 幂等补注册 8 套单源 Preset（覆盖全院 8 大角色，含 `greatwall-chief`）；
  * - 注册 `core_python/skills/` SOP、极简 4 动作 `greatwall_orchestrate`、原生 `greatwall_proposal` Action Card 与控制台 HTTP 路由；
  * - 插件停用/卸载时完整回收全部技能、Preset、Action Card、路由、活跃子会话、实例锁与 Python 子进程。
  * @module dsh-greatwall-v6up
@@ -68,7 +68,7 @@ export function apply(ctx, rawConfig = {}) {
   })
 
   const serviceApi = {
-    version: '0.3.2',
+    version: '0.3.3',
     pluginRoot: PLUGIN_ROOT,
     corePythonRoot: coreRoot,
     config,

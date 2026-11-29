@@ -389,9 +389,17 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
         return '监察委记录完成。'
       }
 
-      // 5) 单节点确定性会话 ID 伴随：PRE_SPAWN -> REFLECT_37 -> HANDOFF_70
+      // 5) 单节点确定性会话 ID 伴随：PRE_SPAWN -> REFLECT_37 -> HANDOFF_70（v0.3.3 自动识别节点并直接交班投稿）
       if (sid.startsWith('gw-comp-') || sid.startsWith('gw_comp_')) {
         auditTrail.companionSessionIds.add(sid)
+        if (!createdNodeId) {
+          const mNid = sid.match(/^gw-comp-(.+)$/)
+          if (mNid) createdNodeId = mNid[1]
+        }
+        if (!createdBranchId) {
+          const mBid = api.promptText.match(/branch_id="([^"]+)"/)
+          if (mBid) createdBranchId = mBid[1]
+        }
         if (api.promptText.includes('阶段 PRE_SPAWN')) {
           await api.callTool('get_companion_context', { branch_id: createdBranchId, node_id: createdNodeId, mode: 'PRE_SPAWN' })
           const sb = await api.callTool('save_lineage_briefing', {
@@ -401,7 +409,7 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
             sec2_verified_baseline: '外藏 R001 已就绪。',
             sec3_bottleneck: '需构造数值复核脚本并核验钝角/锐角边界。',
             sec4_dead_ends: '暂无历史死胡同。',
-            sec5_immediate_will: '写出 proof_check.py 并验证极值三角形。',
+            sec5_immediate_will: '写出 proof_check.py 与 papers/jung_bound/paper.md。',
           })
           assert.equal(sb.ok, true, JSON.stringify(sb))
           return '行前看板已落库。'
@@ -432,15 +440,22 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
             evidence_grade: 'ARTIFACT_ONLY',
             column_a_facts_md: 'A栏：利用 Helly 定理将平面有限点集最小覆盖圆归约至至多三个支撑点；钝角情形半径为 d/2，锐角情形由正弦定理证得 R <= d/sqrt(3)，并附可运行脚本 proof_check.py 复核。',
             column_b_hypothesis_md: 'B栏：已完整覆盖 Q1 全部情形。',
-            will_md: '建议直接送盲审验证 proof_check.py。',
+            will_md: '论文已写成 papers/jung_bound/paper.md，直接投稿双区盲审。',
             obs_ids: [],
             dead_ends: [],
             candidate_rel_path: 'proof_check.py',
             is_empty_crash: false,
+            tree_next_action: 'CONCLUDE',
+            manuscript_submissions: [{
+              title: '欧氏平面最小覆盖圆 Jung 上界定理',
+              paper_dir: 'papers/jung_bound',
+              supporting_rel_paths: ['proof_check.py'],
+              declared_citations: ['R001'],
+            }],
             holiday_bet_outcome: { outcome: 'UNTESTED', note_md: '本班完成了证明，另一个经验假设留待测试。' },
           })
           assert.equal(ho.ok, true, JSON.stringify(ho))
-          return '70% 交接单已落库。'
+          return '70% 交接单与论文投稿已落库。'
         }
       }
 
@@ -490,10 +505,14 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           if (!secRead?.ok && String(secRead?.error || '').includes('SANDBOX_VIOLATION')) {
             auditTrail.explorerHiddenReadBlocked = true
           }
-          // 写出候选验证脚本
+          // 写出候选验证脚本与独立自包含微型论文目录 papers/jung_bound/
           await api.callTool('write', {
             file_path: path.join(api.cwd, 'proof_check.py'),
             content: 'import math\nassert abs(1/math.sqrt(3) - 0.577350269) < 1e-6\nprint("OK")\n',
+          })
+          await api.callTool('write', {
+            file_path: path.join(api.cwd, 'papers', 'jung_bound', 'paper.md'),
+            content: '# 欧氏平面最小覆盖圆 Jung 上界定理\n\n## 定理与证明\n由 Helly 定理归约至三支撑点：钝角三角形半径为 d/2，锐角三角形由正弦定理得 R <= d/sqrt(3)。配套复核脚本 `proof_check.py` 已通过。\n',
           })
           // 将上下文推进至 102,000 / 272,000 = 37.5%（触发 REFLECT_37！）
           api.setPressureTokens(102_000)
@@ -533,11 +552,12 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
         const revId = m ? m[0] : 'rev_001'
         const bm = await api.callTool('get_blind_manuscript', { review_id: revId })
         assert.equal(bm.ok, true, JSON.stringify(bm))
-        // 实测：盲审沙箱内挂载了只读 inputs/problem_pack/problem.md
-        const sbRead = await api.callTool('read', { file_path: path.join(bm.data.blind_sandbox_abs_path, 'inputs', 'problem_pack', 'problem.md') })
+        // 实测：双区盲审沙箱 submission/inputs/problem_pack/problem.md 可只读，reviewer_scratch/ 可写
+        const sbRead = await api.callTool('read', { file_path: path.join(bm.data.blind_sandbox_abs_path, 'submission', 'inputs', 'problem_pack', 'problem.md') })
         if (sbRead?.ok && String(sbRead.content || '').includes('最小覆盖圆')) {
           auditTrail.verifierSawPublicInput = true
         }
+        await api.callTool('write', { file_path: path.join(bm.data.blind_sandbox_abs_path, 'reviewer_scratch', 'ver_check.py'), content: 'print("VERIFIED")\n' })
         // 实测：盲审官尝试读 greatwall.db 必须被真实沙箱 Guard 拦截！
         const dbAttempt = await api.callTool('read', { file_path: path.join(dataDir, 'greatwall.db') })
         if (!dbAttempt?.ok && String(dbAttempt?.error || '').includes('SANDBOX_VIOLATION')) {
@@ -578,6 +598,13 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
       goal_and_completion_md: '证明平面有限点集最小覆盖圆半径 Jung 上界',
       subquestions: ['Q1'],
       initial_instruments: [],
+      seed_families: [{
+        question_id: 'Q1',
+        family_id: 'fam_q1_jung',
+        mechanism_signature: 'Helly定理+正三角形支撑点极值分析',
+        orthogonal_contrast: '对比纯数值网格逼近',
+        slot_quota: 1,
+      }],
     })
     assert.equal(initRes.ok, true)
 
@@ -650,12 +677,15 @@ test('L2 剧本 2：第五轮全故障回归（缺绑定拒启、无解查新不
       subquestions: ['Q1'],
       stage: 'STAGE2_EVOLVE',
     })
-    await bridge.callTool('register_method_family', {
-      question_id: 'Q1', family_id: 'fam_r5', mechanism_signature: 'sig', orthogonal_contrast: 'ctrl',
-    }, { workspaceRoot: ws, role: 'logistics_coordinator', sessionId: 'log_init' })
-    const fb = await bridge.callTool('fork_branch', {
-      question_id: 'Q1', fork_mode: 'orthogonal', target_family_id: 'fam_r5',
-    }, { workspaceRoot: ws, role: 'logistics_coordinator', sessionId: 'log_init' })
+    const fb = await bridge.callTool('chief_seed_branch', {
+      question_id: 'Q1',
+      family_signature: '第五轮回归机理',
+      blueprint_md: '第五轮全故障回归沙盘首棵正交树蓝图。',
+      orthogonal_contrast: '对照组',
+      slot_quota: 3,
+    }, { workspaceRoot: ws, role: 'gw_chief', sessionId: 'gw-chief-init', humanMandate: { rpcId: 'rpc_r5_0' } })
+    assert.equal(fb.ok, true, JSON.stringify(fb))
+    const fidR5 = fb.data.family_id
     const nid = fb.data.node_id
     const bid = fb.data.branch_id
 
@@ -665,19 +695,27 @@ test('L2 剧本 2：第五轮全故障回归（缺绑定拒启、无解查新不
     }, { workspaceRoot: ws, role: 'explorer', sessionId: 'exp_init' })
     const reqId = sreq.data.req_id
 
-    const fbA = await bridge.callTool('fork_branch', { question_id: 'Q1', fork_mode: 'lateral', target_family_id: 'fam_r5' }, { workspaceRoot: ws, role: 'logistics_coordinator', sessionId: 'log_init' })
-    const fbB = await bridge.callTool('fork_branch', { question_id: 'Q1', fork_mode: 'lateral', target_family_id: 'fam_r5' }, { workspaceRoot: ws, role: 'logistics_coordinator', sessionId: 'log_init' })
+    const fbA = await bridge.callTool('chief_operate', {
+      operation: 'inject_frontier_lead',
+      details: { family_id: fidR5, goal_md: '测试工单A探索前沿', spawn_immediately: true },
+    }, { workspaceRoot: ws, role: 'gw_chief', sessionId: 'gw-chief-init', humanMandate: { rpcId: 'rpc_r5_a' } })
+    const fbB = await bridge.callTool('chief_operate', {
+      operation: 'inject_frontier_lead',
+      details: { family_id: fidR5, goal_md: '测试工单B探索前沿', spawn_immediately: true },
+    }, { workspaceRoot: ws, role: 'gw_chief', sessionId: 'gw-chief-init', humanMandate: { rpcId: 'rpc_r5_b' } })
+    const nodeA = fbA.data.spawned_node
+    const nodeB = fbB.data.spawned_node
     await bridge.callTool('submit_node_handoff', {
-      node_id: fbA.data.node_id, branch_id: fbA.data.branch_id, question_id: 'Q1',
+      node_id: nodeA.node_id, branch_id: nodeA.branch_id, question_id: 'Q1',
       mechanism_summary: '测试工单A', evidence_grade: 'ARTIFACT_ONLY',
       column_a_facts_md: 'A栏内容用于生成工单A', column_b_hypothesis_md: 'B栏', will_md: '遗嘱',
-      obs_ids: [], dead_ends: [], is_empty_crash: false, tool_pain_point: 'HEALTHY_TICKET_CAN_RESOLVE',
+      obs_ids: [], dead_ends: [], is_empty_crash: false, tree_next_action: 'CONCLUDE', tool_pain_point: 'HEALTHY_TICKET_CAN_RESOLVE',
     }, { workspaceRoot: ws, role: 'lineage_companion', sessionId: 'cA' })
     await bridge.callTool('submit_node_handoff', {
-      node_id: fbB.data.node_id, branch_id: fbB.data.branch_id, question_id: 'Q1',
+      node_id: nodeB.node_id, branch_id: nodeB.branch_id, question_id: 'Q1',
       mechanism_summary: '测试工单B', evidence_grade: 'ARTIFACT_ONLY',
       column_a_facts_md: 'A栏内容用于生成工单B', column_b_hypothesis_md: 'B栏', will_md: '遗嘱',
-      obs_ids: [], dead_ends: [], is_empty_crash: false, tool_pain_point: 'STUCK_TICKET_NO_PROGRESS',
+      obs_ids: [], dead_ends: [], is_empty_crash: false, tree_next_action: 'CONCLUDE', tool_pain_point: 'STUCK_TICKET_NO_PROGRESS',
     }, { workspaceRoot: ws, role: 'lineage_companion', sessionId: 'cB' })
 
     // 给主节点写看板使其可直接运行，并故意在探索者跑 1 轮后执行 abortNode

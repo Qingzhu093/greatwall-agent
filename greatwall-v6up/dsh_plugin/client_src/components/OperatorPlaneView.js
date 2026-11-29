@@ -26,6 +26,8 @@ function OperatorPlaneView({ data, busy, onControl }) {
   if (!snap.operator_plane) return jsx("div", { className: "gw-card gw-muted", children: "签署课题后可查看与调整运行安排。" });
 
   const states = snap.subproblem_runtime_state || [];
+  const families = data?.inspector?.method_families || [];
+  const openLeadsCount = (data?.inspector?.tree_frontier_leads || []).filter((l) => l.status === "OPEN").length;
   const nodes = (data?.inspector?.lineage_nodes || []).filter((n) =>
     ["EXPLORING", "ACTIVE_REVISING", "BLOCKED_L4B", "RETIRED"].includes(n.node_status));
   const ledger = snap.operator_slot_ledger || {};
@@ -101,6 +103,39 @@ function OperatorPlaneView({ data, busy, onControl }) {
                 children: states.map((q) => jsx("li", {
                   children: `${q.question_id} · ${q.dispatch_state} · ${q.dispatch_policy} · 优先级 ${q.priority_weight} · 分支上限 ${q.max_active_branches}`,
                 }, q.question_id)),
+              }),
+        ],
+      }),
+
+      // 1b. 学派树森林槽位速览（v0.3.3 多游标学派树）
+      jsxs("div", {
+        className: "gw-card",
+        children: [
+          jsxs("div", {
+            className: "gw-card-hd",
+            children: [
+              jsx("span", { children: `学派树森林与前沿池 (${families.length} 树 · ${openLeadsCount} 待挖前沿)` }),
+            ],
+          }),
+          families.length === 0
+            ? jsx("div", { className: "gw-muted", children: "尚无学派树记录。" })
+            : jsx("ul", {
+                children: families.slice(0, 12).map((f) => jsxs("li", {
+                  children: [
+                    `${f.question_id} · ${f.family_id} [${f.family_status}] · 铲子 ${f.in_flight_shovels || 0}/${f.slot_quota ?? 1} · 前沿 ${f.open_frontier_leads_count || 0} · 保护 ${f.protection_waves_left ?? 0} 波 `,
+                    f.family_status === "ACTIVE"
+                      ? jsxs("span", {
+                          children: [
+                            button("+1槽", () => cmd("family_manage", { details: { family_id: f.family_id, mode: "set_slots", slot_quota: Number(f.slot_quota ?? 1) + 1 } })),
+                            " ",
+                            Number(f.slot_quota ?? 1) > 0
+                              ? button("-1槽", () => cmd("family_manage", { details: { family_id: f.family_id, mode: "set_slots", slot_quota: Math.max(0, Number(f.slot_quota ?? 1) - 1) } }))
+                              : null,
+                          ],
+                        })
+                      : button("重激活", () => cmd("family_manage", { details: { family_id: f.family_id, mode: "reactivate", slot_quota: 1 } })),
+                  ],
+                }, f.family_id)),
               }),
         ],
       }),

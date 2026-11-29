@@ -13,8 +13,10 @@ import json
 import sqlite3
 from typing import Any
 
+from .control_plane.paper_capsule import build_deterministic_subproblem_dashboard
 from .control_plane.proposals import create_control_proposal
 from .control_plane.subproblem_locks import find_latest_spec_full_goal_l3
+from .control_plane.wave_engine import build_wave_hard_ledger
 from .db_schema import (
     ERR_INVALID_INPUT,
     ERR_NOT_FOUND,
@@ -81,6 +83,16 @@ def tool_chief_get_overview_snapshot(
             str(g["gap_id"])
             for g in conn.execute("SELECT gap_id FROM open_lemma_gaps WHERE question_id = ? AND status = 'OPEN'", (qid,)).fetchall()
         ]
+        hard_ledger = build_wave_hard_ledger(conn, qid)
+        latest_comm = conn.execute(
+            """
+            SELECT conference_id, wave_no, status, completed_at
+            FROM wave_conferences
+            WHERE question_id = ? AND status IN ('COMPLETED', 'PENDING_HUMAN_APPROVAL')
+            ORDER BY wave_no DESC LIMIT 1
+            """,
+            (qid,),
+        ).fetchone()
         subproblems.append(
             {
                 "question_id": qid,
@@ -96,21 +108,46 @@ def tool_chief_get_overview_snapshot(
                 "block_reason_code": str(r["block_reason_code"] or ""),
                 "latest_survey_id": str(latest_sv["survey_id"]) if latest_sv else None,
                 "latest_survey_revision": int(latest_sv["revision"]) if latest_sv else 0,
+                "latest_communique_conference_id": str(latest_comm["conference_id"]) if latest_comm else None,
+                "latest_communique_wave_no": int(latest_comm["wave_no"]) if latest_comm else 0,
+                "method_families": hard_ledger.get("family_tree_matrix") or [],
+                "total_allocated_slots": int(hard_ledger.get("total_allocated_slots") or 0),
+                "max_active_branches": int(hard_ledger.get("max_active_branches") or 4),
+                "saturation_candidate": bool(hard_ledger.get("increment_and_saturation_signals", {}).get("saturation_candidate")),
+                "streetlight_warning": hard_ledger.get("streetlight_warning"),
                 "open_gap_ids": open_gaps,
                 "active_branches": active_branches,
             }
         )
 
-    pending_proposals = [
+    pending_proposals = []
+    for p in conn.execute(
+        "SELECT proposal_id, action_type, target_id, payload_json, rationale_md, created_at FROM control_proposals WHERE status = 'PENDING_HUMAN' ORDER BY created_at ASC"
+    ).fetchall():
+        p_payload = {}
+        try:
+            p_payload = json.loads(p["payload_json"] or "{}")
+        except Exception:
+            p_payload = {}
+        pending_proposals.append(
+            {
+                "proposal_id": str(p["proposal_id"]),
+                "action_type": str(p["action_type"]),
+                "target_id": str(p["target_id"]),
+                "executive_diff_md": str(p_payload.get("executive_diff_md") or "")[:300],
+                "rationale_preview": str(p["rationale_md"])[:240],
+                "created_at": str(p["created_at"]),
+            }
+        )
+    ambiguous_spec_alerts = [
         {
-            "proposal_id": str(p["proposal_id"]),
-            "action_type": str(p["action_type"]),
-            "target_id": str(p["target_id"]),
-            "rationale_preview": str(p["rationale_md"])[:180],
-            "created_at": str(p["created_at"]),
+            "alert_id": str(a["alert_id"]),
+            "blocking_questions": json.loads(a["blocking_questions_json"] or "[]"),
+            "notes": str(a["notes"] or "")[:400],
+            "created_at": str(a["created_at"]),
         }
-        for p in conn.execute(
-            "SELECT proposal_id, action_type, target_id, rationale_md, created_at FROM control_proposals WHERE status = 'PENDING_HUMAN' ORDER BY created_at ASC"
+        for a in conn.execute(
+            "SELECT alert_id, blocking_questions_json, notes, created_at FROM compliance_alerts WHERE stage = 'AMBIGUOUS_SPEC_ALERT' ORDER BY created_at DESC LIMIT 10"
         ).fetchall()
     ]
     active_confs = [
@@ -217,6 +254,7 @@ def tool_chief_get_overview_snapshot(
             "subproblems": subproblems,
             "pending_proposals": pending_proposals,
             "active_conferences": active_confs,
+            "ambiguous_spec_alerts": ambiguous_spec_alerts,
         },
     )
 
@@ -329,6 +367,9 @@ def tool_chief_trace_entity(
                     "abstract_md": str(row["abstract_md"]),
                     "exact_verified_scope_md": row["exact_verified_scope_md"],
                     "exact_refuted_scope_md": row["exact_refuted_scope_md"],
+                    "author_family_id": row["author_family_id"],
+                    "capsule_dir_abs_path": row["capsule_dir_abs_path"] if "capsule_dir_abs_path" in row.keys() else None,
+                    "capsule_manifest": json.loads(row["capsule_manifest_json"] or "{}") if "capsule_manifest_json" in row.keys() else {},
                     "body_preview_md": str(row["body_proof_or_code_md"] or "")[:1200],
                 },
                 "next_hop_ids": {
@@ -389,7 +430,12 @@ def tool_chief_trace_entity(
                 "worktree_abs_path": str(row["worktree_abs_path"]),
                 "human_modified": bool(int(row["human_modified"] or 0)),
                 "artifact_dirty_since_last_obs": bool(int(row["artifact_dirty_since_last_obs"] or 0)),
+                "is_pruned": bool(int(row["is_pruned"] or 0)) if "is_pruned" in row.keys() else False,
+                "active_claim_md": str(row["active_claim_md"] or "") if "active_claim_md" in row.keys() else "",
+                "intra_merge_node_ids": json.loads(row["intra_merge_node_ids_json"] or "[]") if "intra_merge_node_ids_json" in row.keys() else [],
+                "peer_takeaways": json.loads(row["peer_takeaways_json"] or "[]") if "peer_takeaways_json" in row.keys() else [],
                 "column_a_preview": str(row["column_a_facts_md"] or "")[:800],
+                "explorer_will_md": str(row["explorer_will_md"] or row["will_md"] or "")[:1200],
                 "will_preview": str(row["will_md"] or "")[:500],
             },
             "recent_interventions": intvs,
@@ -402,11 +448,67 @@ def tool_chief_trace_entity(
                 "review_ids": revs,
             },
         }
+    elif et == "family":
+        row = conn.execute("SELECT * FROM method_families WHERE family_id = ?", (eid,)).fetchone()
+        if row is None:
+            raise FailClosedError(ERR_NOT_FOUND, f"学派树 {eid!r} 不存在")
+        qid = str(row["question_id"])
+        nodes = [
+            {
+                "node_id": str(n["node_id"]),
+                "parent_node_id": n["parent_node_id"],
+                "branch_id": str(n["branch_id"]),
+                "generation": int(n["generation"] or 1),
+                "node_status": str(n["node_status"]),
+                "control_state": str(n["control_state"] or "AUTO_RUNNING"),
+                "is_pruned": bool(int(n["is_pruned"] or 0)) if "is_pruned" in n.keys() else False,
+                "active_claim_md": str(n["active_claim_md"] or "")[:200] if "active_claim_md" in n.keys() else "",
+                "intra_merge_node_ids": json.loads(n["intra_merge_node_ids_json"] or "[]") if "intra_merge_node_ids_json" in n.keys() else [],
+                "mechanism_summary": str(n["mechanism_summary"] or ""),
+                "evidence_grade": str(n["evidence_grade"] or "NONE"),
+            }
+            for n in conn.execute(
+                "SELECT * FROM lineage_nodes WHERE family_id = ? ORDER BY generation ASC, created_at ASC",
+                (eid,),
+            ).fetchall()
+        ]
+        leads = [
+            dict(l)
+            for l in conn.execute(
+                "SELECT * FROM tree_frontier_leads WHERE family_id = ? ORDER BY status ASC, priority DESC, created_at ASC LIMIT 30",
+                (eid,),
+            ).fetchall()
+        ]
+        entries = [
+            {"entry_id": str(e["entry_id"]), "ledger_type": str(e["ledger_type"]), "publish_tier": str(e["publish_tier"] or ""), "title": str(e["title"])}
+            for e in conn.execute(
+                "SELECT entry_id, ledger_type, publish_tier, title FROM internal_research_ledger WHERE author_family_id = ? AND is_active = 1 ORDER BY created_at DESC LIMIT 30",
+                (eid,),
+            ).fetchall()
+        ]
+        data = {
+            "entity_type": "family",
+            "family": {
+                **dict(row),
+                "donor_node_ids": json.loads(row["donor_node_ids_json"] or "[]") if "donor_node_ids_json" in row.keys() else [],
+            },
+            "nodes": nodes,
+            "frontier_leads": leads,
+            "ledger_entries": entries,
+            "next_hop_ids": {
+                "question_id": qid,
+                "node_ids": [n["node_id"] for n in nodes],
+                "open_lead_ids": [str(l["lead_id"]) for l in leads if str(l.get("status")) == "OPEN"],
+                "entry_ids": [e["entry_id"] for e in entries],
+            },
+        }
     elif et == "conference":
         row = conn.execute("SELECT * FROM wave_conferences WHERE conference_id = ?", (eid,)).fetchone()
         if row is None:
-            raise FailClosedError(ERR_NOT_FOUND, f"圆桌会议 {eid!r} 不存在")
+            raise FailClosedError(ERR_NOT_FOUND, f"脉冲研讨会 {eid!r} 不存在")
         qid = str(row["question_id"])
+        board_state = json.loads(row["board_state_json"] or "{}") if "board_state_json" in row.keys() else {}
+        comm_json = json.loads(row["communique_json"] or "{}") if "communique_json" in row.keys() else {}
         data = {
             "entity_type": "conference",
             "conference": {
@@ -415,6 +517,14 @@ def tool_chief_trace_entity(
                 "wave_no": int(row["wave_no"]),
                 "status": str(row["status"]),
                 "minutes_md": str(row["minutes_md"] or "")[:1500],
+                "communique_public_md": str(row["communique_public_md"] or "")[:1500] if "communique_public_md" in row.keys() else "",
+                "communique": comm_json,
+                "board_summary": {
+                    "posts_count": len(board_state.get("posts") or []),
+                    "followup_rounds_used": int(board_state.get("followup_rounds_used") or 0),
+                    "current_round_no": int(board_state.get("current_round_no") or 1),
+                    "pending_followup_targets": board_state.get("pending_followup_targets") or [],
+                },
                 "verdict": json.loads(row["verdict_json"] or "{}") if row["verdict_json"] else None,
             },
             "next_hop_ids": {
@@ -490,19 +600,24 @@ def tool_chief_get_wave_digest(
         "SELECT * FROM subproblem_living_surveys WHERE question_id = ? ORDER BY revision DESC LIMIT 1",
         (qid,),
     ).fetchone()
+    dashboard = build_deterministic_subproblem_dashboard(conn, qid) if qid and qid.upper() != "ALL" else None
     return build_tool_receipt(
         conn=conn,
         tool_name="chief_get_wave_digest",
         question_id=qid,
-        next_step_guidance="请用 3–5 句人话向人类提炼核心变化与待决策项，绝不照抄长篇原文。",
+        next_step_guidance="请结合纯 SQL 确定性状态盘与最新《研讨会公报》，用 3–5 句人话提炼核心变化与待决策项。",
         data={
             "question_id": qid,
+            "deterministic_dashboard": dashboard,
             "latest_living_survey": dict(sv) if sv else None,
             "latest_conference": {
                 "conference_id": str(conf["conference_id"]),
                 "wave_no": int(conf["wave_no"]),
                 "status": str(conf["status"]),
                 "minutes_md": str(conf["minutes_md"] or ""),
+                "communique_public_md": str(conf["communique_public_md"] or "") if "communique_public_md" in conf.keys() else "",
+                "communique": json.loads(conf["communique_json"] or "{}") if "communique_json" in conf.keys() else {},
+                "board_state": json.loads(conf["board_state_json"] or "{}") if "board_state_json" in conf.keys() else {},
                 "verdict": json.loads(conf["verdict_json"] or "{}") if conf["verdict_json"] else None,
                 "chair_session_id": str(conf["chair_session_id"] or ""),
             }

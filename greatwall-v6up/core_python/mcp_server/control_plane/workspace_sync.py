@@ -490,6 +490,11 @@ def safe_resolve_in_worktree(worktree_abs_path: str, rel_path: str) -> Path:
     return target
 
 
+_SNAPSHOT_RUNS_TEXT_EXTS = frozenset({".json", ".csv", ".tsv", ".txt", ".md", ".log", ".yaml", ".yml"})
+_SNAPSHOT_RUNS_MAX_FILE_BYTES = 1 * 1024 * 1024
+_SNAPSHOT_RUNS_MAX_TOTAL_BYTES = 5 * 1024 * 1024
+
+
 def backup_retained_candidate_snapshot(
     *,
     workspace_root: str,
@@ -498,7 +503,7 @@ def backup_retained_candidate_snapshot(
     candidate_rel_path: str | None = None,
     review_id: str | None = None,
 ) -> str:
-    """将分支当前最佳候选及 `<worktree>/tools/` 物理快照备份至受控快照目录。
+    """将分支当前最佳候选、`<worktree>/tools/`、`papers/` 及受控 `runs/` 文本摘要（<=5MB）物理快照备份至受控快照目录。
 
     传入 `review_id` 时使用按审稿单隔离的独立不可变子目录，防止退修重投覆盖历史审稿单快照。
     """
@@ -522,7 +527,7 @@ def backup_retained_candidate_snapshot(
                 shutil.copy2(src, dst)
         else:
             for item in wt.iterdir():
-                if item.name in (".git", "__pycache__", ".venv", "inputs"):
+                if item.name in (".git", "__pycache__", ".venv", "inputs", "runs", ".greatwall_donors", ".greatwall_intra_donors", ".greatwall_library"):
                     continue
                 dst = snap_dir / item.name
                 if item.is_dir():
@@ -537,6 +542,36 @@ def backup_retained_candidate_snapshot(
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
                 dirs_exist_ok=True,
             )
+        papers_src = wt / "papers"
+        if papers_src.is_dir():
+            shutil.copytree(
+                papers_src,
+                snap_dir / "papers",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                dirs_exist_ok=True,
+            )
+        runs_src = wt / "runs"
+        if runs_src.is_dir():
+            runs_total = 0
+            for fp in sorted(runs_src.rglob("*")):
+                if not fp.is_file():
+                    continue
+                if fp.suffix.lower() not in _SNAPSHOT_RUNS_TEXT_EXTS:
+                    continue
+                try:
+                    sz = fp.stat().st_size
+                except OSError:
+                    continue
+                if sz > _SNAPSHOT_RUNS_MAX_FILE_BYTES or runs_total + sz > _SNAPSHOT_RUNS_MAX_TOTAL_BYTES:
+                    continue
+                rel_sub = fp.relative_to(runs_src)
+                dst_fp = snap_dir / "runs" / rel_sub
+                dst_fp.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copy2(fp, dst_fp)
+                    runs_total += sz
+                except OSError:
+                    continue
     return str(snap_dir)
 
 

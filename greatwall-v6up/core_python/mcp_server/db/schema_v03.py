@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS node_interventions (
         'HUMAN_CHAT_DETECTED',
         'CODE_RECONCILED',
         'RESUME_REQUESTED',
-        'EARLY_HANDOFF_AUTHORIZED', 'ADVISOR_NOTE_SENT', 'NODE_HIBERNATED', 'NODE_RETIRED', 'NODE_REACTIVATED'
+        'EARLY_HANDOFF_AUTHORIZED', 'ADVISOR_NOTE_SENT', 'NODE_HIBERNATED', 'NODE_RETIRED', 'NODE_REACTIVATED',
+        'TIP_PRUNED', 'TREE_MANDATE_UPDATED', 'ANCESTOR_INVALIDATED_ALERT'
     )),
     actor_source TEXT NOT NULL CHECK(actor_source IN ('human_ui', 'control_plane', 'chief_approved', 'chief_direct')),
     prev_candidate_sha256 TEXT NOT NULL DEFAULT '',
@@ -116,7 +117,11 @@ CREATE INDEX IF NOT EXISTS idx_effects_target ON runtime_effects(target_type, ta
 CREATE TABLE IF NOT EXISTS open_lemma_gaps (
     gap_id TEXT PRIMARY KEY,
     question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
-    blocked_node_id TEXT NOT NULL REFERENCES lineage_nodes(node_id),
+    blocked_node_id TEXT REFERENCES lineage_nodes(node_id),
+    blocked_family_id TEXT REFERENCES method_families(family_id),
+    origin_review_id TEXT REFERENCES review_queue(review_id),
+    created_by_source TEXT NOT NULL DEFAULT 'companion'
+        CHECK(created_by_source IN ('companion', 'composite_verifier', 'chief_human')),
     formal_statement_md TEXT NOT NULL,
     verification_spec_md TEXT NOT NULL DEFAULT '',
     gap_tier TEXT NOT NULL DEFAULT 'LOAD_BEARING' CHECK(gap_tier IN ('LOAD_BEARING', 'IMPROVEMENT')),
@@ -183,22 +188,19 @@ CREATE TABLE IF NOT EXISTS wave_conferences (
     wave_no INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'ASSEMBLING' CHECK(status IN (
         'ASSEMBLING',
-        'ROUND_1_CRITIQUE',
-        'ROUND_2_REBUTTAL',
-        'SURVEY_REFRESHING',
-        'ADJUDICATING',
-        'PENDING_HUMAN_APPROVAL',
-        'COMPLETED',
-        'CANCELLED',
-        'EXPIRED',
-        'FAILED'
+        'ROUND_1_OPEN_POSTS', 'ROUND_2_PEER_REPLIES', 'CHAIR_MODERATION', 'FOLLOWUP_DEBATE',
+        'ROUND_1_CRITIQUE', 'ROUND_2_REBUTTAL', 'SURVEY_REFRESHING',
+        'ADJUDICATING', 'PENDING_HUMAN_APPROVAL', 'COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED'
     )),
     participant_nodes_json TEXT NOT NULL,
-    critiques_ledger_json TEXT NOT NULL DEFAULT '[]',
     agenda_json TEXT NOT NULL DEFAULT '{}',
     human_agenda_md TEXT NOT NULL DEFAULT '',
-    minutes_md TEXT NOT NULL DEFAULT '' CHECK(length(minutes_md) <= 6000),
+    critiques_ledger_json TEXT NOT NULL DEFAULT '[]',
+    board_state_json TEXT NOT NULL DEFAULT '{}',
+    minutes_md TEXT NOT NULL DEFAULT '',
     peer_takeaways_json TEXT NOT NULL DEFAULT '{}',
+    communique_json TEXT NOT NULL DEFAULT '{}',
+    communique_public_md TEXT NOT NULL DEFAULT '',
     linked_survey_id TEXT REFERENCES subproblem_living_surveys(survey_id),
     chair_session_id TEXT NOT NULL DEFAULT '',
     verdict_json TEXT,
@@ -233,15 +235,14 @@ WHERE is_active = 1
 SEALED_HANDOFF_TRIGGER_SQL = """
 DROP TRIGGER IF EXISTS trg_nodes_lock_sealed_handoff;
 CREATE TRIGGER trg_nodes_lock_sealed_handoff
-BEFORE UPDATE OF briefing_sealed_at, column_a_facts_md, column_b_hypothesis_md, will_md, bound_obs_ids_json, candidate_rel_path ON lineage_nodes
+BEFORE UPDATE OF briefing_sealed_at, column_a_facts_md, column_b_hypothesis_md, will_md, explorer_will_md, bound_obs_ids_json, candidate_rel_path ON lineage_nodes
 WHEN OLD.briefing_sealed_at IS NOT NULL
-  AND OLD.node_status NOT IN ('EXPLORING', 'ACTIVE_REVISING')
-  AND NEW.node_status != 'ACTIVE_REVISING'
   AND (
       COALESCE(NEW.briefing_sealed_at, '') != COALESCE(OLD.briefing_sealed_at, '')
       OR COALESCE(NEW.column_a_facts_md, '') != COALESCE(OLD.column_a_facts_md, '')
       OR COALESCE(NEW.column_b_hypothesis_md, '') != COALESCE(OLD.column_b_hypothesis_md, '')
       OR COALESCE(NEW.will_md, '') != COALESCE(OLD.will_md, '')
+      OR COALESCE(NEW.explorer_will_md, '') != COALESCE(OLD.explorer_will_md, '')
       OR COALESCE(NEW.bound_obs_ids_json, '') != COALESCE(OLD.bound_obs_ids_json, '')
       OR COALESCE(NEW.candidate_rel_path, '') != COALESCE(OLD.candidate_rel_path, '')
   )

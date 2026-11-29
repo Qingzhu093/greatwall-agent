@@ -489,6 +489,8 @@ def schedule_control_plane_snapshot(
             if ctrl_st == "DRAIN_AFTER_HANDOFF" and node.get("pending_handoff_mode"):
                 pending_handoff_nodes.append(node)
             continue
+        if int(node.get("is_pruned") or 0) == 1 or str(node.get("family_status") or "ACTIVE") != "ACTIVE":
+            continue
 
         if node.get("pending_handoff_mode"):
             pending_handoff_nodes.append(node)
@@ -571,10 +573,22 @@ def schedule_control_plane_snapshot(
         active_supervisory_alert = latest_hb_row
 
     in_flight_qs = {
-        *(str(r["question_id"]) for r in active_nodes),
+        *(str(r["question_id"]) for r in active_nodes if int(r.get("is_pruned") or 0) == 0 and str(r.get("family_status") or "ACTIVE") == "ACTIVE"),
         *(str(r["question_id"]) for r in awaiting_triage),
         *(str(r["question_id"]) for r in blind_reviews),
     }
+    active_conf_qs = {str(c.get("question_id") or "") for c in v03_q["active_conferences"]}
+    active_fam_qs = {
+        str(r["question_id"])
+        for r in conn.execute("SELECT DISTINCT question_id FROM method_families WHERE family_status = 'ACTIVE' AND COALESCE(slot_quota, 1) > 0").fetchall()
+    }
+    open_leads_by_q: dict[str, int] = {}
+    for lr in conn.execute("SELECT question_id, COUNT(*) AS cnt FROM tree_frontier_leads WHERE status = 'OPEN' GROUP BY question_id").fetchall():
+        open_leads_by_q[str(lr["question_id"])] = int(lr["cnt"] or 0)
+    method_families_list = [
+        dict(r)
+        for r in conn.execute("SELECT * FROM method_families ORDER BY question_id, created_at ASC").fetchall()
+    ]
     questions_needing_branch = [
         q for q in req_qs
         if order_status.get(q, {}).get("unlocked", True)
@@ -582,6 +596,11 @@ def schedule_control_plane_snapshot(
         and str(subproblem_states.get(q, {}).get("dispatch_state") or "DISPATCHING") == "DISPATCHING"
         and subproblem_states.get(q, {}).get("dispatch_policy", "NORMAL") == "NORMAL"
         and q not in in_flight_qs
+        and q not in active_conf_qs
+    ]
+    questions_needing_cold_start_conference = [
+        q for q in questions_needing_branch
+        if q not in active_fam_qs and open_leads_by_q.get(q, 0) == 0
     ]
 
     questions_needing_branch.sort(key=lambda q: (-int(subproblem_states.get(q, {}).get("priority_weight", 100)), q))
@@ -654,7 +673,11 @@ def schedule_control_plane_snapshot(
         "question_order_status": order_status,
         "subproblem_states": subproblem_states,
         "subproblem_runtime_state": subproblem_runtime_list,
+        "method_families": method_families_list,
+        "open_frontier_leads_by_question": open_leads_by_q,
+        "open_frontier_leads_count": sum(open_leads_by_q.values()),
         "questions_needing_branch": questions_needing_branch,
+        "questions_needing_cold_start_conference": [] if stop_new_dispatch else questions_needing_cold_start_conference,
         "understaffed_questions": [] if stop_new_dispatch else [
             row for row in understaffed_questions
             if subproblem_states.get(row["question_id"], {}).get("dispatch_policy", "NORMAL") == "NORMAL"

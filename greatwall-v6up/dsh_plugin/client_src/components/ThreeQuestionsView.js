@@ -115,16 +115,18 @@ function ThreeQuestionsView({ data, busy, onControl, getUiWorkspace }) {
             ? jsx("div", { className: "gw-muted", children: emptyProposalHint })
             : proposals.map((p) => {
                 const actionLabelMap = {
-                  APPROVE_WAVE_VERDICT: "圆桌波次裁决",
+                  APPROVE_WAVE_VERDICT: "研讨会公报批复",
                   AMEND_RULING_DRAFT: "改题升版裁定",
                   AUTHORIZE_PARTIAL_DELIVERY: "授权部分结题",
                   ADVANCE_EPOCH: "推进新纪元归档",
                 };
                 const titleZh = actionLabelMap[p.action_type] || p.action_type;
                 let waveActions = [];
+                let execDiffMd = "";
                 try {
                   const parsed = typeof p.payload_json === "string" ? JSON.parse(p.payload_json || "{}") : (p.payload || {});
                   if (Array.isArray(parsed?.actions)) waveActions = parsed.actions;
+                  if (parsed?.executive_diff_md) execDiffMd = String(parsed.executive_diff_md);
                 } catch {}
                 return jsxs("div", {
                   className: "gw-item",
@@ -136,20 +138,24 @@ function ThreeQuestionsView({ data, busy, onControl, getUiWorkspace }) {
                         jsx("span", { className: "gw-badge gw-b-warn", children: p.proposal_id })
                       ]
                     }),
+                    execDiffMd
+                      ? jsx("div", { className: "gw-summary", style: { fontWeight: 600, marginTop: "4px" }, children: execDiffMd })
+                      : null,
                     waveActions.length > 0
                       ? jsx("ul", {
                           style: { margin: "4px 0 6px 16px", padding: 0 },
                           children: waveActions.map((act, idx) => {
-                            const targetTag = act.node_id
-                              ? ` · ${act.node_id}`
-                              : (act.branch_id
-                                  ? ` · ${act.branch_id}`
-                                  : (act.primary_donor_node_id && act.secondary_donor_node_id
-                                      ? ` · ${act.primary_donor_node_id}+${act.secondary_donor_node_id}`
-                                      : (act.source_node_id ? ` · ${act.source_node_id}` : "")));
-                            const detailTxt = act.synthesis_goal_md || act.description || act.gap_directive_md || act.mandate || act.note || act.reason || act.rationale || act.mechanism_signature || "";
+                            const kind = act.type || act.action_type || act.action || "ACTION";
+                            const targetTag = act.family_id
+                              ? ` · ${act.family_id}${act.slot_quota != null ? `(槽${act.slot_quota})` : ""}`
+                              : (act.node_id || act.target_node_id
+                                  ? ` · ${act.node_id || act.target_node_id}`
+                                  : (act.primary_node_id && act.secondary_node_id
+                                      ? ` · ${act.primary_node_id}+${act.secondary_node_id}`
+                                      : (act.mode || act.convergence_mode ? ` · ${act.mode || act.convergence_mode}` : "")));
+                            const detailTxt = act.synthesis_goal_md || act.seed_goal_md || act.description || act.summary_md || act.reason || act.rationale_md || act.mechanism_signature || "";
                             return jsx("li", {
-                              children: `${act.action}${targetTag}${detailTxt ? `：${String(detailTxt).slice(0, 120)}` : ""}`
+                              children: `${kind}${targetTag}${detailTxt ? `：${String(detailTxt).slice(0, 120)}` : ""}`
                             }, `${p.proposal_id}-act-${idx}`);
                           })
                         })
@@ -191,25 +197,38 @@ function ThreeQuestionsView({ data, busy, onControl, getUiWorkspace }) {
           }),
           l3List.length === 0
             ? jsx("div", { className: "gw-muted", children: "尚无通过两阶段独立盲审的 L3 条目。" })
-            : l3List.slice(0, 8).map((item) =>
-                jsxs("div", {
+            : l3List.slice(0, 8).map((item) => {
+                let capCount = 0;
+                try {
+                  const man = typeof item.capsule_manifest_json === "string" ? JSON.parse(item.capsule_manifest_json || "{}") : (item.capsule_manifest || {});
+                  if (Array.isArray(man?.files)) capCount = man.files.length;
+                } catch {}
+                return jsxs("div", {
                   className: "gw-item",
                   children: [
                     jsxs("div", {
                       className: "gw-row",
                       children: [
-                        jsx("strong", { className: "gw-mono", children: `${item.entry_id} (${item.question_id}/v${item.verified_spec_revision || 0})` }),
-                        jsx("span", {
-                          className: stateBadgeClass(item.goal_coverage === "FULL_GOAL" ? "STOPPED_SOLVED" : "INFO"),
-                          children: `${item.goal_coverage || item.l3_entry_kind}${item.publish_tier === "VERIFIED_INCREMENTAL" ? " · 归档" : " · 基线"}`
+                        jsx("strong", { className: "gw-mono", children: `${item.entry_id} (${item.question_id}/v${item.verified_spec_revision || 0}${item.author_family_id ? ` · ${item.author_family_id}` : ""})` }),
+                        jsxs("div", {
+                          className: "gw-actions",
+                          children: [
+                            item.capsule_dir_abs_path
+                              ? jsx("span", { className: "gw-badge gw-b-ok", title: item.capsule_dir_abs_path, children: `胶囊(${capCount || "已固化"})` })
+                              : null,
+                            jsx("span", {
+                              className: stateBadgeClass(item.goal_coverage === "FULL_GOAL" ? "STOPPED_SOLVED" : "INFO"),
+                              children: `${item.goal_coverage || item.l3_entry_kind}${item.publish_tier === "MARGINAL_NOTE" ? " · 边缘" : (item.publish_tier === "VERIFIED_INCREMENTAL" ? " · 增量" : " · 基线")}`
+                            })
+                          ]
                         })
                       ]
                     }),
                     jsx("div", { children: item.title }),
                     jsx("div", { className: "gw-muted", children: String(item.exact_verified_scope_md || item.abstract_md || "").slice(0, 180) })
                   ]
-                }, item.entry_id)
-              )
+                }, item.entry_id);
+              })
         ]
       })
     ]

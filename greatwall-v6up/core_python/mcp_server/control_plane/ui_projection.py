@@ -31,10 +31,42 @@ def get_ui_full_inspector_payload(
     snap = schedule_control_plane_snapshot(conn, workspace_root=workspace_root)
     topo = compute_topology_and_revision_health(conn, question_filter="ALL")
 
-    families = [
+    families = []
+    for r in conn.execute("SELECT * FROM method_families ORDER BY question_id, family_id").fetchall():
+        f = dict(r)
+        fid = str(f["family_id"])
+        f["in_flight_shovels"] = int(
+            conn.execute(
+                """SELECT COUNT(*) FROM lineage_nodes
+                   WHERE family_id = ? AND node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE')
+                     AND control_state NOT IN ('HIBERNATED','DRAIN_AFTER_TURN')""",
+                (fid,),
+            ).fetchone()[0]
+            or 0
+        )
+        f["open_frontier_leads_count"] = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM tree_frontier_leads WHERE family_id = ? AND status = 'OPEN'",
+                (fid,),
+            ).fetchone()[0]
+            or 0
+        )
+        f["sealed_nodes_count"] = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM lineage_nodes WHERE family_id = ? AND briefing_sealed_at IS NOT NULL",
+                (fid,),
+            ).fetchone()[0]
+            or 0
+        )
+        families.append(f)
+
+    frontier_leads = [
         dict(r)
-        for r in conn.execute("SELECT * FROM method_families ORDER BY question_id, family_id").fetchall()
+        for r in conn.execute(
+            "SELECT * FROM tree_frontier_leads ORDER BY status ASC, priority DESC, created_at ASC LIMIT 80"
+        ).fetchall()
     ]
+
     all_nodes = [
         dict(r)
         for r in conn.execute(
@@ -47,8 +79,9 @@ def get_ui_full_inspector_payload(
                    worktree_abs_path, retained_snapshot_abs_path,
                    mechanism_summary, evidence_grade, candidate_rel_path, bound_obs_ids_json,
                    revise_count, inplace_repair_count, pressure_tokens, effective_context_window,
-                   first_reflection_unlocked, pending_handoff_mode,
-                   pending_handoff_reason, created_at, updated_at
+                   first_reflection_unlocked, pending_handoff_mode, pending_handoff_reason,
+                   is_pruned, active_claim_md, intra_merge_node_ids_json,
+                   created_at, updated_at
             FROM lineage_nodes
             ORDER BY created_at ASC
             """
@@ -102,10 +135,11 @@ def get_ui_full_inspector_payload(
         for r in conn.execute(
             """
             SELECT entry_id, question_id, ledger_type, l3_entry_kind, goal_coverage,
-                   l2_category, title, substr(abstract_md, 1, 400) AS abstract_preview,
+                   l2_category, author_family_id, title, substr(abstract_md, 1, 400) AS abstract_preview,
                    substr(abstract_md, 1, 400) AS abstract_md,
                    exact_verified_scope_md, exact_refuted_scope_md, verified_review_id,
-                   verified_spec_revision, publish_tier, is_active, created_at
+                   verified_spec_revision, publish_tier, capsule_dir_abs_path, capsule_manifest_json,
+                   is_active, created_at
             FROM internal_research_ledger
             WHERE is_active = 1
             ORDER BY created_at DESC LIMIT 40
@@ -257,6 +291,10 @@ def get_ui_full_inspector_payload(
                 "retained_snapshot_abs_path": nd_full.get("retained_snapshot_abs_path"),
                 "explorer_will_md": str(nd_full.get("explorer_will_md") or nd_full.get("will_md") or ""),
                 "will_md": str(nd_full.get("will_md") or ""),
+                "is_pruned": bool(int(nd_full.get("is_pruned") or 0)) if "is_pruned" in nd_full else False,
+                "active_claim_md": str(nd_full.get("active_claim_md") or ""),
+                "intra_merge_node_ids": json.loads(nd_full.get("intra_merge_node_ids_json") or "[]"),
+                "peer_takeaways": json.loads(nd_full.get("peer_takeaways_json") or "[]"),
                 "column_a_facts_md": str(nd_full.get("column_a_facts_md") or ""),
                 "column_b_hypothesis_md": str(nd_full.get("column_b_hypothesis_md") or ""),
                 "sanitized_code_diff_md": str(nd_full.get("sanitized_code_diff_md") or "")[:12000],
@@ -296,6 +334,7 @@ def get_ui_full_inspector_payload(
         "avoidance_radar": avoidance_radar,
         "node_interventions": interventions,
         "method_families": families,
+        "tree_frontier_leads": frontier_leads,
         "lineage_nodes": all_nodes,
         "observations": obs_list,
         "probes": probes_list,

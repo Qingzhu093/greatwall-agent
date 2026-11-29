@@ -317,6 +317,8 @@ export class GreatwallMcpBridge {
       session_id: trustedCtx.sessionId,
       session_epoch_id: trustedCtx.sessionEpochId,
       bound_node_id: trustedCtx.nodeId,
+      bound_review_id: trustedCtx.reviewId || '',
+      bound_conference_id: trustedCtx.conferenceId || '',
       human_rpc_id: trustedCtx.humanMandate?.rpcId || '',
       human_message: trustedCtx.humanMandate?.text || '',
     }

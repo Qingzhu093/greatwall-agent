@@ -111,7 +111,7 @@ class TestP0ContractsAndCleanroom(unittest.TestCase):
 
     def test_44_tools_schema_consistency_and_enums(self) -> None:
         defs = mcp.TOOL_DEFINITIONS
-        self.assertEqual(len(defs), 53)
+        self.assertEqual(len(defs), 44)
         def_names = {d["name"] for d in defs}
         self.assertEqual(def_names, set(mcp._TOOL_REGISTRY.keys()))
         self.assertEqual(def_names, set(helpers.ALL_TOOL_NAMES))
@@ -141,7 +141,7 @@ class TestP0ContractsAndCleanroom(unittest.TestCase):
 
     def test_dsh_package_json_v3_files_whitelist(self) -> None:
         pkg = json.loads((ROOT_DIR / "dsh_plugin" / "package.json").read_text(encoding="utf-8"))
-        self.assertTrue(str(pkg["version"]) == "0.3.2", f"unexpected version: {pkg['version']}")
+        self.assertTrue(str(pkg["version"]) == "0.3.3", f"unexpected version: {pkg['version']}")
         files = pkg.get("files", [])
         self.assertIn("lib", files)
         self.assertIn("cordis.patch.yml", files)

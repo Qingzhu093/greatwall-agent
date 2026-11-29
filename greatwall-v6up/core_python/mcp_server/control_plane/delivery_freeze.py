@@ -192,6 +192,21 @@ def export_stage3_deliverables_v03(
             )
         (repro_dir / "manifest.json").write_text(json.dumps(repro_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
+        # v0.3.3：将全部入选 L3 的不可变论文胶囊完整汇入 reproduction_suite/verified_capsules/<L3-ID>/
+        verified_capsules_dir = repro_dir / "verified_capsules"
+        exported_capsule_ids: list[str] = []
+        for lid in dict.fromkeys(all_selected_l3):
+            crow = conn.execute(
+                "SELECT capsule_dir_abs_path FROM internal_research_ledger WHERE entry_id = ?",
+                (lid,),
+            ).fetchone()
+            cdir_raw = str(crow["capsule_dir_abs_path"] or "").strip() if crow else ""
+            if cdir_raw and Path(cdir_raw).is_dir():
+                dst_cap = verified_capsules_dir / lid
+                dst_cap.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(Path(cdir_raw), dst_cap, dirs_exist_ok=True)
+                exported_capsule_ids.append(lid)
+
         neg_rows = conn.execute(
             """
             SELECT entry_id, question_id, ledger_type, l3_entry_kind, l2_category, title, exact_verified_scope_md, exact_refuted_scope_md

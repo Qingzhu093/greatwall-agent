@@ -88,23 +88,13 @@ export async function dispatchStage1Step(port, snap, sig) {
     }
   }
 
-  // 1.3 后勤总管开局登记首批正交学派并开启初始探索分支
-  if (snap.questions_needing_branch?.length > 0) {
-    const branchItems = snap.questions_needing_branch.map((q) => ({ key: `stage1:branch:${q}`, beforeFp: `need:${q}` }))
-    const activeBranchItems = branchItems.filter((it) => !port.isBreakerOpen(it.key, it.beforeFp))
-    if (activeBranchItems.length > 0) {
-      port.launchGovTask('stage1:logistics_init', async () => {
-        await port.spawnAndRunAgent({
-          role: 'logistics_coordinator',
-          uiLabel: '[后勤总管] 开局正交学派建枝',
-          shortTransaction: false,
-          signal: sig,
-          taskContextText: `### Parse 0 课题目标\n${snap.goal_and_completion_md || ''}\n### 子题解锁状态\n${JSON.stringify(snap.question_order_status || {}, null, 2)}`,
-          prompt: `Stage 1 初始调度：请先调用 get_logistics_dashboard(question_id="ALL")，为已解锁子题 ${JSON.stringify(snap.questions_needing_branch)} 登记贴合机理的正交学派 (register_method_family) 并按需 fork_branch 开启初始分支。`,
-        })
-        await port.evaluateBreakerAfterTask('logistics_coordinator', activeBranchItems, (nextSnap) =>
-          new Map((nextSnap?.questions_needing_branch || []).map((q) => [`stage1:branch:${q}`, `need:${q}`])),
-        )
+  // 1.3 v0.3.3：按 Parse 0 seed_families 幂等建首批正交学派树并拉起首把铲子（彻底退役 logistics_coordinator）
+  if (snap.questions_needing_branch?.length > 0 && typeof port.control === 'function') {
+    const seedRes = await port.control('control_plane/ensure_parse0_seed_trees', { workspace_root: port.workspaceRoot }).catch(() => null)
+    if (seedRes?.ok && ((seedRes.data?.created_families?.length || 0) > 0 || (seedRes.data?.spawned_nodes?.length || 0) > 0)) {
+      port.recordEvent('stage1_parse0_seed_trees_created', {
+        createdFamilies: seedRes.data.created_families || [],
+        spawnedNodes: (seedRes.data.spawned_nodes || []).map((n) => n.node_id),
       })
       return { handled: true }
     }

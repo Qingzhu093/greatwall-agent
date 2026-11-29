@@ -245,6 +245,15 @@ def dispatch_control_call(
             from .control_plane.lifecycle_ops import pass_stage1_parse0_gate
             return {"ok": True, "data": pass_stage1_parse0_gate(conn)}
 
+        if method == "control_plane/ensure_parse0_seed_trees":
+            from .control_plane.tree_frontier import ensure_parse0_seed_trees
+            return {"ok": True, "data": ensure_parse0_seed_trees(conn, workspace_root=eff_ws)}
+
+        if method == "control_plane/reconcile_tree_spawns":
+            from .control_plane.tree_frontier import reconcile_tree_frontier_spawns
+            spawned = reconcile_tree_frontier_spawns(conn, workspace_root=eff_ws, question_id=p.get("question_id"))
+            return {"ok": True, "data": {"spawned_nodes": spawned}}
+
         if method == "control_plane/sync_public_rulings":
             res = sync_public_rulings(conn, workspace_root=eff_ws)
             refreshed_worktrees: list[str] = []

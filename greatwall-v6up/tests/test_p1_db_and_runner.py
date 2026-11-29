@@ -74,28 +74,23 @@ class TestP1DbAndRunner(unittest.TestCase):
         )
 
     def _seed_branch_and_node(self, qid: str, fid: str) -> tuple[str, str, Path]:
-        r_fam = self._call(
-            "register_method_family",
-            "logistics_coordinator",
-            "s_log",
+        from core_python.mcp_server.tools_operator import tool_chief_seed_branch
+        r_seed = tool_chief_seed_branch(
+            self.conn,
+            "gw_chief",
+            "gw-chief-test",
+            str(self.ws),
             question_id=qid,
-            family_id=fid,
-            mechanism_signature=f"核心机制 {fid}",
+            family_signature=f"核心机制 {fid}",
+            blueprint_md=f"围绕 {fid} 开展首代实证与基线核验的测试蓝图。",
             orthogonal_contrast="首条基线学派",
+            slot_quota=1,
+            human_rpc_id=f"rpc_{qid}_{fid}",
         )
-        self.assertTrue(r_fam["ok"], r_fam)
-        r_fork = self._call(
-            "fork_branch",
-            "logistics_coordinator",
-            "s_log",
-            question_id=qid,
-            fork_mode="orthogonal",
-            target_family_id=fid,
-        )
-        self.assertTrue(r_fork["ok"], r_fork)
-        bid = r_fork["data"]["branch_id"]
-        nid = r_fork["data"]["node_id"]
-        wt = Path(r_fork["data"]["worktree_abs_path"])
+        self.assertTrue(r_seed["ok"], r_seed)
+        bid = r_seed["data"]["branch_id"]
+        nid = r_seed["data"]["node_id"]
+        wt = Path(r_seed["data"]["worktree_abs_path"])
         (wt / "tools").mkdir(parents=True, exist_ok=True)
         return bid, nid, wt
 

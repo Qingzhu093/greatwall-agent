@@ -18,6 +18,8 @@ export function mountCapabilitiesOnAgentSession(
   {
     role,
     nodeId = '',
+    reviewId = '',
+    conferenceId = '',
     cwd = '',
     sandboxAbsPath = '',
     toolSchemas = [],
@@ -163,6 +165,8 @@ export function mountCapabilitiesOnAgentSession(
         role,
         workspaceRoot: hostDeps.workspaceRoot,
         nodeId,
+        reviewId,
+        conferenceId,
         contextWindowTokens: hostDeps.effectiveContextWindow,
         onHolidayCompleted: () => {
           if (hostDeps.getSessionReadonlyPhase?.(sessionKey) === 'HOLIDAY_52') hostDeps.setSessionReadonly(sessionKey, false)

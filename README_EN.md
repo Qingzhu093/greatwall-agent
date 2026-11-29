@@ -69,7 +69,7 @@ Under the hood, the institute is structured into **four orthogonal engineering p
 | **[`ROADMAP.md`](./ROADMAP.md)** | **Problem Ledger & Future Roadmap**: What `v0.3` resolved, and open challenges ahead (live Desktop soak runs, container sandboxes, `Harness²`, ACP/heterogeneous models) |
 | **[`docs/dsh_development_handbook.md`](./docs/dsh_development_handbook.md)** | **DSH `0.2.2-rc.5` Engineering Handbook**: Objective reference for Cordis bundles, Presets, RC5 Schema, session hosting, and Windows pitfalls |
 | **[`docs/paper_study/README.md`](./docs/paper_study/README.md)** | **Frontier Literature Archive**: 37 in-depth Chinese reviews of papers and engineering posts (DeepMind, OpenAI, DeepSeek, etc.) |
-| **[`docs/archive/README.md`](./docs/archive/README.md)** | **Historical Design & Audit Archive**: Preserves the original handwritten manifesto, `v0.2` whitepapers, handover manual, and prior audit logs |
+| **[`docs/archive/README.md`](./docs/archive/README.md)** | **Historical Design & Audit Archive**: Separates post-OSS release history (`oss_history/`, incl. `handover_manual_v020.md`) from pre-OSS internal snapshots (`pre_oss/`, manifesto, V6-Up `v3.0` whitepapers & field audits) |
 | **[`REFERENCES.md`](./REFERENCES.md)** & **[`CONTRIBUTING.md`](./CONTRIBUTING.md)** | Complete bibliography and contribution guide (Apache 2.0 + DCO 1.1) |
 
 ---
@@ -139,7 +139,7 @@ greatwall-agent/
     ├── dsh_development_handbook.md # DSH 0.2.2-rc.5 engineering handbook
     ├── paper_study/                # 37 frontier literature reviews
     ├── assets/                     # Architecture diagram assets
-    └── archive/                    # Historical manifesto, v0.2 whitepapers & audit history
+    └── archive/                    # Post-OSS history (oss_history/) & pre-OSS archives (pre_oss/)
 ```
 
 ---

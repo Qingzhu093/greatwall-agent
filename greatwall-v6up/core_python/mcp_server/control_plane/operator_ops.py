@@ -337,8 +337,9 @@ def operator_command(
     from .wave_verdict_actions import prepare_wave_growth
 
     wave_target = pending_wave_proposal_target(conn, details["proposal_id"]) if operation == "approve_wave_verdict" and details.get("proposal_id") else None
+    reconcile_qid: str | None = None
     with prepare_wave_growth(conn, workspace_root, wave_target) as prepared_growth, rw_immediate_tx(conn):
-        if not conn.execute("SELECT 1 FROM parse0_contract WHERE contract_id='active'").fetchone():
+        if operation != "init_or_update_parse0" and not conn.execute("SELECT 1 FROM parse0_contract WHERE contract_id='active'").fetchone():
             raise FailClosedError(ERR_LOCKED, "请先签署 Parse 0，再修改运行安排")
         if handback_id:
             mandate = conn.execute(
@@ -347,7 +348,38 @@ def operator_command(
             ).fetchone()
             if mandate is None:
                 raise FailClosedError(ERR_AUTH, "转办授权已失效或已核销")
-        if operation == "apply_arrangement":
+        if operation == "init_or_update_parse0":
+            from .lifecycle_ops import init_parse0_contract
+            from .tree_frontier import ensure_parse0_seed_trees
+            goal_md = str(details.get("goal_and_completion_md") or "").strip()
+            subqs = list(details.get("subquestions") or details.get("question_order") or [])
+            if not goal_md or not subqs:
+                raise FailClosedError(ERR_INVALID_INPUT, "init_or_update_parse0 必填 details.goal_and_completion_md 与 subquestions")
+            raw_seeds = details.get("seed_families")
+            seed_list: list[Any] = []
+            if isinstance(raw_seeds, list):
+                seed_list = list(raw_seeds)
+            elif isinstance(raw_seeds, dict):
+                for sq, items in raw_seeds.items():
+                    if isinstance(items, list):
+                        for item in items:
+                            if isinstance(item, dict):
+                                seed_list.append({"question_id": sq, **item})
+                            elif isinstance(item, str) and item.strip():
+                                seed_list.append({"question_id": sq, "mechanism_signature": item.strip()})
+            p0_res = init_parse0_contract(
+                conn,
+                goal_and_completion_md=goal_md,
+                subquestions=subqs,
+                shared_inputs_rel_paths=list(details.get("shared_inputs_rel_paths") or []),
+                delivery_spec_md=str(details.get("delivery_spec_md") or ""),
+                autonomy_mode=str(details.get("autonomy_mode") or "WAVE_CONFIRM"),
+                seed_families=seed_list,
+            )
+            data.update(p0_res)
+            if workspace_root and seed_list:
+                data["seed_trees"] = ensure_parse0_seed_trees(conn, workspace_root=workspace_root)
+        elif operation == "apply_arrangement":
             patches = (arrangements or []) + ([arrangement] if arrangement else [])
             if not patches:
                 raise FailClosedError(ERR_INVALID_INPUT, "缺少运行安排")
@@ -377,16 +409,326 @@ def operator_command(
                 raise FailClosedError(ERR_NOT_FOUND, f"没有活动运行安排 {aid}")
             data["arrangement_id"] = aid
         elif operation == "family_manage":
-            fid = str(details.get("family_id") or "")
-            if not conn.execute("SELECT 1 FROM method_families WHERE family_id=?", (fid,)).fetchone():
-                raise FailClosedError(ERR_NOT_FOUND, f"未知学派 {fid}")
-            if details.get("mode") == "archive":
-                _archive_family(conn, fid)
-            elif details.get("mode") == "reactivate":
-                conn.execute("UPDATE method_families SET family_status='ACTIVE' WHERE family_id=? AND family_status='ARCHIVED'", (fid,))
+            from .wave_verdict_actions import enqueue_salvage_review
+            fid = str(details.get("family_id") or "").strip()
+            fam = conn.execute("SELECT * FROM method_families WHERE family_id=?", (fid,)).fetchone()
+            if fam is None:
+                raise FailClosedError(ERR_NOT_FOUND, f"未知学派树 {fid!r}")
+            fmode = str(details.get("mode") or "").strip().lower()
+            if fmode == "set_slots":
+                sq = details.get("slot_quota")
+                if type(sq) is not int or sq < 0:
+                    raise FailClosedError(ERR_INVALID_INPUT, "family_manage(set_slots) 须提供 >=0 的整数 slot_quota")
+                conn.execute("UPDATE method_families SET slot_quota=? WHERE family_id=?", (sq, fid))
+                live_nodes = conn.execute(
+                    """SELECT * FROM lineage_nodes
+                       WHERE family_id=? AND node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE')
+                         AND control_state NOT IN ('HIBERNATED','DRAIN_AFTER_TURN')
+                       ORDER BY created_at DESC""",
+                    (fid,),
+                ).fetchall()
+                drained_ids: list[str] = []
+                if len(live_nodes) > sq:
+                    for n in live_nodes[: len(live_nodes) - sq]:
+                        if _drain_node(conn, n, "FINISH_CURRENT_HANDOFF", op_id, actor):
+                            pending.add(str(n["node_id"]))
+                        drained_ids.append(str(n["node_id"]))
+                if sq > 0:
+                    reconcile_qid = str(fam["question_id"])
+                data.update({"family_id": fid, "slot_quota": sq, "drained_node_ids": drained_ids})
+            elif fmode == "set_mandate":
+                mandate_md = str(details.get("mandate_md") or "").strip()
+                if not mandate_md:
+                    raise FailClosedError(ERR_INVALID_INPUT, "family_manage(set_mandate) 须提供非空 mandate_md")
+                conn.execute("UPDATE method_families SET latest_tree_mandate_md=? WHERE family_id=?", (mandate_md[:8000], fid))
+                _insert_intervention(
+                    conn, node_id=f"family:{fid}", question_id=str(fam["question_id"]),
+                    action="TREE_MANDATE_UPDATED", actor_source=actor,
+                    details={"family_id": fid, "mandate_md": mandate_md[:1500], "op_id": op_id}, now=now,
+                )
+                data.update({"family_id": fid, "mandate_updated": True})
+            elif fmode == "archive":
+                conn.execute("UPDATE method_families SET family_status='ARCHIVED', slot_quota=0 WHERE family_id=?", (fid,))
+                conn.execute("UPDATE tree_frontier_leads SET status='ABANDONED', updated_at=? WHERE family_id=? AND status='OPEN'", (now, fid))
+                live_nodes = conn.execute(
+                    """SELECT * FROM lineage_nodes WHERE family_id=?
+                       AND node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE')
+                       AND control_state NOT IN ('HIBERNATED','DRAIN_AFTER_TURN')""",
+                    (fid,),
+                ).fetchall()
+                drained_ids = []
+                for n in live_nodes:
+                    if _drain_node(conn, n, "IMMEDIATE_YIELD", op_id, actor):
+                        pending.add(str(n["node_id"]))
+                    drained_ids.append(str(n["node_id"]))
+                salvage_ids: list[str] = []
+                if bool(details.get("salvage_audit", False)):
+                    tips = conn.execute(
+                        """SELECT * FROM lineage_nodes WHERE family_id=? AND COALESCE(is_pruned,0)=0
+                           AND COALESCE(column_a_facts_md,'')!='' ORDER BY COALESCE(briefing_sealed_at,updated_at) DESC LIMIT 2""",
+                        (fid,),
+                    ).fetchall()
+                    for t in tips:
+                        rid = enqueue_salvage_review(conn, t, now)
+                        if rid:
+                            salvage_ids.append(rid)
+                data.update({"family_id": fid, "family_status": "ARCHIVED", "drained_node_ids": drained_ids, "salvage_review_ids": salvage_ids})
+            elif fmode == "reactivate":
+                sq = int(details.get("slot_quota") or 1)
+                if sq < 1:
+                    sq = 1
+                conn.execute("UPDATE method_families SET family_status='ACTIVE', slot_quota=? WHERE family_id=?", (sq, fid))
+                reconcile_qid = str(fam["question_id"])
+                data.update({"family_id": fid, "family_status": "ACTIVE", "slot_quota": sq})
             else:
-                raise FailClosedError(ERR_INVALID_INPUT, "学派操作仅接受 archive 或 reactivate")
-            data["family_id"] = fid
+                raise FailClosedError(ERR_INVALID_INPUT, "family_manage.mode 仅接受 set_slots / set_mandate / archive / reactivate")
+        elif operation == "prune_tip":
+            nid = str(details.get("node_id") or "").strip()
+            target = _active_node(conn, nid)
+            reason = str(details.get("reason") or details.get("summary_md") or "PRUNED_BY_CHIEF").strip()
+            conn.execute("UPDATE lineage_nodes SET is_pruned=1, updated_at=? WHERE node_id=?", (now, nid))
+            cur_ab = conn.execute(
+                "UPDATE tree_frontier_leads SET status='ABANDONED', updated_at=? WHERE status='OPEN' AND (anchor_node_id=? OR source_node_id=?)",
+                (now, nid, nid),
+            )
+            cancelled_gaps: list[str] = []
+            for gid in details.get("cancel_gap_ids") or []:
+                g_cur = conn.execute("UPDATE open_lemma_gaps SET status='CANCELLED', updated_at=? WHERE gap_id=? AND status='OPEN'", (now, str(gid).strip()))
+                if g_cur.rowcount > 0:
+                    cancelled_gaps.append(str(gid).strip())
+            live_children = conn.execute(
+                """SELECT * FROM lineage_nodes WHERE (node_id=? OR parent_node_id=?)
+                   AND node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE')
+                   AND control_state NOT IN ('HIBERNATED','DRAIN_AFTER_TURN')""",
+                (nid, nid),
+            ).fetchall()
+            drained_ids = []
+            for n in live_children:
+                conn.execute("UPDATE lineage_nodes SET is_pruned=1 WHERE node_id=?", (n["node_id"],))
+                if _drain_node(conn, n, "FINISH_CURRENT_HANDOFF", op_id, actor):
+                    pending.add(str(n["node_id"]))
+                drained_ids.append(str(n["node_id"]))
+            _insert_intervention(
+                conn, node_id=nid, question_id=str(target["question_id"]), action="TIP_PRUNED",
+                actor_source=actor, details={"reason": reason, "cancelled_gap_ids": cancelled_gaps, "op_id": op_id}, now=now,
+            )
+            data.update({"node_id": nid, "abandoned_leads": int(cur_ab.rowcount or 0), "cancelled_gap_ids": cancelled_gaps, "drained_node_ids": drained_ids})
+        elif operation == "inject_frontier_lead":
+            from .tree_frontier import add_frontier_lead, spawn_node_for_frontier_lead
+            fid = str(details.get("family_id") or "").strip()
+            fam = conn.execute("SELECT * FROM method_families WHERE family_id=? AND family_status='ACTIVE'", (fid,)).fetchone()
+            if fam is None:
+                raise FailClosedError(ERR_NOT_FOUND, f"活跃学派树 {fid!r} 不存在")
+            goal_md = str(details.get("goal_md") or details.get("summary_md") or "").strip()
+            if not goal_md:
+                raise FailClosedError(ERR_INVALID_INPUT, "inject_frontier_lead 必填 details.goal_md")
+            lead = add_frontier_lead(
+                conn,
+                question_id=str(fam["question_id"]),
+                family_id=fid,
+                goal_md=goal_md,
+                lead_kind=str(details.get("lead_kind") or "EXTEND").upper(),
+                created_by_source="chief_human",
+                anchor_node_id=details.get("anchor_node_id"),
+                secondary_node_ids=list(details.get("secondary_node_ids") or []),
+                priority=300,
+            )
+            data.update({"lead_id": lead["lead_id"], "family_id": fid, "question_id": str(fam["question_id"])})
+            if bool(details.get("spawn_immediately", False)) and workspace_root:
+                spawned = spawn_node_for_frontier_lead(conn, workspace_root=workspace_root, lead_id=lead["lead_id"], operator_named=True)
+                data["spawned_node"] = spawned
+            else:
+                reconcile_qid = str(fam["question_id"])
+        elif operation == "spawn_synthesis_tree":
+            from .tree_frontier import add_frontier_lead, spawn_node_for_frontier_lead
+            p_node = _active_node(conn, str(details.get("primary_node_id") or "").strip())
+            s_node = _active_node(conn, str(details.get("secondary_node_id") or "").strip())
+            if str(p_node["question_id"]) != str(s_node["question_id"]):
+                raise FailClosedError(ERR_INVALID_INPUT, "spawn_synthesis_tree 双亲节点须属于同一子题")
+            if str(p_node["family_id"] or "") == str(s_node["family_id"] or ""):
+                raise FailClosedError(ERR_INVALID_INPUT, "spawn_synthesis_tree 双亲节点须来自不同学派树")
+            qid = str(p_node["question_id"])
+            goal_md = str(details.get("synthesis_goal_md") or details.get("goal_md") or "").strip()
+            if not goal_md:
+                raise FailClosedError(ERR_INVALID_INPUT, "spawn_synthesis_tree 必填 details.synthesis_goal_md")
+            tfid = str(details.get("family_id") or details.get("target_family_id") or f"fam_{qid.lower()}_syn_{uuid4().hex[:5]}").strip()
+            sq = max(1, int(details.get("slot_quota") or 1))
+            sig = f"总控跨树合体({p_node['family_id']}+{s_node['family_id']}): {goal_md}"[:200]
+            conn.execute(
+                """INSERT INTO method_families(
+                    family_id, question_id, mechanism_signature, orthogonal_contrast,
+                    family_status, slot_quota, protection_waves_left, latest_tree_mandate_md,
+                    donor_node_ids_json, created_at
+                ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, 2, ?, ?, ?)""",
+                (tfid, qid, sig, f"跨树合体 {p_node['node_id']} + {s_node['node_id']}", sq, goal_md[:4000],
+                 _dump([str(p_node["node_id"]), str(s_node["node_id"])]), now),
+            )
+            lead = add_frontier_lead(
+                conn, question_id=qid, family_id=tfid, goal_md=goal_md,
+                lead_kind="EXTEND", created_by_source="chief_human", priority=300,
+            )
+            data.update({"family_id": tfid, "question_id": qid, "lead_id": lead["lead_id"], "slot_quota": sq})
+            if workspace_root:
+                spawned = spawn_node_for_frontier_lead(
+                    conn, workspace_root=workspace_root, lead_id=lead["lead_id"], branch_kind="SYNTHESIS", operator_named=True
+                )
+                data["spawned_node"] = spawned
+        elif operation == "inject_conference_agenda":
+            cid = str(details.get("conference_id") or "").strip()
+            agenda_md = str(details.get("human_agenda_md") or "").strip()
+            if not cid or not agenda_md:
+                raise FailClosedError(ERR_INVALID_INPUT, "inject_conference_agenda 必填 details.conference_id 与 human_agenda_md")
+            conf = conn.execute("SELECT * FROM wave_conferences WHERE conference_id=?", (cid,)).fetchone()
+            if conf is None:
+                raise FailClosedError(ERR_NOT_FOUND, f"脉冲研讨会 {cid!r} 不存在")
+            if str(conf["status"]) in ("COMPLETED", "CANCELLED", "EXPIRED", "FAILED"):
+                raise FailClosedError(ERR_CONFLICT, f"研讨会 {cid!r} 已终结 ({conf['status']})，不可再插话")
+            prev_h = str(conf["human_agenda_md"] or "").strip()
+            merged_h = (prev_h + "\n\n" + agenda_md).strip() if prev_h else agenda_md
+            ag_obj = json.loads(conf["agenda_json"] or "{}")
+            ag_obj["human_agenda_md"] = merged_h
+            bs = json.loads(conf["board_state_json"] or "{}") if "board_state_json" in conf.keys() else {}
+            if bool(details.get("post_to_board", True)):
+                posts = list(bs.get("posts") or [])
+                next_no = max((int(p.get("post_no") or 0) for p in posts), default=0) + 1
+                posts.append({
+                    "post_no": next_no,
+                    "round": int(bs.get("current_round_no") or 1),
+                    "node_id": "gw_chief",
+                    "family_id": "HUMAN_CHIEF",
+                    "target_node_ids": [],
+                    "reply_to_post_nos": [],
+                    "speech_act": "HUMAN_AGENDA_INJECTION",
+                    "statement_md": agenda_md,
+                    "unverified_ideas": [],
+                    "at": now,
+                })
+                bs["posts"] = posts
+            conn.execute(
+                "UPDATE wave_conferences SET human_agenda_md=?, agenda_json=?, board_state_json=? WHERE conference_id=?",
+                (merged_h, _dump(ag_obj), _dump(bs), cid),
+            )
+            data.update({"conference_id": cid, "human_agenda_md": merged_h, "posted_to_board": bool(details.get("post_to_board", True))})
+        elif operation == "subproblem_govern":
+            from ..mcp_core_helpers import next_prefixed_id
+            from .subproblem_locks import get_subproblem_active_spec_revision
+            qid = str(details.get("question_id") or "").strip()
+            sub_op = str(details.get("sub_op") or details.get("mode") or "").strip().lower()
+            qrow = conn.execute("SELECT * FROM subproblem_runtime_state WHERE question_id=?", (qid,)).fetchone()
+            if qrow is None:
+                raise FailClosedError(ERR_NOT_FOUND, f"子题 {qid!r} 不存在")
+            if sub_op == "unlock_subproblem":
+                cur_max_w = int(qrow["max_waves"] or 6)
+                cur_w = int(qrow["completed_waves"] or 0)
+                new_max_w = max(cur_max_w, cur_w + 3)
+                conn.execute(
+                    """UPDATE subproblem_runtime_state
+                       SET desired_state='ACTIVE', dispatch_state='DISPATCHING', block_reason_code='',
+                           max_waves=?, dispatch_generation=dispatch_generation+1, updated_at=?
+                       WHERE question_id=?""",
+                    (new_max_w, now, qid),
+                )
+                reconcile_qid = qid
+                data.update({"question_id": qid, "dispatch_state": "DISPATCHING", "max_waves": new_max_w})
+            elif sub_op == "trigger_composite_audit":
+                entry_ids = [str(e).strip() for e in (details.get("composite_entry_ids") or []) if str(e).strip()]
+                if len(entry_ids) < 2 or len(set(entry_ids)) != len(entry_ids):
+                    raise FailClosedError(ERR_INVALID_INPUT, "trigger_composite_audit 须提供至少 2 篇不同的核心 L3")
+                active_rev = get_subproblem_active_spec_revision(conn, qid)
+                rows = conn.execute(
+                    """SELECT entry_id, bound_obs_ids_json FROM internal_research_ledger
+                       WHERE question_id=? AND entry_id IN (SELECT value FROM json_each(?))
+                         AND ledger_type='L3_VERIFIED' AND is_active=1 AND verified_spec_revision>=?
+                         AND rigor_score>=7 AND COALESCE(publish_tier,'')!='MARGINAL_NOTE'""",
+                    (qid, _dump(entry_ids), active_rev),
+                ).fetchall()
+                if len(rows) != len(entry_ids):
+                    raise FailClosedError(ERR_LOCKED, "组合终核须全部为当前口径、有效且 rigor>=7 的核心 L3")
+                obs_ids = sorted({obs for r in rows for obs in json.loads(r["bound_obs_ids_json"] or "[]")})
+                rev_id = next_prefixed_id(conn, "review_queue", "review_id", "rev_")
+                mlk = f"mlk_comp_{qid.lower()}_{uuid4().hex[:8]}"
+                conn.execute(
+                    """INSERT INTO review_queue(
+                        review_id, question_id, source_node_id, source_type, proposer_session_id,
+                        manuscript_title, spec_revision, column_a_snapshot_md, composite_entry_ids_json,
+                        declared_citations_json, bound_obs_ids_json, manuscript_lineage_key,
+                        chief_audit_focus_md, non_blocking, created_at, updated_at
+                    ) VALUES (?, ?, '', 'COMPOSITE_FULL_GOAL', 'gw-chief', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+                    (rev_id, qid, f"{qid} 总控组合完备核验", active_rev,
+                     str(details.get("summary_md") or "人类总控主动发起组合完备终核"),
+                     _dump(entry_ids), _dump(entry_ids), _dump(obs_ids), mlk,
+                     str(details.get("chief_audit_focus_md") or ""), now, now),
+                )
+                data.update({"question_id": qid, "review_id": rev_id, "composite_entry_ids": entry_ids})
+            elif sub_op == "manage_lemma_gap":
+                gact = str(details.get("gap_action") or "").strip().lower()
+                if gact == "create":
+                    stmt = str(details.get("formal_statement_md") or "").strip()
+                    if not stmt:
+                        raise FailClosedError(ERR_INVALID_INPUT, "create 缺口必填 formal_statement_md")
+                    gid = f"gap_{qid.lower()}_{uuid4().hex[:8]}"
+                    conn.execute(
+                        """INSERT INTO open_lemma_gaps(
+                            gap_id, question_id, blocked_node_id, blocked_family_id, created_by_source,
+                            formal_statement_md, verification_spec_md, gap_tier, status, created_at
+                        ) VALUES (?, ?, NULL, ?, 'chief_human', ?, ?, 'LOAD_BEARING', 'OPEN', ?)""",
+                        (gid, qid, details.get("family_id") or None, stmt, str(details.get("verification_spec_md") or ""), now),
+                    )
+                    data.update({"gap_id": gid, "status": "OPEN"})
+                elif gact in ("cancel", "fulfill"):
+                    gid = str(details.get("gap_id") or "").strip()
+                    new_st = "CANCELLED" if gact == "cancel" else "FULFILLED"
+                    cur_g = conn.execute(
+                        "UPDATE open_lemma_gaps SET status=?, fulfilled_at=? WHERE gap_id=? AND question_id=?",
+                        (new_st, now if gact == "fulfill" else None, gid, qid),
+                    )
+                    if cur_g.rowcount != 1:
+                        raise FailClosedError(ERR_NOT_FOUND, f"子题 {qid} 无缺口 {gid!r}")
+                    data.update({"gap_id": gid, "status": new_st})
+                else:
+                    raise FailClosedError(ERR_INVALID_INPUT, "manage_lemma_gap.gap_action 仅允许 create / cancel / fulfill")
+            else:
+                raise FailClosedError(ERR_INVALID_INPUT, "subproblem_govern.sub_op 仅允许 unlock_subproblem / trigger_composite_audit / manage_lemma_gap")
+        elif operation == "review_remedy":
+            from ..mcp_core_helpers import next_prefixed_id
+            from .wave_verdict_actions import enqueue_salvage_review
+            rkind = str(details.get("remedy_kind") or details.get("mode") or "").strip().lower()
+            if rkind == "request_rereview":
+                orig_rid = str(details.get("review_id") or "").strip()
+                orig = conn.execute("SELECT * FROM review_queue WHERE review_id=?", (orig_rid,)).fetchone()
+                if orig is None:
+                    raise FailClosedError(ERR_NOT_FOUND, f"审稿单 {orig_rid!r} 不存在")
+                focus_md = str(details.get("chief_audit_focus_md") or details.get("reason") or "总控要求重新独立盲审复核").strip()
+                new_rid = next_prefixed_id(conn, "review_queue", "review_id", "rev_")
+                conn.execute(
+                    """INSERT INTO review_queue(
+                        review_id, question_id, source_node_id, source_type, proposer_session_id,
+                        non_blocking, manuscript_title, spec_revision, column_a_snapshot_md, column_b_snapshot_md,
+                        bound_obs_ids_json, declared_citations_json, composite_entry_ids_json,
+                        artifact_rel_path, artifact_snapshot_abs_path, manuscript_dir_rel_path,
+                        supporting_rel_paths_json, revises_review_id, manuscript_lineage_key,
+                        chief_audit_focus_md, sanitized_code_diff_md, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'gw-chief', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        new_rid, orig["question_id"], orig["source_node_id"], orig["source_type"],
+                        f"[总控复审] {orig['manuscript_title']}", int(orig["spec_revision"] or 0),
+                        orig["column_a_snapshot_md"], orig["column_b_snapshot_md"],
+                        orig["bound_obs_ids_json"], orig["declared_citations_json"], orig["composite_entry_ids_json"],
+                        orig["artifact_rel_path"], orig["artifact_snapshot_abs_path"], orig["manuscript_dir_rel_path"],
+                        orig["supporting_rel_paths_json"], orig_rid, orig["manuscript_lineage_key"] or f"mlk_re_{orig_rid}",
+                        focus_md[:2000], orig["sanitized_code_diff_md"], now, now,
+                    ),
+                )
+                data.update({"original_review_id": orig_rid, "new_review_id": new_rid, "chief_audit_focus_md": focus_md})
+            elif rkind == "trigger_salvage":
+                snid = str(details.get("source_node_id") or details.get("node_id") or "").strip()
+                target = _active_node(conn, snid)
+                rid = enqueue_salvage_review(conn, target, now)
+                if not rid:
+                    raise FailClosedError(ERR_LOCKED, f"节点 {snid!r} 无可抢救实证记录，或已在审/已录用 L3")
+                data.update({"source_node_id": snid, "salvage_review_id": rid})
+            else:
+                raise FailClosedError(ERR_INVALID_INPUT, "review_remedy.remedy_kind 仅允许 request_rereview / trigger_salvage")
         elif operation == "pin_note":
             data.update(_pin_note(conn, details))
         elif operation == "submit_ticket":
@@ -457,13 +799,19 @@ def operator_command(
             })
         elif operation == "approve_wave_verdict":
             from .proposals import approve_control_proposal
+            from .wave_engine import apply_wave_verdict_overrides
             proposal_id = str(details.get("proposal_id") or "")
-            row = conn.execute("SELECT action_type FROM control_proposals WHERE proposal_id=?", (proposal_id,)).fetchone()
+            row = conn.execute("SELECT action_type, target_id FROM control_proposals WHERE proposal_id=?", (proposal_id,)).fetchone()
             if row is None or row["action_type"] != "APPROVE_WAVE_VERDICT":
-                raise FailClosedError(ERR_INVALID_INPUT, "请提供待签批的圆桌裁决提案")
-            data.update(approve_control_proposal(conn, workspace_root=workspace_root, proposal_id=proposal_id,
-                                                 decision="APPROVE", approved_by_source=actor_source,
-                                                 prepared_growth=prepared_growth))
+                raise FailClosedError(ERR_INVALID_INPUT, "请提供待签批的脉冲研讨会公报提案")
+            dec = str(details.get("decision") or "APPROVE").strip().upper()
+            if dec == "APPROVE" and isinstance(details.get("overrides"), dict) and details["overrides"]:
+                ov_res = apply_wave_verdict_overrides(conn, conference_id=str(row["target_id"]), overrides=details["overrides"])
+                data["overrides_applied"] = ov_res
+            data.update(approve_control_proposal(
+                conn, workspace_root=workspace_root, proposal_id=proposal_id,
+                decision=dec, approved_by_source=actor_source, prepared_growth=prepared_growth,
+            ))
         elif operation == "recover_queue":
             res = conn.execute(
                 """UPDATE runtime_effects SET status='PENDING',owner_instance_id='',lease_expires_at=NULL,
@@ -494,6 +842,9 @@ def operator_command(
             )
         _expire_and_settle(conn, op_id)
         receipt = read_receipt(conn.execute("SELECT * FROM operation_receipts WHERE op_id=?", (op_id,)).fetchone())
+    if reconcile_qid and workspace_root:
+        from .tree_frontier import reconcile_tree_frontier_spawns
+        data["reconcile_spawns"] = reconcile_tree_frontier_spawns(conn, workspace_root=workspace_root, question_id=reconcile_qid)
     return {**receipt, **data}
 
 

@@ -193,6 +193,9 @@ CREATE TABLE IF NOT EXISTS lineage_nodes (
     scratch_log_json TEXT NOT NULL DEFAULT '[]',
     lane_assignment TEXT DEFAULT '',
     explorer_will_md TEXT NOT NULL DEFAULT '',
+    active_claim_md TEXT NOT NULL DEFAULT '',
+    intra_merge_node_ids_json TEXT NOT NULL DEFAULT '[]',
+    is_pruned INTEGER NOT NULL DEFAULT 0,
     pending_handoff_mode TEXT CHECK(pending_handoff_mode IS NULL OR pending_handoff_mode IN ('HANDOFF_70','CRASH_RECOVERY')),
     pending_handoff_reason TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -208,7 +211,9 @@ CREATE TABLE IF NOT EXISTS lineage_dead_ends (
     dead_end_id TEXT PRIMARY KEY,
     question_id TEXT NOT NULL,
     branch_id TEXT NOT NULL,
+    family_id TEXT NOT NULL DEFAULT '',
     node_id TEXT NOT NULL,
+    invalidates_ancestor_node_id TEXT,
     category TEXT NOT NULL CHECK(category IN ('SCIENTIFIC_REFUTATION','IMPL_FAILURE','ENV_FAILURE')),
     scope_condition_md TEXT NOT NULL,
     failure_mechanism_md TEXT NOT NULL,
@@ -218,7 +223,7 @@ CREATE TABLE IF NOT EXISTS lineage_dead_ends (
 CREATE INDEX IF NOT EXISTS idx_dead_ends_branch ON lineage_dead_ends(branch_id, created_at);
 
 -- ============================================================================
--- 8. 视图 ①：谱系状态看板 (lineage_briefings，<= 5000 字硬限)
+-- 8. 视图 ①：谱系状态看板 (lineage_briefings，<= 8000 字硬限)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS lineage_briefings (
     briefing_id TEXT PRIMARY KEY,
@@ -229,7 +234,7 @@ CREATE TABLE IF NOT EXISTS lineage_briefings (
     sec3_bottleneck TEXT NOT NULL,
     sec4_dead_ends TEXT NOT NULL,
     sec5_immediate_will TEXT NOT NULL,
-    total_chars INTEGER NOT NULL CHECK(total_chars <= 5000),
+    total_chars INTEGER NOT NULL CHECK(total_chars <= 8000),
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_briefings_node ON lineage_briefings(node_id, created_at);
@@ -312,6 +317,12 @@ CREATE TABLE IF NOT EXISTS review_queue (
     bound_obs_ids_json TEXT NOT NULL DEFAULT '[]',
     artifact_rel_path TEXT,
     artifact_snapshot_abs_path TEXT,
+    manuscript_dir_rel_path TEXT NOT NULL DEFAULT '',
+    supporting_rel_paths_json TEXT NOT NULL DEFAULT '[]',
+    revises_review_id TEXT NOT NULL DEFAULT '',
+    manuscript_lineage_key TEXT NOT NULL DEFAULT '',
+    feedback_consumed_at TEXT,
+    chief_audit_focus_md TEXT NOT NULL DEFAULT '',
     sanitized_code_diff_md TEXT NOT NULL DEFAULT '',
     stage1_ledger_json TEXT,
     stage1_locked_at TEXT,
@@ -351,6 +362,8 @@ CREATE TABLE IF NOT EXISTS internal_research_ledger (
     exact_refuted_scope_md TEXT,
     body_proof_or_code_md TEXT NOT NULL,
     bound_obs_ids_json TEXT NOT NULL DEFAULT '[]',
+    capsule_dir_abs_path TEXT NOT NULL DEFAULT '',
+    capsule_manifest_json TEXT NOT NULL DEFAULT '{}',
     verified_review_id TEXT REFERENCES review_queue(review_id),
     is_active INTEGER NOT NULL DEFAULT 1,
     recheck_required INTEGER NOT NULL DEFAULT 0,
@@ -414,6 +427,10 @@ CREATE TABLE IF NOT EXISTS method_families (
     orthogonal_contrast TEXT NOT NULL,
     family_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(family_status IN ('ACTIVE','BLOCKED','ARCHIVED')),
     blocking_lemma TEXT,
+    slot_quota INTEGER NOT NULL DEFAULT 1,
+    protection_waves_left INTEGER NOT NULL DEFAULT 1,
+    latest_tree_mandate_md TEXT NOT NULL DEFAULT '',
+    donor_node_ids_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_families_q ON method_families(question_id, family_status);
@@ -427,8 +444,9 @@ CREATE TABLE IF NOT EXISTS epistemic_edges (
     target_id TEXT NOT NULL,
     edge_track TEXT NOT NULL CHECK(edge_track IN ('FACT_LOG','CLAIM_DECLARED')),
     edge_type TEXT NOT NULL CHECK(edge_type IN (
-        'READ','RETRIEVED','USED_TOOL',
-        'REQUIRED_PREMISE','INDEPENDENT_SUPPORT','MOTIVATING_REF'
+        'READ','RETRIEVED','USED_TOOL','MOUNTED_CAPSULE',
+        'REQUIRED_PREMISE','INDEPENDENT_SUPPORT','MOTIVATING_REF',
+        'INTRA_TREE_MERGE'
     )),
     session_id TEXT DEFAULT '',
     metadata_json TEXT NOT NULL DEFAULT '{}',

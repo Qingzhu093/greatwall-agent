@@ -69,6 +69,7 @@ flowchart LR
 | **[`ROADMAP.md`](./ROADMAP.md)** | **演进路线图与问题清账本**：已解决项、下一步实测与容器强隔离计划、角色精简与开放生态构想 |
 | **[`docs/dsh_development_handbook.md`](./docs/dsh_development_handbook.md)** | **DSH `0.2.2-rc.5` 插件开发手册**：客观记录 DSH 插件、Preset、Schema、会话托管与 Windows 排坑规范 |
 | **[`docs/paper_study/README.md`](./docs/paper_study/README.md)** | **前沿文献研读库**：影响本项目设计的 37+ 篇论文与工程报告中文研读笔记 |
+| **[`docs/archive/README.md`](./docs/archive/README.md)** | **历史演进与设计归档总馆**：严格区分开源后版本轨迹（`oss_history/`）与未开源内部演进（`pre_oss/`），含两套标题体系对照与交叉比对索引 |
 | **[`REFERENCES.md`](./REFERENCES.md)** & **[`CONTRIBUTING.md`](./CONTRIBUTING.md)** | 完整学术与工程溯源索引、开源协作指南（Apache 2.0 + DCO 1.1） |
 
 ---
@@ -139,7 +140,7 @@ greatwall-agent/
     ├── dsh_development_handbook.md # DSH 0.2.2-rc.5 插件开发手册
     ├── paper_study/                # 前沿文献与工程报告深度研读库
     ├── assets/                     # 系统架构图资产
-    └── archive/                    # 历史演进与设计归档（早期手稿、v0.2 文档与历轮审计记录）
+    └── archive/                    # 历史演进与设计归档（开源后时间线/交接手册 + 未开源手稿、V6-Up v3.0 终稿与历轮审计）
 ```
 
 ---

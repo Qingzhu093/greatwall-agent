@@ -88,7 +88,10 @@ function LivingSurveyView({ data }) {
                       className: "gw-row",
                       children: [
                         jsx("strong", { className: "gw-mono", children: `${g.gap_id} (${g.question_id})` }),
-                        jsx("span", { className: "gw-badge gw-b-warn", children: `阻塞节点 ${g.blocked_node_id}` })
+                        jsx("span", {
+                          className: "gw-badge gw-b-warn",
+                          children: g.blocked_node_id ? `阻塞节点 ${g.blocked_node_id}` : `来源 ${g.created_by_source || "composite/chief"}`
+                        })
                       ]
                     }),
                     jsx("div", { children: g.formal_statement_md })
@@ -100,11 +103,19 @@ function LivingSurveyView({ data }) {
       jsxs("div", {
         className: "gw-card",
         children: [
-          jsx("div", { className: "gw-card-hd", children: `宏观大外环圆桌会议 (${waves.length})` }),
+          jsx("div", { className: "gw-card-hd", children: `脉冲研讨会看板与《研讨会公报》流 (${waves.length})` }),
           waves.length === 0
-            ? jsx("div", { className: "gw-muted", children: "尚未触发波次圆桌会议。" })
-            : waves.slice(0, 6).map((w) =>
-                jsxs("div", {
+            ? jsx("div", { className: "gw-muted", children: "尚未触发脉冲研讨会。" })
+            : waves.slice(0, 6).map((w) => {
+                let boardPosts = [];
+                let followupUsed = 0;
+                try {
+                  const bs = typeof w.board_state_json === "string" ? JSON.parse(w.board_state_json || "{}") : (w.board_state || {});
+                  boardPosts = Array.isArray(bs.posts) ? bs.posts : [];
+                  followupUsed = Number(bs.followup_rounds_used || 0);
+                } catch {}
+                const commText = String(w.communique_public_md || w.minutes_md || "").trim();
+                return jsxs("div", {
                   className: "gw-item",
                   children: [
                     jsxs("div", {
@@ -114,28 +125,29 @@ function LivingSurveyView({ data }) {
                         jsx("span", { className: stateBadgeClass(w.status), children: w.status })
                       ]
                     }),
-                    w.minutes_md
+                    jsx("div", { className: "gw-muted", children: `看板帖数 ${boardPosts.length} · 动态追辩 ${followupUsed}/3 轮` }),
+                    commText
                       ? jsxs("div", {
                           children: [
                             jsx("div", {
                               className: "gw-summary",
-                              children: expandedWaves[w.conference_id] || String(w.minutes_md).length <= 180
-                                ? String(w.minutes_md)
-                                : `${String(w.minutes_md).slice(0, 180)}…`
+                              children: expandedWaves[w.conference_id] || commText.length <= 220
+                                ? commText
+                                : `${commText.slice(0, 220)}…`
                             }),
-                            String(w.minutes_md).length > 180
+                            commText.length > 220
                               ? jsx("button", {
                                   className: "gw-link-btn",
                                   onClick: () => setExpandedWaves((prev) => ({ ...prev, [w.conference_id]: !prev[w.conference_id] })),
-                                  children: expandedWaves[w.conference_id] ? "收起纪要" : "展开完整纪要"
+                                  children: expandedWaves[w.conference_id] ? "收起公报" : "展开完整公报"
                                 })
                               : null
                           ]
                         })
                       : null
                   ]
-                }, w.conference_id)
-              )
+                }, w.conference_id);
+              })
         ]
       })
     ]

@@ -201,8 +201,16 @@ def apply_revise_or_exhaust(
     reason_text: str,
     now: str,
 ) -> dict[str, Any]:
-    """处理 REVISE 退修；若为 LOCAL_LEMMA_SUBMISSION 则走一次性结单，绝不打断已推进的原分支（裁决 2）。"""
-    if is_local_lemma_review(rev):
+    """v0.3.3 退修处理：
+    1. COMPOSITE_FULL_GOAL 判 REVISE：记 CLOSED_REVISE 并将所缺胶水命题写入可空 open_lemma_gaps(blocked_node_id=NULL)，绝不误入 L2；
+    2. 按 manuscript_lineage_key 精确统计同退修链历史 CLOSED_REVISE 次数，满 3 次自动终结为 CLOSED_REFUTED 并归档 L2(UNRESOLVED_OBJECTION)；
+    3. 未超限则记 CLOSED_REVISE，向同树 tree_frontier_leads 插入 REVISE_MANUSCRIPT 前沿点并投递分支审稿反馈（绝不篡改已封存节点）。
+    """
+    qid = str(rev["question_id"])
+    rev_id = str(rev["review_id"])
+
+    # 1. 组合完备终核防误毙：写胶水缺口悬赏，绝不污染 L2！
+    if str(rev["source_type"]) == "COMPOSITE_FULL_GOAL":
         conn.execute(
             """
             UPDATE review_queue
@@ -210,20 +218,145 @@ def apply_revise_or_exhaust(
                 final_locked_at = ?, revision_requests_json = ?, updated_at = ?
             WHERE review_id = ?
             """,
-            (now, json.dumps(revision_items, ensure_ascii=False), now, rev["review_id"]),
+            (now, json.dumps(revision_items, ensure_ascii=False), now, rev_id),
         )
+        created_gap_ids: list[str] = []
+        for item_text in revision_items[:3]:
+            gid = next_prefixed_id(conn, "open_lemma_gaps", "gap_id", "gap_")
+            conn.execute(
+                """
+                INSERT INTO open_lemma_gaps(
+                    gap_id, question_id, blocked_node_id, blocked_family_id, origin_review_id,
+                    created_by_source, formal_statement_md, verification_spec_md, gap_tier, status, created_at
+                ) VALUES (?, ?, NULL, NULL, ?, 'composite_verifier', ?, ?, 'LOAD_BEARING', 'OPEN', ?)
+                """,
+                (gid, qid, rev_id, str(item_text)[:2000], f"来自组合终核 {rev_id} 的拼接胶水缺口", now),
+            )
+            created_gap_ids.append(gid)
+        return {
+            "exhausted_to_l2": False,
+            "composite_glue_gaps": created_gap_ids,
+            "revise_count": 1,
+            "node_status": "UNCHANGED",
+        }
+
+    # 2. 按 manuscript_lineage_key 统计该退修链此前已被判 REVISE 的次数
+    lineage_key = str(rev["manuscript_lineage_key"] or "").strip() if "manuscript_lineage_key" in rev.keys() else ""
+    if not lineage_key:
+        lineage_key = rev_id
+    prior_revises = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) AS cnt FROM review_queue
+            WHERE manuscript_lineage_key = ? AND review_id != ? AND review_status = 'CLOSED_REVISE'
+            """,
+            (lineage_key, rev_id),
+        ).fetchone()["cnt"]
+        or 0
+    )
+    cfg = load_runtime_config()
+    max_revise_before_l2 = int(cfg.get("max_revise_rounds_before_l2", 2))
+    total_revise_after = prior_revises + 1
+
+    # 第 3 次 REVISE（prior_revises >= 2）自动终结退修链入 L2(UNRESOLVED_OBJECTION)
+    if prior_revises >= max_revise_before_l2:
+        conn.execute(
+            """
+            UPDATE review_queue
+            SET review_status = 'CLOSED_REFUTED', final_verdict = 'REFUTED',
+                final_locked_at = ?, revision_requests_json = ?, updated_at = ?
+            WHERE review_id = ?
+            """,
+            (now, json.dumps(revision_items, ensure_ascii=False), now, rev_id),
+        )
+        # 取消该退修链尚未认领的旧 REVISE_MANUSCRIPT 前沿点
+        conn.execute(
+            """
+            UPDATE tree_frontier_leads SET status = 'DROPPED', updated_at = ?
+            WHERE status = 'OPEN' AND lead_kind = 'REVISE_MANUSCRIPT'
+              AND target_review_id IN (SELECT review_id FROM review_queue WHERE manuscript_lineage_key = ?)
+            """,
+            (now, lineage_key),
+        )
+        l2_id = archive_to_l2_and_seal(
+            conn,
+            rev=rev,
+            l2_category="UNRESOLVED_OBJECTION",
+            title=f"[REVISE超限] {rev['manuscript_title']}",
+            abstract_md=reason_text or "; ".join(revision_items) or "同退修链满 3 次退修仍未消解核心异议",
+            refuted_scope=reason_text or "; ".join(revision_items) or "退修链超限未解异议",
+            now=now,
+            seal_source_node=False,
+        )
+        return {
+            "exhausted_to_l2": True,
+            "manuscript_lineage_key": lineage_key,
+            "revise_count": total_revise_after,
+            "created_l2_id": l2_id,
+            "node_status": "UNCHANGED",
+        }
+
+    # 3. 常规异步退修：记 CLOSED_REVISE，向同树前沿池挂 REVISE_MANUSCRIPT 并投递反馈（严禁篡改已封存原节点！）
+    conn.execute(
+        """
+        UPDATE review_queue
+        SET review_status = 'CLOSED_REVISE', final_verdict = 'REVISE',
+            final_locked_at = ?, revision_requests_json = ?, updated_at = ?
+        WHERE review_id = ?
+        """,
+        (now, json.dumps(revision_items, ensure_ascii=False), now, rev_id),
+    )
+
+    src_node = conn.execute(
+        "SELECT node_id, family_id, branch_id, question_id FROM lineage_nodes WHERE node_id = ?",
+        (rev["source_node_id"],),
+    ).fetchone()
+    created_revise_lead_id: str | None = None
+    if src_node is not None:
+        fid = str(src_node["family_id"] or "")
+        # 若学派树活跃，写入高优 REVISE_MANUSCRIPT 前沿点供同树后续铲子认领修订
+        if fid:
+            fam_row = conn.execute("SELECT family_status FROM method_families WHERE family_id = ?", (fid,)).fetchone()
+            if fam_row is not None and str(fam_row["family_status"]) == "ACTIVE":
+                from .control_plane.tree_frontier import add_frontier_lead
+                rel_dir = str(rev["manuscript_dir_rel_path"] or "").strip() if "manuscript_dir_rel_path" in rev.keys() else ""
+                goal_txt = (
+                    f"修订退修稿 {rev_id}（{rev['manuscript_title']}，目录 {rel_dir or '行内稿'}，第 {total_revise_after} 次退修）："
+                    + "; ".join(revision_items[:4])
+                )
+                ld = add_frontier_lead(
+                    conn,
+                    question_id=qid,
+                    family_id=fid,
+                    source_node_id=str(src_node["node_id"]),
+                    created_by_source="companion",
+                    lead_kind="REVISE_MANUSCRIPT",
+                    anchor_node_id=str(src_node["node_id"]),
+                    target_review_id=rev_id,
+                    goal_md=goal_txt,
+                    priority=150,
+                )
+                created_revise_lead_id = ld["lead_id"]
+
+        # 将审稿意见同步推送给同树最新活跃节点（若有）
         latest = conn.execute(
             """
-            SELECT target.node_id
-            FROM lineage_nodes author
-            JOIN lineage_nodes target ON target.branch_id = author.branch_id AND target.question_id = author.question_id
-            WHERE author.node_id = ?
-            ORDER BY target.generation DESC LIMIT 1
+            SELECT node_id FROM lineage_nodes
+            WHERE question_id = ? AND ((? != '' AND family_id = ?) OR branch_id = ?)
+            ORDER BY CASE WHEN node_status IN ('EXPLORING', 'ACTIVE_REVISING') THEN 0 ELSE 1 END,
+                     generation DESC, created_at DESC
+            LIMIT 1
             """,
-            (rev["source_node_id"],),
+            (qid, fid, fid, str(src_node["branch_id"])),
         ).fetchone()
         if latest is not None:
-            item = {"review_id": rev["review_id"], "revision_requests": revision_items, "created_at": now}
+            item = {
+                "review_id": rev_id,
+                "manuscript_lineage_key": lineage_key,
+                "revise_round": total_revise_after,
+                "revision_requests": revision_items,
+                "created_at": now,
+            }
             conn.execute(
                 """
                 UPDATE lineage_nodes SET pending_review_feedback_json =
@@ -232,65 +365,22 @@ def apply_revise_or_exhaust(
                 (json.dumps(item, ensure_ascii=False), latest["node_id"]),
             )
             enqueue_runtime_effect(
-                conn, effect_key=f"review_feedback:{rev['review_id']}", kind="DELIVER_BRANCH_NOTE",
-                target_type="NODE", target_id=latest["node_id"],
-                payload={"message": f"快照稿 {rev['review_id']} 已退修，请查阅分支待处理审稿意见。"},
+                conn,
+                effect_key=f"review_feedback:{rev_id}",
+                kind="DELIVER_BRANCH_NOTE",
+                target_type="NODE",
+                target_id=str(latest["node_id"]),
+                payload={"message": f"投稿 {rev_id} 已退修（第 {total_revise_after} 轮），请查阅待处理审稿意见。"},
             )
-        return {
-            "exhausted_to_l2": False,
-            "local_lemma_one_shot": True,
-            "revise_count": 0,
-            "node_status": "UNCHANGED",
-        }
 
-    cfg = load_runtime_config()
-    max_revise = int(cfg.get("max_revise_rounds_before_l2", 2))
-    node = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (rev["source_node_id"],)).fetchone()
-    cur_revise = int(node["revise_count"] or 0) if node is not None else 0
-
-    if cur_revise < max_revise and node is not None:
-        new_revise = cur_revise + 1
-        conn.execute(
-            """
-            UPDATE review_queue
-            SET review_status = 'CLOSED_REVISE', final_verdict = 'REVISE',
-                final_locked_at = ?, revision_requests_json = ?, updated_at = ?
-            WHERE review_id = ?
-            """,
-            (now, json.dumps(revision_items, ensure_ascii=False), now, rev["review_id"]),
-        )
-        conn.execute(
-            """
-            UPDATE lineage_nodes
-            SET node_status = 'ACTIVE_REVISING', revise_count = ?, last_revision_requests_json = ?,
-                briefing_sealed_at = NULL, updated_at = ?
-            WHERE node_id = ?
-            """,
-            (new_revise, json.dumps(revision_items, ensure_ascii=False), now, node["node_id"]),
-        )
-        conn.execute("DELETE FROM lineage_briefings WHERE node_id = ?", (node["node_id"],))
-        return {"exhausted_to_l2": False, "revise_count": new_revise, "node_status": "ACTIVE_REVISING"}
-
-    conn.execute(
-        """
-        UPDATE review_queue
-        SET review_status = 'CLOSED_REFUTED', final_verdict = 'REFUTED',
-            final_locked_at = ?, revision_requests_json = ?, updated_at = ?
-        WHERE review_id = ?
-        """,
-        (now, json.dumps(revision_items, ensure_ascii=False), now, rev["review_id"]),
-    )
-    l2_id = archive_to_l2_and_seal(
-        conn,
-        rev=rev,
-        l2_category="UNRESOLVED_OBJECTION",
-        title=f"[REVISE超限] {rev['manuscript_title']}",
-        abstract_md=reason_text or "; ".join(revision_items) or "超过最大返工轮次仍未解决审稿异议",
-        refuted_scope=reason_text or "; ".join(revision_items) or "返工超限未解异议",
-        now=now,
-        seal_source_node=True,
-    )
-    return {"exhausted_to_l2": True, "revise_count": cur_revise + 1, "created_l2_id": l2_id, "node_status": "SEALED"}
+    return {
+        "exhausted_to_l2": False,
+        "local_lemma_one_shot": bool(is_local_lemma_review(rev)),
+        "manuscript_lineage_key": lineage_key,
+        "revise_count": total_revise_after,
+        "created_revise_lead_id": created_revise_lead_id,
+        "node_status": "UNCHANGED",
+    }
 
 
 def enqueue_exploit_ticket_if_present(

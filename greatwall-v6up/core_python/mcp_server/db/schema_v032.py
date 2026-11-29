@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS internal_survey_requests (
         CHECK(focus_scope IN ('QUESTION_ONLY', 'CROSS_QUESTION_ALL')),
     status TEXT NOT NULL DEFAULT 'PENDING'
         CHECK(status IN ('PENDING', 'RUNNING', 'FULFILLED', 'FAILED')),
-    report_md TEXT NOT NULL DEFAULT '' CHECK(length(report_md) <= 4000),
+    report_md TEXT NOT NULL DEFAULT '' CHECK(length(report_md) <= 16000),
     cited_entry_ids_json TEXT NOT NULL DEFAULT '[]',
     cited_obs_ids_json TEXT NOT NULL DEFAULT '[]',
     chronicler_session_id TEXT NOT NULL DEFAULT '',

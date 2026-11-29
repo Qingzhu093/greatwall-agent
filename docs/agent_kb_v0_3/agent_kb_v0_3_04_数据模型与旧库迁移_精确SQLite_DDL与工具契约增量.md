@@ -1,569 +1,274 @@
-# 知识卡 04（`v0.3.2` 权威定稿）：全量数据模型、精确 SQLite DDL、旧库无损热迁移与 53 窄工具契约
+# 知识卡 04（`v0.3.3` 权威定稿）：全量数据模型、精确 SQLite DDL、无损热迁移与 8 角色窄工具契约
 
-> **权威基线**：本文件与 [`greatwall_v0_3_2_architecture_and_engineering_manual.md`](../greatwall_v0_3_2_architecture_and_engineering_manual.md) 及 [`core_python/mcp_server/db/`](../../greatwall-v6up/core_python/mcp_server/db) 100% 对齐，完整涵盖 **`33` 张核心物理表 + `2` 张 FTS5 全文检索表 + `2` 个只读聚合视图 + `4` 条硬件级防作弊触发器**，以及 **`53` 个内核 MCP 窄工具**（另加宿主 `chief_watchdog_status` 共 54 个）。所有 SQL 均已在开启 `PRAGMA foreign_keys = ON` 的空库、`v0.2.0` 旧库与第三轮实机运行库克隆体上实测零违例通过。
+> **权威基线**：本文件与根目录 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 及四篇子系统架构论文（`ARCH_PAPER_01`–`04`）100% 严密对齐，完整定义 **多游标学派谱系树（`method_families` + `tree_frontier_leads` + `lineage_nodes`）、不可变微型论文胶囊（`library_capsules/`）、无字数电报限制的《研讨会公报（Wave Communiqué）》数据模型、存量旧库幂等无损热迁移流水线、4 条防篡改硬触发器 + 1 条纪元继承触发器**，以及 **`CONTRACTS_SCHEMA_VERSION = "0.3.3"` 全院 8 角色 × 44 个内核 MCP 窄工具精确契约（含 `gw_chief` 全套人机协同扩权）**。
 
 ---
 
-## 一、全院 33 张核心物理表全景总索引
+## 一、核心物理表全景总索引与兼容字段语义映射
 
-| 分层 | 表序号与物理表名 | 主键 | 归属工程与核心职责 |
+### 1.1 核心物理表总表（兼容存量库 + 新增 `tree_frontier_leads`）
+
+| 所属子系统 | 物理表名 | 主键 | 核心职责与 `v0.3.3` 演进要点 |
 | :--- | :--- | :--- | :--- |
-| **基础层 (`schema_base.py`，19 张)** | `01. parse0_contract` | `contract_id` | 立项契约、子题顺序 `question_order_json`、自主档位 `autonomy_mode`、纪元 `epoch_id` |
-| | `02. instruments` | `(instrument_id, version)` | 三类仪器注册、版本快照与校准集路径 |
-| | `03. observations` | `obs_id` | 正式观测收据账本（含四元哈希与 **`frozen_code_snapshot_path`**） |
-| | `04. probe_diagnostic_logs` | `probe_id` | 高频 `probe` 诊断日志（隔离不污正式观测） |
-| | `05. async_eval_jobs` | `job_id` | `heavy` 重型异步评测队列与单次扣费锁 |
-| | `06. lineage_nodes` | `node_id` | 单班岗探索节点主表（`360k` 默认窗口、52% 夜科学赌注、圆桌同行备忘） |
-| | `07. lineage_dead_ends` | `dead_end_id` | 分支私有死胡同只追加表 |
-| | `08. lineage_briefings` | `briefing_id` | 五段式行前看板（硬限 `total_chars <= 3600`） |
-| | `09. external_literature_cards` *(+FTS5)* | `ref_id` | 外藏公开参考与定理卡 `[R###]` |
-| | `10. internal_research_ledger` *(+FTS5)* | `entry_id` | 馆藏微型学术论文库（署名、谱系、引文网、三维分、三档分层、审稿附页） |
-| | `11. review_queue` | `review_id` | 两阶段三维盲审队列（支持非阻塞快照稿与多篇组合完备终核单） |
-| | `12. pending_revalidation_queue` | `queue_id` | 仪器升版后 Stage B 待重评队列 |
-| | `13. method_families` | `family_id` | 正交方法学派登记表（`ACTIVE / BLOCKED / ARCHIVED`） |
-| | `14. epistemic_edges` | `edge_id` | 事实读取边（`FACT_LOG`）与承重引用边（`CLAIM_DECLARED`） |
-| | `15a. works_engineering_queue` | `ticket_id` | 工造司 5 类工单表（含精确 `resolution_note` 与版本溯源） |
-| | `15b. survey_requests` | `req_id` | 脱敏外网文献查新请求表（专供 `external_surveyor`） |
-| | `16a. compliance_alerts` | `alert_id` | 立项门禁与口径歧义合规告警表 |
-| | `16b. saved_graph_queries` | `query_name` | 受控只读 SQL 图查询视图表 |
-| | `17. project_closure_state` | `id (=1)` | Stage 3 外部不可变冻结目录与终核哈希锁 |
-| **三层治理层 (`schema_v03.py`，7 张)** | `20. subproblem_runtime_state` | `question_id` | 子题权重、并发上限、派工开关与三道停工锁 |
-| | `21. node_interventions` | `intervention_id` | 人工接管、SHA-256 改码对账、导师便签与撤编审计表 |
-| | `22. runtime_effects` | `seq` | 带 60 秒租约的 11 类宿主副作用 Outbox 队列 |
-| | `23. open_lemma_gaps` | `gap_id` | 缺失引理悬赏榜（区分 `LOAD_BEARING` 与 `IMPROVEMENT`） |
-| | `24. control_proposals` | `proposal_id` | 高危控制与宪章确认提案表 |
-| | `25. subproblem_living_surveys` | `survey_id` | 子题全局总览（核心四栏 `<= 4000` 字 + 独立 `marginal_notes_md <= 1500` 字） |
-| | `26. wave_conferences` | `conference_id` | 脉冲同行拼图工作坊表（三问议程、`<= 6000` 字纪要、分脉备忘、双模收敛） |
-| **运维总控层 (`schema_v031.py`，6 张)** | `28. run_arrangements` | `arrangement_id` | 版本化人类运行安排栈（四维正交控制与智能到期覆盖） |
-| | `29. operation_receipts` | `op_id` | 总控与面板共用的四态诚实操作回执表 |
-| | `30a. chief_pinned_notes` | `note_id` | 总控置顶科研共识备忘（全院活跃上限 `<= 400` 字） |
-| | `30b. handback_records` | `handback_id` | 带人类授权透传凭证的子节点越界转办单 |
-| | `31. epoch_archives` | `epoch_id` | 跨轮重置纪元归档台账 |
-| | `32. operator_runtime_slots` | `node_id` | 进程级真实占槽与退场状态账本 |
-| **文献综述层 (`schema_v032.py`，1 张)** | `33. internal_survey_requests` | `survey_req_id` | **院内零外网专题文献综述请求与报告表（`Archive Surveyor` 专用）** |
+| **一、设施工程** | `parse0_contract` | `contract_id` | 立项契约、子题原始完成判据、`seed_families_json`、`question_order_json`、纪元 `epoch_id` |
+| | `subproblem_runtime_state` | `question_id` | 子题最大并发铲子上限 `max_active_branches`、权重、生效口径与三道停工锁 |
+| | `runtime_effects` | `seq` | 60 秒租约并发事务后副作用 Outbox 队列 |
+| | `node_interventions` | `intervention_id` | 人工接管让权、SHA-256 改码对账、单节点/整树指导便签与实时预警审计表 |
+| | `control_proposals` | `proposal_id` | 高危控制操作双端幂等审批单（带 Executive Diff 摘要） |
+| | `run_arrangements` / `operation_receipts` | `arrangement_id` / `op_id` | 版本化人类运行安排栈与四态诚实操作回执 |
+| | `chief_pinned_notes` / `handback_records` | `note_id` / `handback_id` | 总控置顶共识备忘与带人类凭证的子节点越界转办单 |
+| | `operator_runtime_slots` / `epoch_archives` | `node_id` / `epoch_id` | 进程级真实占槽账本与跨纪元归档台账 |
+| | `compliance_alerts` / `project_closure_state` | `alert_id` / `id` | 口径歧义结构化上浮告警（直通 `gw_chief` 置顶卡）与 Stage 3 不可变冻结交付状态 |
+| | *(只读兼容保留)* `saved_graph_queries` | `query_name` | 仅承载内核预置固定只读统计视图，不再向模型暴露动态 SQL 注册 |
+| **二、仪器科学工程** | `instruments` | `(instrument_id, version)` | `VERDICT / PROBE / ENV` 注册、版本源码快照与隐藏校准集路径 |
+| | `observations` | `obs_id` | 正式观测收据（含四元复合哈希与 **`frozen_code_snapshot_path`**） |
+| | `probe_diagnostic_logs` / `async_eval_jobs` | `probe_id` / `job_id` | 快速 `probe` 诊断日志与 `heavy` 异步评测队列 |
+| | `pending_revalidation_queue` / `works_engineering_queue` | `queue_id` / `ticket_id` | Stage B 待重评队列与含精确 `resolution_note` 的五类工单表 |
+| **三、后勤与谱系工程** | **`method_families`** | `family_id` | **学派谱系树主表（新增 `slot_quota`、`protection_waves_left`、`latest_tree_mandate_md`、`donor_node_ids_json`）** |
+| | **`tree_frontier_leads`** *(v0.3.3 新增)* | `lead_id` | **本树待挖前沿池（支撑顺延、回溯分叉、`0%` 树内融合、退修认领与 `gw_chief` 人工点穴）** |
+| | **`lineage_nodes`** | `node_id` | **树节点表（每活跃节点独占 `worktrees/<node_id>/`；新增 `active_claim_md`、`intra_merge_node_ids_json`、`is_pruned`）** |
+| | `lineage_dead_ends` | `dead_end_id` | 学派树共享死胡同表（新增 `family_id`、`invalidates_ancestor_node_id`） |
+| | `lineage_briefings` | `briefing_id` | 五段式定额行前看板（上限放宽至 **`total_chars <= 8000`**，严格按 `node_id / parent_node_id` 精确寻址） |
+| | `epistemic_edges` | `edge_id` | 事实读取边、承重引用边、胶囊挂载边（`MOUNTED_CAPSULE`）与树内融合边（`INTRA_TREE_MERGE`） |
+| | `open_lemma_gaps` | `gap_id` | 定理级缺失引理公共悬赏榜（**`blocked_node_id` 升级为可空**，支撑组合终核写缺口与总控人工维护） |
+| **四、图书馆与评审** | `external_literature_cards` *(+FTS5)* / `survey_requests` | `ref_id` / `req_id` | 外藏公开参考卡 `[R###]` 与脱敏外网查新队列 |
+| | **`internal_research_ledger`** *(+FTS5)* | `entry_id` | **馆藏微型论文与避坑库（新增不可变胶囊 `capsule_dir_abs_path` 与 `capsule_manifest_json`）** |
+| | **`review_queue`** | `review_id` | **双阶段三维盲审队列（新增 `manuscript_dir_rel_path`、`revises_review_id`、`manuscript_lineage_key`、`feedback_consumed_at`、`chief_audit_focus_md`）** |
+| | **`internal_survey_requests`** | `survey_req_id` | **按需院内零外网专题文献综述表（`report_md` 放宽至 `<= 16000` 字）** |
+| | **`wave_conferences`** | `conference_id` | **脉冲研讨会与《研讨会公报》表（新状态机 + `board_state_json` + 无字数限制 `communique_public_md / communique_json`）** |
+| *(历史只读保留)* | `subproblem_living_surveys` | `survey_id` | 旧版四栏总览历史存档表（`v0.3.3` 已下架 `publish_living_survey`，`get_living_survey` 升级为纯 SQL 确定性状态盘） |
+
+### 1.2 历史 `branch_*` 命名在多游标谱系树下的精确语义映射
+
+为保证存量数据库热迁移零破坏，保留部分物理列名与工具名中的 `branch` 字样，其 `v0.3.3` 权威语义如下：
+1. **`subproblem_runtime_state.max_active_branches`**：物理代表该子题允许同时运行的**最大并发活跃铲子总数 $M$**（满足子题下各活跃树 $\sum k_i \le M$）。
+2. **`lineage_nodes.branch_id` & `lineage_briefings.branch_id`**：退化为创建该树杈时的谱系路径标签（默认取 `f"{family_id}:{root_or_fork_id}"`），仅作展示追踪；**一切父代看板回溯、代码底座继承与权限校验一律严格按 `family_id` 与 `parent_node_id`（`anchor_node_id`）精确寻址，严禁再按 `WHERE branch_id = ? ORDER BY created_at DESC` 盲取最新行**（杜绝同树多把并发铲子看板互相串台）。
+3. **`chief_seed_branch`**：物理含义升级为**按人类蓝图新建一棵正交学派树 `method_family`（或向指定已有树注入高优种子节点）并动用 `+1` 人类优先保留槽立即拉起首把铲子**。
+4. **`chief_send_branch_note`**：升级支持单节点 `node_id` 投递或按 `family_id` **整树广播**（同步更新 `method_families.latest_tree_mandate_md` 并实时推送给本树所有在途铲子）。
 
 ---
 
-## 二、`v0.3.0` + `v0.3.1` + `v0.3.2` 精确建表与视图 DDL
+## 二、`v0.3.3` 新增表、增量列与约束升级精确 SQLite DDL
+
+### 2.1 新增表：`tree_frontier_leads`（多游标学派树待挖前沿池）
 
 ```sql
--- ============================================================================
--- 20. 子题级运行时调度与三道停工锁状态表 (subproblem_runtime_state)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS subproblem_runtime_state (
-    question_id TEXT PRIMARY KEY,
-    priority_weight INTEGER NOT NULL DEFAULT 100,
-    max_active_branches INTEGER NOT NULL DEFAULT 3,
-    dispatch_policy TEXT NOT NULL DEFAULT 'NORMAL'
-        CHECK(dispatch_policy IN ('NORMAL', 'NO_NEW_DISPATCH', 'PAUSED_ALL')),
-    contract_id TEXT NOT NULL DEFAULT 'active' REFERENCES parse0_contract(contract_id),
-    desired_state TEXT NOT NULL DEFAULT 'ACTIVE'
-        CHECK(desired_state IN ('ACTIVE', 'PAUSED', 'CLOSED')),
-    dispatch_state TEXT NOT NULL DEFAULT 'DISPATCHING'
-        CHECK(dispatch_state IN (
-            'DISPATCHING',
-            'STOPPED_SOLVED',
-            'PAUSED_SATURATED',
-            'PAUSED_HUMAN',
-            'PAUSED_BLOCKED',
-            'CLOSED'
-        )),
-    active_spec_revision INTEGER NOT NULL DEFAULT 0,
-    solved_entry_id TEXT REFERENCES internal_research_ledger(entry_id),
-    solved_at_spec_revision INTEGER,
-    baseline_entry_id TEXT REFERENCES internal_research_ledger(entry_id),
-    baseline_metric_value REAL,
-    metric_direction TEXT CHECK(metric_direction IN ('HIGHER_BETTER', 'LOWER_BETTER', 'QUALITATIVE') OR metric_direction IS NULL),
-    started_at TEXT NOT NULL DEFAULT '',
-    min_commitment_sec INTEGER NOT NULL DEFAULT 0,
-    question_token_budget INTEGER NOT NULL DEFAULT 0,
-    spent_tokens INTEGER NOT NULL DEFAULT 0,
-    completed_waves INTEGER NOT NULL DEFAULT 0,
-    max_waves INTEGER NOT NULL DEFAULT 0,
-    completed_nodes_since_last_l3 INTEGER NOT NULL DEFAULT 0,
-    completed_nodes_since_last_conference INTEGER NOT NULL DEFAULT 0,
-    drain_grace_sec INTEGER NOT NULL DEFAULT 60,
-    block_reason_code TEXT NOT NULL DEFAULT '',
-    block_detail_md TEXT NOT NULL DEFAULT '',
-    dispatch_generation INTEGER NOT NULL DEFAULT 1,
-    updated_at TEXT NOT NULL
-);
-
--- ============================================================================
--- 21. 节点人工接管、改码对账与介入审计表 (node_interventions)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS node_interventions (
-    intervention_id TEXT PRIMARY KEY,
-    node_id TEXT NOT NULL REFERENCES lineage_nodes(node_id),
-    question_id TEXT NOT NULL,
-    action TEXT NOT NULL CHECK(action IN (
-        'PAUSE_REQUESTED',
-        'CONTROL_YIELDED',
-        'HUMAN_CHAT_DETECTED',
-        'CODE_RECONCILED',
-        'RESUME_REQUESTED',
-        'EARLY_HANDOFF_AUTHORIZED',
-        'ADVISOR_NOTE_SENT',
-        'NODE_HIBERNATED',
-        'NODE_RETIRED',
-        'NODE_REACTIVATED'
-    )),
-    actor_source TEXT NOT NULL CHECK(actor_source IN ('human_ui', 'control_plane', 'chief_approved', 'chief_direct')),
-    prev_candidate_sha256 TEXT NOT NULL DEFAULT '',
-    curr_candidate_sha256 TEXT NOT NULL DEFAULT '',
-    prev_tools_sha256 TEXT NOT NULL DEFAULT '',
-    curr_tools_sha256 TEXT NOT NULL DEFAULT '',
-    artifact_dirty INTEGER NOT NULL DEFAULT 0,
-    cross_branch_note TEXT NOT NULL DEFAULT '',
-    details_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_node_interventions_node ON node_interventions(node_id, created_at);
-
--- ============================================================================
--- 22. 事务后宿主副作用队列 (runtime_effects，11 类完整枚举)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS runtime_effects (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    effect_key TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL CHECK(kind IN (
-        'SPAWN_PAIR',
-        'DRAIN_AND_STOP_NODE',
-        'CANCEL_NODE_SESSION',
-        'WAKE_BLOCKED_BRANCH',
-        'REFRESH_LIVING_SURVEY',
-        'RUN_INTERNAL_SURVEY',
-        'RUN_WAVE_CONFERENCE',
-        'NOTIFY_POLICY_CHANGED',
-        'NOTIFY_CHIEF',
-        'DELIVER_BRANCH_NOTE',
-        'DELIVER_HANDBACK_RECEIPT'
-    )),
-    target_type TEXT NOT NULL CHECK(target_type IN ('NODE', 'QUESTION', 'PROJECT')),
-    target_id TEXT NOT NULL,
-    target_generation INTEGER NOT NULL DEFAULT 1,
-    external_handle_id TEXT NOT NULL DEFAULT '',
-    payload_json TEXT NOT NULL DEFAULT '{}',
-    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN (
-        'PENDING', 'RUNNING', 'DONE', 'CANCELLED', 'FAILED'
-    )),
-    owner_instance_id TEXT NOT NULL DEFAULT '',
-    claimed_at TEXT,
-    lease_expires_at TEXT,
-    superseded_by_seq INTEGER,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    due_at TEXT NOT NULL DEFAULT '',
-    last_error TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    completed_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_effects_status_due ON runtime_effects(status, due_at, seq);
-CREATE INDEX IF NOT EXISTS idx_effects_target ON runtime_effects(target_type, target_id, status);
-
--- ============================================================================
--- 23. 纯命题引理悬赏榜 (open_lemma_gaps，含承重/改良双层区分)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS open_lemma_gaps (
-    gap_id TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS tree_frontier_leads (
+    lead_id TEXT PRIMARY KEY,
     question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
-    blocked_node_id TEXT NOT NULL REFERENCES lineage_nodes(node_id),
-    formal_statement_md TEXT NOT NULL,
-    verification_spec_md TEXT NOT NULL DEFAULT '',
-    gap_tier TEXT NOT NULL DEFAULT 'LOAD_BEARING'
-        CHECK(gap_tier IN ('LOAD_BEARING', 'IMPROVEMENT')),
-    source_entry_id TEXT,
-    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'FULFILLED', 'CANCELLED')),
-    fulfilled_by_entry_id TEXT REFERENCES internal_research_ledger(entry_id),
-    created_at TEXT NOT NULL,
-    fulfilled_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_lemma_gaps_q_status ON open_lemma_gaps(question_id, status);
-
--- ============================================================================
--- 24. 高危控制操作与宪章确认提案单 (control_proposals)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS control_proposals (
-    proposal_id TEXT PRIMARY KEY,
-    proposed_by TEXT NOT NULL DEFAULT 'gw_chief',
-    action_type TEXT NOT NULL CHECK(action_type IN (
-        'SET_SUBPROBLEM_STATE',
-        'AUTHORIZE_EARLY_HANDOFF',
-        'AMEND_RULING_DRAFT',
-        'AUTHORIZE_PARTIAL_DELIVERY',
-        'APPROVE_WAVE_VERDICT',
-        'SEED_HUMAN_BRANCH',
-        'SUBMIT_WORKS_OR_SURVEY_TICKET',
-        'SET_AUTONOMY_MODE',
-        'ADVANCE_EPOCH'
-    )),
-    target_id TEXT NOT NULL,
-    payload_json TEXT NOT NULL DEFAULT '{}',
-    rationale_md TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'PENDING_HUMAN'
-        CHECK(status IN ('PENDING_HUMAN', 'APPROVED_EXECUTED', 'REJECTED', 'EXPIRED', 'SUPERSEDED')),
-    approved_by_source TEXT,
-    created_at TEXT NOT NULL,
-    resolved_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_proposals_status ON control_proposals(status, created_at);
-
--- ============================================================================
--- 25. 子题活体综述导览表 (subproblem_living_surveys，核心四栏<=4000字 + 边缘隔离栏)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS subproblem_living_surveys (
-    survey_id TEXT PRIMARY KEY,
-    question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
-    revision INTEGER NOT NULL,
-    sec1_baseline_and_instruments_md TEXT NOT NULL,
-    sec2_l3_lemma_tree_md TEXT NOT NULL,
-    sec3_avoidance_radar_md TEXT NOT NULL,
-    sec4_explicit_gaps_md TEXT NOT NULL,
-    marginal_notes_md TEXT NOT NULL DEFAULT '' CHECK(length(marginal_notes_md) <= 1500),
-    total_chars INTEGER NOT NULL CHECK(total_chars <= 4000),
-    trigger_reason TEXT NOT NULL DEFAULT 'MANUAL',
-    created_at TEXT NOT NULL,
-    UNIQUE(question_id, revision)
-);
-CREATE INDEX IF NOT EXISTS idx_living_surveys_q_rev ON subproblem_living_surveys(question_id, revision DESC);
-
--- ============================================================================
--- 26. 波次脉冲同行拼图工作坊表 (wave_conferences)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS wave_conferences (
-    conference_id TEXT PRIMARY KEY,
-    question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
-    wave_no INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'ASSEMBLING' CHECK(status IN (
-        'ASSEMBLING',
-        'ROUND_1_CRITIQUE',
-        'ROUND_2_REBUTTAL',
-        'SURVEY_REFRESHING',
-        'ADJUDICATING',
-        'PENDING_HUMAN_APPROVAL',
-        'COMPLETED',
-        'CANCELLED',
-        'EXPIRED',
-        'FAILED'
-    )),
-    participant_nodes_json TEXT NOT NULL,
-    agenda_json TEXT NOT NULL DEFAULT '{}',
-    human_agenda_md TEXT NOT NULL DEFAULT '',
-    critiques_ledger_json TEXT NOT NULL DEFAULT '[]',
-    minutes_md TEXT NOT NULL DEFAULT '' CHECK(length(minutes_md) <= 6000),
-    peer_takeaways_json TEXT NOT NULL DEFAULT '{}',
-    linked_survey_id TEXT REFERENCES subproblem_living_surveys(survey_id),
-    chair_session_id TEXT NOT NULL DEFAULT '',
-    verdict_json TEXT,
-    convergence_mode TEXT CHECK(convergence_mode IN ('NONE', 'CONVERGE_FULL_COMPOSITE', 'CONVERGE_SATURATED') OR convergence_mode IS NULL),
-    synthesis_budget_nodes INTEGER NOT NULL DEFAULT 2,
-    created_at TEXT NOT NULL,
-    completed_at TEXT,
-    UNIQUE(question_id, wave_no)
-);
-
--- ============================================================================
--- 28~32. v0.3.1 运维总控平面持久表 (run_arrangements, operation_receipts 等)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS run_arrangements (
-    arrangement_id TEXT PRIMARY KEY,
-    arrangement_version INTEGER NOT NULL UNIQUE,
-    epoch_id INTEGER NOT NULL DEFAULT 1,
-    scope_type TEXT NOT NULL CHECK(scope_type IN ('PROJECT', 'QUESTION', 'NODE')),
-    target_id TEXT NOT NULL,
-    patch_json TEXT NOT NULL DEFAULT '{}',
-    summary_md TEXT NOT NULL DEFAULT '',
-    ends_on_kind TEXT NOT NULL DEFAULT 'MANUAL'
-        CHECK(ends_on_kind IN ('MANUAL', 'AT_TIME', 'AFTER_INFLIGHT_BATCH')),
-    expires_at TEXT,
-    watch_node_ids_json TEXT NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL DEFAULT 'ACTIVE'
-        CHECK(status IN ('ACTIVE', 'EXPIRED', 'SUPERSEDED', 'REVOKED')),
-    superseded_by_id TEXT,
-    actor_source TEXT NOT NULL DEFAULT 'gw_chief_human',
-    op_id TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    resolved_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_arrangements_active ON run_arrangements(status, arrangement_version ASC);
-CREATE INDEX IF NOT EXISTS idx_arrangements_scope ON run_arrangements(scope_type, target_id, status);
-
-CREATE TABLE IF NOT EXISTS operation_receipts (
-    op_id TEXT PRIMARY KEY,
-    epoch_id INTEGER NOT NULL DEFAULT 1,
-    actor_source TEXT NOT NULL,
-    command_kind TEXT NOT NULL,
-    summary_md TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'SETTLED'
-        CHECK(status IN ('SETTLED', 'DRAINING', 'PARTIAL_FAILED', 'SUPERSEDED')),
-    pending_targets_json TEXT NOT NULL DEFAULT '[]',
-    failed_items_json TEXT NOT NULL DEFAULT '[]',
-    superseded_by_op_id TEXT,
-    origin_handback_id TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    settled_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_op_receipts_recent ON operation_receipts(created_at DESC);
-
-CREATE TABLE IF NOT EXISTS chief_pinned_notes (
-    note_id TEXT PRIMARY KEY,
-    epoch_id INTEGER NOT NULL DEFAULT 1,
-    question_id TEXT NOT NULL DEFAULT 'ALL',
-    content_md TEXT NOT NULL,
-    is_active INTEGER NOT NULL DEFAULT 1,
+    family_id TEXT NOT NULL REFERENCES method_families(family_id),
+    source_node_id TEXT REFERENCES lineage_nodes(node_id),
+    created_by_source TEXT NOT NULL DEFAULT 'companion'
+        CHECK(created_by_source IN ('parse0_seed', 'companion', 'conference_communique', 'chief_human')),
+    lead_kind TEXT NOT NULL DEFAULT 'EXTEND'
+        CHECK(lead_kind IN ('EXTEND', 'BACKTRACK_BRANCH', 'INTRA_MERGE', 'REVISE_MANUSCRIPT')),
+    anchor_node_id TEXT REFERENCES lineage_nodes(node_id),        -- 挂载父节点快照起点（初代种子可为 NULL）
+    secondary_node_ids_json TEXT NOT NULL DEFAULT '[]',           -- 0% 树内融合吸收的同树兄弟节点 ID 列表
+    target_review_id TEXT REFERENCES review_queue(review_id),     -- REVISE_MANUSCRIPT 关联退修单
+    goal_md TEXT NOT NULL,                                        -- 具体待挖子方向与占坑目标描述
+    priority INTEGER NOT NULL DEFAULT 100,                        -- chief_human 默认 300 置顶优先认领
+    status TEXT NOT NULL DEFAULT 'OPEN'
+        CHECK(status IN ('OPEN', 'CLAIMED', 'DONE', 'DROPPED')),
+    claimed_by_node_id TEXT REFERENCES lineage_nodes(node_id),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
-
-CREATE TABLE IF NOT EXISTS handback_records (
-    handback_id TEXT PRIMARY KEY,
-    epoch_id INTEGER NOT NULL DEFAULT 1,
-    source_node_id TEXT NOT NULL REFERENCES lineage_nodes(node_id),
-    question_id TEXT NOT NULL,
-    human_request_md TEXT NOT NULL,
-    explorer_reason_md TEXT NOT NULL DEFAULT '',
-    origin_human_rpc_id TEXT NOT NULL DEFAULT '',
-    origin_human_mandate INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'PENDING_CHIEF'
-        CHECK(status IN ('PENDING_CHIEF', 'EXECUTED', 'ANSWERED_OR_DISMISSED')),
-    resolved_op_id TEXT,
-    resolution_summary_md TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    resolved_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_handbacks_status ON handback_records(status, created_at ASC);
-
-CREATE TABLE IF NOT EXISTS epoch_archives (
-    epoch_id INTEGER PRIMARY KEY,
-    archive_abs_path TEXT NOT NULL,
-    last_spec_revision INTEGER NOT NULL,
-    proposal_id TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL,
-    inherited_external_literature INTEGER NOT NULL,
-    inherited_instruments INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS operator_runtime_slots (
-    node_id TEXT PRIMARY KEY REFERENCES lineage_nodes(node_id),
-    owner_id TEXT NOT NULL,
-    launch_id TEXT NOT NULL,
-    slot_tier TEXT NOT NULL DEFAULT 'normal',
-    worker_exited INTEGER NOT NULL DEFAULT 0,
-    started_at TEXT NOT NULL
-);
-
--- ============================================================================
--- 33. 院内零外网专题文献综述请求与报告表 (internal_survey_requests，v0.3.2 新增)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS internal_survey_requests (
-    survey_req_id TEXT PRIMARY KEY,
-    epoch_id INTEGER NOT NULL DEFAULT 1,
-    question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
-    requester_role TEXT NOT NULL CHECK(requester_role IN ('explorer', 'lineage_companion', 'gw_chief')),
-    requester_node_id TEXT REFERENCES lineage_nodes(node_id),
-    requester_session_id TEXT NOT NULL DEFAULT '',
-    query_md TEXT NOT NULL CHECK(length(query_md) BETWEEN 10 AND 1500),
-    focus_scope TEXT NOT NULL DEFAULT 'QUESTION_ONLY'
-        CHECK(focus_scope IN ('QUESTION_ONLY', 'CROSS_QUESTION_ALL')),
-    status TEXT NOT NULL DEFAULT 'PENDING'
-        CHECK(status IN ('PENDING', 'RUNNING', 'FULFILLED', 'FAILED')),
-    report_md TEXT NOT NULL DEFAULT '' CHECK(length(report_md) <= 4000),
-    cited_entry_ids_json TEXT NOT NULL DEFAULT '[]',
-    cited_obs_ids_json TEXT NOT NULL DEFAULT '[]',
-    chronicler_session_id TEXT NOT NULL DEFAULT '',
-    error_note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    fulfilled_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_int_survey_q_status
-    ON internal_survey_requests(question_id, status, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_int_survey_node
-    ON internal_survey_requests(requester_node_id, created_at DESC);
-
--- ============================================================================
--- 两个权威只读聚合视图 (v_library_avoidance_radar & v_library_mini_papers_catalog)
--- ============================================================================
-CREATE VIEW IF NOT EXISTS v_library_avoidance_radar AS
-SELECT
-    entry_id,
-    question_id,
-    ledger_type,
-    COALESCE(l3_entry_kind, l2_category) AS radar_kind,
-    title,
-    abstract_md,
-    COALESCE(exact_refuted_scope_md, exact_verified_scope_md) AS scope_md,
-    created_at
-FROM internal_research_ledger
-WHERE is_active = 1
-  AND (
-      ledger_type = 'L2_FAILURE_RECORD'
-      OR (ledger_type = 'L3_VERIFIED' AND l3_entry_kind IN ('NEG_COUNTEREXAMPLE', 'BARRIER_PROOF'))
-  );
-
-DROP VIEW IF EXISTS v_library_mini_papers_catalog;
-CREATE VIEW v_library_mini_papers_catalog AS
-SELECT
-    l.entry_id,
-    l.question_id,
-    l.ledger_type,
-    l.l3_entry_kind,
-    l.goal_coverage,
-    l.publish_tier,
-    l.verified_spec_revision,
-    l.author_node_id,
-    l.author_branch_id,
-    l.author_family_id,
-    l.title,
-    l.abstract_md,
-    COALESCE(l.exact_verified_scope_md, l.exact_refuted_scope_md, '') AS scope_md,
-    l.tags_json,
-    l.cited_entries_json,
-    l.bound_obs_ids_json,
-    l.rigor_score,
-    l.novelty_score,
-    l.significance_score,
-    l.overall_score,
-    l.reviewer_comment_md,
-    CASE WHEN l.publish_tier = 'MARGINAL_NOTE' THEN 1 ELSE 0 END AS is_marginal,
-    l.created_at
-FROM internal_research_ledger l
-WHERE l.is_active = 1
-ORDER BY
-    is_marginal ASC,
-    COALESCE(l.significance_score, 5) DESC,
-    COALESCE(l.overall_score, 5.0) DESC,
-    l.created_at DESC;
+CREATE INDEX IF NOT EXISTS idx_tree_leads_fam_status
+    ON tree_frontier_leads(family_id, status, priority DESC, created_at ASC);
 ```
 
----
-
-## 三、基础表 `v0.3.2` 幂等增量列、枚举重建与四条防作弊硬触发器
-
-### 3.1 基础表新增列完整对照（`ALTER TABLE ADD COLUMN` 幂等执行）
-
-1. **`observations`**：`frozen_code_snapshot_path TEXT NOT NULL DEFAULT ''`
-2. **`lineage_nodes`**（新建默认 `effective_context_window = 360000`）：
-   - `holiday_prompt_id INTEGER`
-   - `holiday_bet_json TEXT NOT NULL DEFAULT '{}'`
-   - `holiday_completed INTEGER NOT NULL DEFAULT 0`
-   - `pending_review_feedback_json TEXT NOT NULL DEFAULT '[]'`
-   - `peer_takeaways_json TEXT NOT NULL DEFAULT '[]'`
-3. **`review_queue`**：
-   - `non_blocking INTEGER NOT NULL DEFAULT 1`
-   - `declared_citations_json TEXT NOT NULL DEFAULT '[]'`
-   - `composite_entry_ids_json TEXT NOT NULL DEFAULT '[]'`
-   - `rigor_score INTEGER`、`novelty_score INTEGER`、`significance_score INTEGER`
-   - 表重建放开枚举：`source_type` 增加 `'SNAPSHOT_MANUSCRIPT'`, `'COMPOSITE_FULL_GOAL'`；`review_status` 增加 `'CLOSED_DUPLICATE'`；`final_verdict` 增加 `'REJECT_DUPLICATE'`。
-4. **`internal_research_ledger`**：
-   - `author_node_id TEXT`、`author_branch_id TEXT`、`author_family_id TEXT`
-   - `tags_json TEXT NOT NULL DEFAULT '[]'`、`cited_entries_json TEXT NOT NULL DEFAULT '[]'`
-   - `rigor_score INTEGER`、`novelty_score INTEGER`、`significance_score INTEGER`、`overall_score REAL`
-   - `reviewer_comment_md TEXT NOT NULL DEFAULT ''`
-   - `publish_tier` 支持三档：`'BASELINE_UPDATE' | 'VERIFIED_INCREMENTAL' | 'MARGINAL_NOTE'`。
-5. **`works_engineering_queue`**：
-   - `resolution_note TEXT NOT NULL DEFAULT ''`、`resolved_by_version INTEGER`
-   - 表重建放开 `status` 枚举：`('OPEN', 'RESOLVED', 'WONTFIX', 'DUPLICATE')`。
-
-### 3.2 四条硬件级防篡改触发器精确 SQL
+### 2.2 存量核心表幂等新增列（`ALTER TABLE ADD COLUMN`）
 
 ```sql
--- 1. 盲审 Stage 1 证据账本与严密性分锁定不可逆触发器（v0.3.2 纳入 rigor_score 保护）
-DROP TRIGGER IF EXISTS trg_reviews_lock_stage1;
-CREATE TRIGGER trg_reviews_lock_stage1
-BEFORE UPDATE OF stage1_ledger_json, stage1_locked_at, rigor_score ON review_queue
-WHEN OLD.stage1_locked_at IS NOT NULL
-  AND (
-      COALESCE(NEW.stage1_ledger_json, '') != COALESCE(OLD.stage1_ledger_json, '')
-      OR COALESCE(NEW.stage1_locked_at, '') != COALESCE(OLD.stage1_locked_at, '')
-      OR COALESCE(NEW.rigor_score, -1) != COALESCE(OLD.rigor_score, -1)
-  )
-BEGIN
-    SELECT RAISE(ABORT, 'STAGE1_LEDGER_IMMUTABLE');
-END;
+-- 1. method_families：升级为一等公民学派谱系树（并发铲子配额、波次保护期、树级公报委任状与双亲供体）
+ALTER TABLE method_families ADD COLUMN slot_quota INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE method_families ADD COLUMN protection_waves_left INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE method_families ADD COLUMN latest_tree_mandate_md TEXT NOT NULL DEFAULT '';
+ALTER TABLE method_families ADD COLUMN donor_node_ids_json TEXT NOT NULL DEFAULT '[]';
 
--- 2. L3_VERIFIED 入馆强制双阶段过审校验触发器（含 COMPOSITE_FULL_GOAL 统一适用）
-DROP TRIGGER IF EXISTS trg_l3_require_verified_review;
-CREATE TRIGGER trg_l3_require_verified_review
-BEFORE INSERT ON internal_research_ledger
-WHEN NEW.ledger_type = 'L3_VERIFIED'
-  AND (
-      NEW.verified_review_id IS NULL
-      OR NOT EXISTS (
-          SELECT 1 FROM review_queue r
-          WHERE r.review_id = NEW.verified_review_id
-            AND r.question_id = NEW.question_id
-            AND r.review_status = 'CLOSED_ACCEPTED'
-            AND r.stage1_locked_at IS NOT NULL
-            AND r.final_locked_at IS NOT NULL
-            AND r.final_verdict IN ('ACCEPT', 'ACCEPT_NARROWED')
-      )
-  )
-BEGIN
-    SELECT RAISE(ABORT, 'L3_REQUIRES_MATCHING_VERIFIED_REVIEW');
-END;
+-- 2. lineage_nodes：在途占坑声明、0% 树内融合源节点与反路灯定点剪枝标记
+ALTER TABLE lineage_nodes ADD COLUMN active_claim_md TEXT NOT NULL DEFAULT '';
+ALTER TABLE lineage_nodes ADD COLUMN intra_merge_node_ids_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE lineage_nodes ADD COLUMN is_pruned INTEGER NOT NULL DEFAULT 0;
 
--- 3. 观测待重评状态必须伴随活跃重评队列行触发器
-DROP TRIGGER IF EXISTS trg_obs_pending_reval_require_queue;
-CREATE TRIGGER trg_obs_pending_reval_require_queue
-BEFORE UPDATE OF obs_status ON observations
-WHEN NEW.obs_status = 'PENDING_REVALIDATION'
-  AND NOT EXISTS (
-      SELECT 1 FROM pending_revalidation_queue q
-      WHERE q.obs_id = NEW.obs_id AND q.status = 'PENDING'
-  )
-BEGIN
-    SELECT RAISE(ABORT, 'PENDING_REVALIDATION_MISSING_QUEUE_ROW');
-END;
+-- 3. lineage_dead_ends：全树共享归属与共同祖先证伪实时预警指针
+ALTER TABLE lineage_dead_ends ADD COLUMN family_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE lineage_dead_ends ADD COLUMN invalidates_ancestor_node_id TEXT;
 
--- 4. 70% 交班封存不可逆触发器（保护封存伴随参会时绝不反向涂改档案）
-DROP TRIGGER IF EXISTS trg_nodes_lock_sealed_handoff;
-CREATE TRIGGER trg_nodes_lock_sealed_handoff
-BEFORE UPDATE OF briefing_sealed_at, column_a_facts_md, column_b_hypothesis_md, will_md, bound_obs_ids_json, candidate_rel_path ON lineage_nodes
-WHEN OLD.briefing_sealed_at IS NOT NULL
-  AND OLD.node_status NOT IN ('EXPLORING', 'ACTIVE_REVISING')
-  AND NEW.node_status != 'ACTIVE_REVISING'
-  AND (
-      COALESCE(NEW.briefing_sealed_at, '') != COALESCE(OLD.briefing_sealed_at, '')
-      OR COALESCE(NEW.column_a_facts_md, '') != COALESCE(OLD.column_a_facts_md, '')
-      OR COALESCE(NEW.column_b_hypothesis_md, '') != COALESCE(OLD.column_b_hypothesis_md, '')
-      OR COALESCE(NEW.will_md, '') != COALESCE(OLD.will_md, '')
-      OR COALESCE(NEW.bound_obs_ids_json, '') != COALESCE(OLD.bound_obs_ids_json, '')
-      OR COALESCE(NEW.candidate_rel_path, '') != COALESCE(OLD.candidate_rel_path, '')
-  )
-BEGIN
-    SELECT RAISE(ABORT, 'SEALED_HANDOFF_IMMUTABLE');
-END;
+-- 4. review_queue：微型论文包目录 + 异步退修链追踪 + 显式消费时间戳 + 总控独立复审焦点
+ALTER TABLE review_queue ADD COLUMN manuscript_dir_rel_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE review_queue ADD COLUMN supporting_rel_paths_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE review_queue ADD COLUMN revises_review_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE review_queue ADD COLUMN manuscript_lineage_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE review_queue ADD COLUMN feedback_consumed_at TEXT;
+ALTER TABLE review_queue ADD COLUMN chief_audit_focus_md TEXT NOT NULL DEFAULT '';
+
+-- 5. internal_research_ledger：不可变微型论文胶囊路径与 SHA-256 文件清单
+ALTER TABLE internal_research_ledger ADD COLUMN capsule_dir_abs_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE internal_research_ledger ADD COLUMN capsule_manifest_json TEXT NOT NULL DEFAULT '{}';
+
+-- 6. wave_conferences：去中心化共享看板状态与三段式《研讨会公报》
+ALTER TABLE wave_conferences ADD COLUMN board_state_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE wave_conferences ADD COLUMN communique_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE wave_conferences ADD COLUMN communique_public_md TEXT NOT NULL DEFAULT '';
 ```
 
+### 2.3 五张核心表约束无损升级（`_rebuild_table_without_fk`）
+
+1. **`lineage_briefings`**：`total_chars` 上限放宽至 **`CHECK(total_chars <= 8000)`**；
+2. **`internal_survey_requests`**：`report_md` 上限放宽至 **`CHECK(length(report_md) <= 16000)`**；
+3. **`open_lemma_gaps`**（修复组合终核与人工建缺口的外键硬冲突）：**解除 `blocked_node_id` 的 `NOT NULL` 约束改为可空外键**，新增 `blocked_family_id`、`origin_review_id` 与 `created_by_source`：
+   ```sql
+   CREATE TABLE IF NOT EXISTS open_lemma_gaps (
+       gap_id TEXT PRIMARY KEY,
+       question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
+       blocked_node_id TEXT REFERENCES lineage_nodes(node_id),           -- 组合终核或总控手工悬赏时允许为 NULL！
+       blocked_family_id TEXT REFERENCES method_families(family_id),
+       origin_review_id TEXT REFERENCES review_queue(review_id),         -- COMPOSITE_FULL_GOAL 判 REVISE 时记录来源审稿单
+       created_by_source TEXT NOT NULL DEFAULT 'companion'
+           CHECK(created_by_source IN ('companion', 'composite_verifier', 'chief_human')),
+       formal_statement_md TEXT NOT NULL,
+       verification_spec_md TEXT NOT NULL DEFAULT '',
+       gap_tier TEXT NOT NULL DEFAULT 'LOAD_BEARING' CHECK(gap_tier IN ('LOAD_BEARING', 'IMPROVEMENT')),
+       source_entry_id TEXT,
+       status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'FULFILLED', 'CANCELLED')),
+       fulfilled_by_entry_id TEXT REFERENCES internal_research_ledger(entry_id),
+       created_at TEXT NOT NULL,
+       fulfilled_at TEXT
+   );
+   ```
+4. **`epistemic_edges`**（补齐树内融合边与胶囊挂载边 `CHECK` 枚举）：
+   ```sql
+   CREATE TABLE IF NOT EXISTS epistemic_edges (
+       edge_id TEXT PRIMARY KEY,
+       source_id TEXT NOT NULL,
+       target_id TEXT NOT NULL,
+       edge_track TEXT NOT NULL CHECK(edge_track IN ('FACT_LOG', 'CLAIM_DECLARED')),
+       edge_type TEXT NOT NULL CHECK(edge_type IN (
+           'READ', 'RETRIEVED', 'USED_TOOL', 'MOUNTED_CAPSULE',
+           'REQUIRED_PREMISE', 'INDEPENDENT_SUPPORT', 'MOTIVATING_REF',
+           'INTRA_TREE_MERGE'
+       )),
+       session_id TEXT DEFAULT '',
+       metadata_json TEXT NOT NULL DEFAULT '{}',
+       created_at TEXT NOT NULL
+   );
+   ```
+5. **`wave_conferences`**：新增 `ROUND_1_OPEN_POSTS / ROUND_2_PEER_REPLIES / CHAIR_MODERATION / FOLLOWUP_DEBATE`（保留旧状态枚举兼容历史库读取），**彻底移除 `minutes_md` 与 `communique_public_md` 的硬字数截断 `CHECK`**：
+   ```sql
+   CREATE TABLE IF NOT EXISTS wave_conferences (
+       conference_id TEXT PRIMARY KEY,
+       question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
+       wave_no INTEGER NOT NULL,
+       status TEXT NOT NULL DEFAULT 'ASSEMBLING' CHECK(status IN (
+           'ASSEMBLING',
+           'ROUND_1_OPEN_POSTS', 'ROUND_2_PEER_REPLIES', 'CHAIR_MODERATION', 'FOLLOWUP_DEBATE',
+           'ROUND_1_CRITIQUE', 'ROUND_2_REBUTTAL', 'SURVEY_REFRESHING',
+           'ADJUDICATING', 'PENDING_HUMAN_APPROVAL', 'COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED'
+       )),
+       participant_nodes_json TEXT NOT NULL,
+       agenda_json TEXT NOT NULL DEFAULT '{}',
+       human_agenda_md TEXT NOT NULL DEFAULT '',
+       critiques_ledger_json TEXT NOT NULL DEFAULT '[]',
+       board_state_json TEXT NOT NULL DEFAULT '{}',
+       minutes_md TEXT NOT NULL DEFAULT '',
+       peer_takeaways_json TEXT NOT NULL DEFAULT '{}',
+       communique_json TEXT NOT NULL DEFAULT '{}',
+       communique_public_md TEXT NOT NULL DEFAULT '',
+       linked_survey_id TEXT REFERENCES subproblem_living_surveys(survey_id),
+       chair_session_id TEXT NOT NULL DEFAULT '',
+       verdict_json TEXT,
+       convergence_mode TEXT CHECK(convergence_mode IN ('NONE', 'CONVERGE_FULL_COMPOSITE', 'CONVERGE_SATURATED') OR convergence_mode IS NULL),
+       synthesis_budget_nodes INTEGER NOT NULL DEFAULT 2,
+       created_at TEXT NOT NULL,
+       completed_at TEXT,
+       UNIQUE(question_id, wave_no)
+   );
+   ```
+
+### 2.4 视图升级与触发器加固（4 条防篡改硬触发器 + 1 条纪元继承触发器）
+
+- 重建 `v_library_mini_papers_catalog` 视图（清洗存量 `L2_FAILURE_RECORD.publish_tier = ''`，暴露 `capsule_dir_abs_path`、`capsule_manifest_json` 与 `is_marginal` 排序）。
+- **升级封存防篡改硬触发器 `trg_nodes_lock_sealed_handoff`**（补锁 `explorer_will_md`，并移除已废除的 `ACTIVE_REVISING` 绕过分支）：
+  ```sql
+  DROP TRIGGER IF EXISTS trg_nodes_lock_sealed_handoff;
+  CREATE TRIGGER trg_nodes_lock_sealed_handoff
+  BEFORE UPDATE OF briefing_sealed_at, column_a_facts_md, column_b_hypothesis_md, will_md, explorer_will_md, bound_obs_ids_json, candidate_rel_path ON lineage_nodes
+  WHEN OLD.briefing_sealed_at IS NOT NULL
+    AND (
+        COALESCE(NEW.briefing_sealed_at, '') != COALESCE(OLD.briefing_sealed_at, '')
+        OR COALESCE(NEW.column_a_facts_md, '') != COALESCE(OLD.column_a_facts_md, '')
+        OR COALESCE(NEW.column_b_hypothesis_md, '') != COALESCE(OLD.column_b_hypothesis_md, '')
+        OR COALESCE(NEW.will_md, '') != COALESCE(OLD.will_md, '')
+        OR COALESCE(NEW.explorer_will_md, '') != COALESCE(OLD.explorer_will_md, '')
+        OR COALESCE(NEW.bound_obs_ids_json, '') != COALESCE(OLD.bound_obs_ids_json, '')
+        OR COALESCE(NEW.candidate_rel_path, '') != COALESCE(OLD.candidate_rel_path, '')
+    )
+  BEGIN
+      SELECT RAISE(ABORT, 'SEALED_HANDOFF_IMMUTABLE');
+  END;
+  ```
+- 连同 `trg_reviews_lock_stage1`、`trg_l3_require_verified_review`、`trg_obs_pending_reval_require_queue`（共 **4 条防篡改硬触发器**）及 `trg_lineage_session_epoch`（**1 条纪元自动继承触发器**）全部幂等重装。
+
 ---
 
-## 四、旧库（`v0.2.0` / `v0.3.0` / `v0.3.1`）原地无损热迁移流水线
+## 三、`v0.3.3` 全院 8 角色 × 44 个内核窄工具精确契约（`CONTRACTS_SCHEMA_VERSION = "0.3.3"`）
 
-`init_database_schema(conn)` 启动时按以下确定性顺序幂等执行：
-1. 执行基础表、治理表、运维总控表与 `v0.3.2` 新增表 `CREATE TABLE IF NOT EXISTS`；
-2. 逐列执行 `PRAGMA table_info` 检查并补齐全部增量列（必须在创建 `v_library_mini_papers_catalog` 视图前先补齐 `internal_research_ledger` 的三维分与署名列！）；
-3. 复用 `_rebuild_table_without_fk(conn, ...)`（事务外切 `foreign_keys = OFF` + `legacy_alter_table = ON`，单事务重建表、拷全量旧行、重挂索引与触发器，恢复 `foreign_keys = ON` 并立即校验 `PRAGMA foreign_key_check` 0 违例）完成 `lineage_briefings`（`<= 3600` 字）、`subproblem_living_surveys`（`<= 4000` 字）、`review_queue`、`runtime_effects` 与 `works_engineering_queue` 的约束升级；
-4. 重装上述 4 条防篡改触发器与 2 个只读视图，并对两张 FTS5 虚拟表执行 `'rebuild'` 同步索引；
-5. 自动执行历史数据无损回填：回填既有 `L3` 的真实 `verified_spec_revision`，并通过 `review_queue -> lineage_nodes` 外键链自动回填历史馆藏论文的 `author_node_id`、`author_branch_id` 与 `author_family_id`。
+> **工具集清理说明**：退役 `logistics_coordinator`（4 工具）与 `supervisory_committee`（4 工具），并彻底从角色激活工具集中下架已淘汰的 `publish_living_survey` 与 `record_conference_minutes`（杜绝大模型推理时看到废弃 Schema 误调！），新增 `moderate_conference_round` 1 个，全院内核窄工具精炼为 **44 个**（另含宿主级监控工具 `chief_get_node_recent_activity`）。
 
----
+### 3.1 核心新增与重构工具精确签名表
 
-## 五、`v0.3.2` 新增与扩充窄工具契约速查表（`CONTRACTS_SCHEMA_VERSION = "0.3.2"`）
-
-| 工具名 | 变更类型 | 授权角色 | 核心参数与硬校验契约 |
+| 工具名 | 变更类型 | 授权角色 | 精确参数、鉴权与行为契约 |
 | :--- | :---: | :--- | :--- |
-| `request_internal_survey` | **新增 (#49)** | `explorer`(37%+), `lineage_companion`, `gw_chief` | `(question_id, query_md[10..1500], focus_scope="QUESTION_ONLY", node_id=None)` $\to$ 投递 `RUN_INTERNAL_SURVEY` 秒返 `survey_req_id` |
-| `get_internal_survey_report` | **新增 (#50)** | `explorer`(37%+), `lineage_companion`, `gw_chief` | `(survey_req_id="", question_id="ALL")` $\to$ 读取已完成专题综述报告及引用列表 |
-| `get_internal_survey_task` | **新增 (#51)** | `library_chronicler` | `(survey_req_id)` $\to$ 拉取待办问题、全馆三维分目录卡、排雷视图与有效观测摘要 |
-| `publish_internal_survey_report` | **新增 (#52)** | `library_chronicler` | `(survey_req_id, report_md[800..4000], cited_entry_ids, cited_obs_ids=[])` $\to$ 核验引用实存并严禁违规指令，结案推送 |
-| `submit_holiday_bet` | **新增 (#53)** | `explorer` | `(node_id, anomaly_or_analogy_md, testable_hypothesis_md, falsification_experiment_md)` $\to$ 52% 只读绿洲唯一放行工具，落库即恢复写/评测权 |
-| `submit_node_handoff` | 兼容扩充 | `lineage_companion` | 新增 `manuscript_submissions`（默认 `non_blocking=True`，兼容 `local_lemma_submissions`）与 `holiday_bet_outcome`；总长 `<= 5000` 字，免 `tools/` 连坐哈希锁 |
-| `submit_stage1_blind_ledger` | 兼容扩充 | `library_verifier` | 新增必填 `rigor_score` (`1..10`)；判 `PASS` 须 `rigor_score >= 7`，声称越界含局部真引理须判 `PARTIAL_PASS` |
-| `submit_stage2_unblind_verdict` | 兼容扩充 | `library_verifier` | 新增 `novelty_score`, `significance_score`, `reviewer_comment_md`, `tags`, `confirmed_citations`；支持 `REJECT_DUPLICATE` 与 `MARGINAL_NOTE` 强制分流 |
-| `submit_conference_statement` | 兼容扩充 | `lineage_companion`(封存态) | 新增 `speech_act` (`PROPOSE_AND_SELF_AUDIT` / 4类点对点回复动作) 与 `unverified_ideas`；Round 2 参会数 $\ge 2$ 时硬校验 `target_node_ids` 非空 |
-| `record_conference_minutes` | 兼容扩充 | `conference_chair` | `minutes_md` 硬限升至 `<= 6000` 字（超限报错精简，禁静默切片）；同事务分拣 `peer_takeaways_json` |
-| `publish_living_survey` | 兼容扩充 | `library_chronicler` | 核心四栏 `<= 4000` 字 + 新增独立 `marginal_notes_md <= 1500` 字物理隔离边角吐槽 |
-| `submit_conference_verdict` | 兼容扩充 | `conference_chair` | 新增 `CONVERGE_SUBPROBLEM` (`CONVERGE_FULL_COMPOSITE \| CONVERGE_SATURATED`)；执行器固定按 Phase 1 腾槽 $\to$ Phase 2 合体/开枝 $\to$ Phase 3 收敛执行 |
+| **`chief_operate`** | **大幅扩权** | `gw_chief` | 凭人类当面 `human_rpc_id`（或有效 `handback_id`）一站式直执 15 类运行与学术治理操作（详见 3.2 节）：`init_or_update_parse0`、`apply_arrangement`、`revoke_arrangement`、`node_intervene`、`family_manage`(`set_slots / set_mandate / archive / reactivate`)、`prune_tip`、`inject_frontier_lead`、`spawn_synthesis_tree`、`open_wave_conference`、`inject_conference_agenda`、`approve_wave_verdict`（**支持 `overrides` 带补丁放行公报**）、`subproblem_govern`(`unlock_subproblem / trigger_composite_audit / manage_lemma_gap`)、`review_remedy`(`request_rereview / trigger_salvage`)、`submit_ticket` / `cancel_ticket`、`request_survey`、`pin_note`、`recover_queue` |
+| **`chief_send_branch_note`** | 树级广播升级 | `gw_chief` | `(note_md, node_id="", family_id="")`（二选一必填，`1–4000` 字）：传 `node_id` 定点投递单把铲子；传 `family_id` 整树广播给该树全部在途铲子并可选同步更新 `latest_tree_mandate_md` |
+| **`chief_seed_branch`** | 蓝图种树升级 | `gw_chief` | `(question_id, family_signature, blueprint_md, orthogonal_contrast, slot_quota=1, target_family_id="")`：创建新正交学派树（或向指定树注入种子前沿）并动用 `+1` 人类保留槽立即拉起首把铲子 |
+| **`chief_trace_entity` & `chief_read`** | 全景视野补齐 | `gw_chief` | `chief_trace_entity` 新增 **`entity_type="family"`**（返回树配额、在途占坑图、节点 DAG、`tree_frontier_leads` 与委任状），`node` 补齐 `explorer_will_md / active_claim_md / is_pruned`；`chief_read` 新增 **`question/<qid>/dashboard`**、**`conference/<cid>/communique`**、**`conference/<cid>/board`**、**`node/<nid>/will`**、**`entry/<id>/capsule/<rel_path>`** |
+| **`moderate_conference_round`** | **新增** | `conference_chair` | `(conference_id, decision, target_node_ids=[], focus_md="", minutes_md="")`<br/>• 仅 `CHAIR_MODERATION` 可调；`CONTINUE_DEBATE` 限追辩 `<=3` 轮、点名 `1–3` 位参会末端切至 `FOLLOWUP_DEBATE`；`CONVERGE_TO_COMMUNIQUE` 要求 `len(minutes_md) >= 20`（无字数上限），汇总 `peer_takeaways_json` 直切 `ADJUDICATING` |
+| **`read_lineage_graph`** | `0%` 全开本树 | `explorer`、`lineage_companion`（**新增**） | `(node_id, family_id="", branch_id="", target_node_id=None, view="tree")`<br/>• 从 **`0%` 起全开**，返回本学派树完整节点拓扑（含 `INTRA_TREE_MERGE` 边、`is_pruned`、在途 `active_claim_md`）或全树共享 `dead_ends`；物理硬锁 `family_id == node.family_id`（跨树立报 `ERR_AUTH`） |
+| **`save_lineage_briefing`** | 占坑与放宽 | `lineage_companion` | 上限放宽至 `<=8000` 字；新增可选 `claimed_lead_id` 与 `active_claim_md` 确认本把铲子在途占坑声明 |
+| **`submit_node_handoff`** | 树内自治 + 胶囊 | `lineage_companion` | 总长放宽至 `<=8000` 字、`mechanism_summary <=200` 字；`tree_next_action ∈ {'CONTINUE', 'WAIT_FOR_LEMMA', 'CONCLUDE'}` + `proposed_frontier_leads[]`（`EXTEND / BACKTRACK_BRANCH / INTRA_MERGE / REVISE_MANUSCRIPT`）；`dead_ends[]` 支持 `invalidates_ancestor_node_id` 实时预警同树后代铲子；`manuscript_submissions[]` 支持 `paper_dir`, `revises_review_id`（自动并入本节点 `.greatwall_library/` 挂载胶囊至引用审计集，拦截未改动旧已录用目录重投）；新增 `acknowledged_review_ids` 与可选 `ambiguous_spec_alert_md=""` |
+| **`get_living_survey`** | 确定性状态盘 + 免 `node_id` | `explorer`(37%+)、`lineage_companion`(`TIER_2/CONF`)、`conference_chair` | `(question_id, node_id="", conference_id="")`<br/>• `conference_chair` 免 `node_id` 直读；纯血日常未过 `37%` 硬拦 `ERR_LOCKED`；返回纯 SQL 确定性状态盘（原始判据、`active_spec_revision`、基线与核心 `L3`、避坑雷达、`OPEN` 悬赏榜、最新《公报》摘要） |
+| **`query_library_catalog` & `get_library_entry`** | 鉴权补参 + 胶囊挂载 | `explorer`、`lineage_companion`、`conference_chair`、`library_verifier`(仅Stage2) | `query_library_catalog(question_id, scope, keyword="", node_id="", conference_id="")`<br/>`get_library_entry(entry_id, node_id="", review_id="", conference_id="", attachment_rel_path="", mount_to_worktree=False)`<br/>• 严格按 `TIER_0 / TIER_1 / TIER_2_SYN(含合体树 gen==1 探索者与伴随) / TIER_2 / TIER_CONF` 分级；**`library_verifier` 调用时宿主强制覆写绑定会话的 `review_id` 并硬验 `stage1_locked_at IS NOT NULL`**；`mount_to_worktree=True` 将胶囊只读挂入 `.greatwall_library/<entry_id>/` 并写 `MOUNTED_CAPSULE` 边 |
+| **`get_blind_manuscript` & `submit_stage1_blind_ledger`** | 双区沙箱四补齐 | `library_verifier` | 双区沙箱挂载只读 `submission/{paper.md, appendix/, supporting/, obs_snapshots/, cited_premises_blind.json, instruments_readonly/, composite_capsules/}` + 可写 `reviewer_scratch/`；`submit_stage1_blind_ledger` 新增可选 `ambiguous_spec_alert_md=""` |
+| **`submit_stage2_unblind_verdict`** | 通用评议 + 防误毙 | `library_verifier` | 移除 `novelty<=3` 强改退稿与 `20%` 正则抠字，保留 4 条诚实红线；同退修链满 3 次 `REVISE` 自动入 `L2(UNRESOLVED_OBJECTION)` 并终结退修链；**`COMPOSITE_FULL_GOAL` 判 `REVISE` 记 `CLOSED_REVISE` 并写胶水缺口入 `open_lemma_gaps(blocked_node_id=NULL, origin_review_id=review_id)`**；支持可选 `ambiguous_spec_alert_md=""` |
+| **`propose_salvaged_lemma`** | 快照补齐 | `library_verifier` | 自动继承源节点 `retained_snapshot_abs_path` 且置 `non_blocking = 1` |
+| **`submit_conference_statement`** | 看板与追辩 | `lineage_companion`(封存参会态) | 新增 `reply_to_post_nos=[]`；单帖 `<=6000` 字；去重 `[UNVERIFIED]`；`ROUND_1_OPEN_POSTS` 核验跨树查卷门禁（按本次 `conference_id` 启动后计时）；`FOLLOWUP_DEBATE` 仅放行被点名末端，答毕弹回 `CHAIR_MODERATION` |
+| **`submit_conference_verdict`** | 三段式《公报》 | `conference_chair` | `(conference_id, actions, rationale_md, communique_public_md, tree_mandates={}, node_takeaways={}, ambiguous_spec_alert_md="")`（均无硬字数上限）；提交必过四道 Pre-flight 干跑门禁（详见 3.3 节） |
+| **`publish_internal_survey_report`** | 放宽去死锁 | `library_chronicler` | 放宽至 `200–16000` 字；核验全部 `[L3/L2/R/Obs]` 编号实存且至少有效引用 1 条 |
+
+### 3.2 `gw_chief` 扩权动作字典（`chief_operate` 人类当面一句话直执）
+
+| `operation` 枚举 | 核心 `details` 参数与原子行为（严守不代写探索代码、不绕过盲审直写 `L3` 红线） |
+| :--- | :--- |
+| **`init_or_update_parse0`** | `{goal_and_completion_md, subquestions, question_order, seed_families, initial_instruments, autonomy_mode, max_concurrent_workers}`：在 `gw_chief` 对话窗内直接协同落盘立项契约并启动 Stage 1/2（已进 Stage 2 后改判据走 `AMEND_RULING_DRAFT` 确认卡） |
+| **`family_manage`** | `{family_id, mode: "set_slots" \| "set_mandate" \| "archive" \| "reactivate", slot_quota?, mandate_md?, salvage_audit?}`：动态调树并发铲子数（校验 $\sum k_i \le M$，缩编超出部分自动温和 `DRAINING`）、下发树战略委任状、无死锁归档死树（在途铲子自动转 `DRAINING` + 可选打捞）或重激活 |
+| **`prune_tip`** | `{node_id, reason, cancel_gap_ids=[]}`：定点剪除路灯废枝（置 `is_pruned=1`，若该枝有在途慢铲子则温和收尾停派后代） |
+| **`inject_frontier_lead`** | `{family_id, lead_kind, anchor_node_id?, secondary_node_ids=[], goal_md, spawn_immediately=True}`：向指定学派树插入最高优（`priority=300`）人工待挖前沿（顺延 / 回溯历史节点分叉 / `0%` 双兄弟树内融合），可选动用 `+1` 人类保留槽立即拉起铲子 |
+| **`spawn_synthesis_tree`** | `{question_id, primary_node_id, secondary_node_id, synthesis_goal_md, slot_quota=1}`：不等下一波研讨会，当场跨两棵不同树嫁接创建新合体树并点火 |
+| **`inject_conference_agenda`** | `{conference_id, human_agenda_md, post_to_board=True}`：向准备中或进行中的研讨会注入 PI 核心质询议题并置顶挂入共享看板 |
+| **`approve_wave_verdict`** | `{proposal_id, overrides?: {drop_action_indices?, patch_actions?, extra_tree_mandates?, extra_communique_note_md?}}`：**支持带修改意见批复《研讨会公报》**——直接微调槽位、剔除误杀动作或追加委任状，重跑 Pre-flight 校验通过即刻原子落地，无需推倒重开整场会议 |
+| **`subproblem_govern`** | `{question_id, sub_op: "unlock_subproblem" \| "trigger_composite_audit" \| "manage_lemma_gap", composite_entry_ids?, gap_action?, gap_id?, formal_statement_md?}`：打破串行死等提前解锁 `Q2`、人工点名多篇 `L3` 送组合完备终核、或手动新增/取消 `open_lemma_gaps` 悬赏并唤醒挂起树杈 |
+| **`review_remedy`** | `{remedy_kind: "request_rereview" \| "trigger_salvage", review_id?, source_node_id?, chief_audit_focus_md}`：阳光学术救济——换全新空白沙箱会话重审疑似被误杀稿件（附核查焦点），或点名对任意已封存节点启动 `Auditor` 沉船引理打捞 |
+
+### 3.3 《研讨会公报》`actions[]` 八类标准动作精确 JSON 键名字典
+
+1. **`SET_TREE_SLOTS`**：`{"type": "SET_TREE_SLOTS", "family_id": "fam_a", "slot_quota": 2, "reason": "..."}`
+2. **`PRUNE_BRANCH_TIP`**：`{"type": "PRUNE_BRANCH_TIP", "node_id": "node_09", "cancel_gap_ids": ["gap_02"], "reason": "..."}`
+3. **`ARCHIVE_FAMILY`**：`{"type": "ARCHIVE_FAMILY", "family_id": "fam_b", "salvage_audit": true, "salvage_node_ids": [], "reason": "..."}`（未显式指定 `salvage_node_ids` 时，内核自动选取该树未剪枝末端中有实证记录且未入 `L3` 的最近最多 `2` 个代表节点异步打捞）
+4. **`OPEN_NEW_TREE`**：`{"type": "OPEN_NEW_TREE", "family_id": "fam_d", "mechanism_signature": "<=200字", "orthogonal_contrast": "...", "slot_quota": 1, "seed_goal_md": "..."}`
+5. **`SPAWN_SYNTHESIS`**：`{"type": "SPAWN_SYNTHESIS", "primary_node_id": "node_06", "secondary_node_id": "node_11", "slot_quota": 1, "synthesis_goal_md": "..."}`
+6. **`DISCRIMINATOR`**：`{"type": "DISCRIMINATOR", "question_id": "Q1", "description": "需要区分 A/B 假说的鉴别探针..."}`
+7. **`CONVERGE_SUBPROBLEM`**：`{"type": "CONVERGE_SUBPROBLEM", "mode": "CONVERGE_FULL_COMPOSITE" | "CONVERGE_SATURATED", "composite_entry_ids": ["L3-01", "L3-04"], "summary_md": "..."}`
+8. **`PAUSE_FOR_HUMAN`**：`{"type": "PAUSE_FOR_HUMAN", "question_id": "Q1", "reason": "..."}`
+
+---
+
+## 四、存量旧库（`v0.2.0` – `v0.3.2`）原地无损热迁移顺序
+
+`init_database_schema(conn)` 启动时幂等执行：
+1. 创建 `tree_frontier_leads` 新表，并补齐 `method_families`、`lineage_nodes`、`lineage_dead_ends`、`review_queue`、`internal_research_ledger`、`wave_conferences` 新增列；
+2. 自动回填存量数据：将存量 `lineage_dead_ends` 关联回对应节点的 `family_id`，为存量活跃 `method_families` 回填当前活跃铲子数（至少为 1）作为初始 `slot_quota`，并为存量未封顶节点生成初始 `OPEN` 前沿记录；
+3. 按需通过 `_rebuild_table_without_fk` 无损升级 `lineage_briefings`（`<=8000`）、`internal_survey_requests`（`<=16000`）、`open_lemma_gaps`（`blocked_node_id` 可空）、`epistemic_edges`（新增 `INTRA_TREE_MERGE / MOUNTED_CAPSULE`）与 `wave_conferences`（新状态机 + 移除硬字数上限）；
+4. 清洗存量 `L2_FAILURE_RECORD.publish_tier = ''`，重建 `v_library_mini_papers_catalog` 视图，幂等重装 4 条防篡改硬触发器与 1 条纪元继承触发器；
+5. 执行 `PRAGMA foreign_key_check` 断言 0 违例。

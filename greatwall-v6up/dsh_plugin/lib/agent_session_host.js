@@ -415,6 +415,7 @@ export class AgentSessionHost {
     branchId = '',
     questionId = '',
     reviewId = '',
+    conferenceId = '',
     deliveryId = '',
     cwd = '',
     sandboxAbsPath = '',
@@ -492,6 +493,8 @@ export class AgentSessionHost {
       this.mountCapabilitiesOnAgent(agentCtx, agent, {
         role,
         nodeId,
+        reviewId,
+        conferenceId,
         cwd: effWorktree,
         sandboxAbsPath: effSandbox,
         sessionEpochId,

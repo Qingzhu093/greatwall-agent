@@ -169,54 +169,31 @@ export async function dispatchStage2Step(port, snap, sig, maxConcurrentWorkers =
     }
   }
 
-  // 4) 按需唤起无状态后勤总管（仅疑难 AWAITING_TRIAGE / 聚拢告警 / 孤儿返工 / 缺编补齐 / 开枝）
-  const triageFpMap = buildTriageItemFingerprints(snap)
-  const activeTriageItems = []
-  for (const [k, fp] of triageFpMap.entries()) {
-    if (!port.isBreakerOpen(k, fp)) activeTriageItems.push({ key: k, beforeFp: fp })
+  // 4) v0.3.3 多游标学派树前沿池自动补槽 + 空子题 0 末端冷启动脉冲研讨会（彻底退役 logistics_coordinator）
+  if (Number(snap.open_frontier_leads_count || 0) > 0 && typeof port.control === 'function') {
+    const recRes = await port.control('control_plane/reconcile_tree_spawns', { workspace_root: port.workspaceRoot }).catch(() => null)
+    if (recRes?.ok && (recRes.data?.spawned_nodes?.length || 0) > 0) {
+      port.recordEvent('stage2_tree_frontier_reconciled', {
+        spawned: recRes.data.spawned_nodes.map((n) => n.node_id),
+      })
+      dispatchedSomething = true
+    }
   }
-  const concAlerts = (snap.family_concentration_alerts || []).filter((a) => {
-    if (a.can_fork_now === false) return false
-    if (typeof a.available_branch_slots === 'number' && a.available_branch_slots <= 0) return false
-    return !port.isBreakerOpen(`conc:${a.question_id}:${a.family_id}`, `cnt=${a.branch_count_in_family}/${a.total_active_branches}`)
-  })
-  const needQs = (snap.questions_needing_branch || []).filter((q) => !port.isBreakerOpen(`need_branch:${q}`, `need:${q}`))
-  const orphanedRevs = (snap.orphaned_blind_review_revisions || []).filter(
-    (r) => !port.isBreakerOpen(`orphan_rev:${r.review_id}`, `orphan:${r.review_id}:${r.source_node_id}`),
-  )
-  const understaffedQs = (snap.understaffed_questions || []).filter(
-    (u) => !port.isBreakerOpen(`understaffed:${u.question_id}`, `active=${u.active_branch_count}:missing=${(u.missing_active_family_ids || []).join(',')}`),
-  )
-
-  const logisticsItems = [
-    ...activeTriageItems,
-    ...concAlerts.map((a) => ({ key: `conc:${a.question_id}:${a.family_id}`, beforeFp: `cnt=${a.branch_count_in_family}/${a.total_active_branches}` })),
-    ...needQs.map((q) => ({ key: `need_branch:${q}`, beforeFp: `need:${q}` })),
-    ...orphanedRevs.map((r) => ({ key: `orphan_rev:${r.review_id}`, beforeFp: `orphan:${r.review_id}:${r.source_node_id}` })),
-    ...understaffedQs.map((u) => ({ key: `understaffed:${u.question_id}`, beforeFp: `active=${u.active_branch_count}:missing=${(u.missing_active_family_ids || []).join(',')}` })),
-  ]
-  if (logisticsItems.length > 0) {
-    if (port.launchGovTask('logistics:triage', async () => {
-      await port.spawnAndRunAgent({
-        role: 'logistics_coordinator',
-        uiLabel: `[后勤总管] 治理分诊 (${logisticsItems.length}项)`,
-        shortTransaction: false,
-        signal: sig,
-        taskContextText: [
-          concAlerts.length > 0 ? `### 学派聚拢告警 (>50%)\n${JSON.stringify(concAlerts, null, 2)}` : '',
-          orphanedRevs.length > 0 ? `### 孤儿盲审返工单\n${JSON.stringify(orphanedRevs, null, 2)}` : '',
-          understaffedQs.length > 0 ? `### 缺编正交学派\n${JSON.stringify(understaffedQs, null, 2)}` : '',
-        ].filter(Boolean).join('\n\n'),
-        prompt: '请调用 get_logistics_dashboard(question_id="ALL")，处理疑难 AWAITING_TRIAGE 节点（triage_node）、孤儿盲审返工单（fork_branch lateral）、>50% 学派聚拢正交分流（fork_branch orthogonal）或空缺子题开枝。',
-      })
-      await port.evaluateBreakerAfterTask('logistics_coordinator', logisticsItems, (nextSnap) => {
-        const m = buildTriageItemFingerprints(nextSnap)
-        for (const a of nextSnap?.family_concentration_alerts || []) m.set(`conc:${a.question_id}:${a.family_id}`, `cnt=${a.branch_count_in_family}/${a.total_active_branches}`)
-        for (const q of nextSnap?.questions_needing_branch || []) m.set(`need_branch:${q}`, `need:${q}`)
-        for (const r of nextSnap?.orphaned_blind_review_revisions || []) m.set(`orphan_rev:${r.review_id}`, `orphan:${r.review_id}:${r.source_node_id}`)
-        for (const u of nextSnap?.understaffed_questions || []) m.set(`understaffed:${u.question_id}`, `active=${u.active_branch_count}:missing=${(u.missing_active_family_ids || []).join(',')}`)
-        return m
-      })
+  const coldStartQs = snap.questions_needing_cold_start_conference || []
+  for (const qid of coldStartQs) {
+    const csKey = `cold_start_wave:${qid}`
+    const csFp = `cold:${qid}`
+    if (port.isBreakerOpen(csKey, csFp) || typeof port.control !== 'function') continue
+    if (port.launchGovTask(csKey, async () => {
+      await port.control('control_plane/open_wave_conference', {
+        workspace_root: port.workspaceRoot,
+        question_id: qid,
+        force: true,
+        human_agenda_md: `子题 ${qid} 当前尚无活跃学派树，请作为 0 末端冷启动脉冲研讨会直入 ADJUDICATING 开拓首批 2–3 棵正交学派树（OPEN_NEW_TREE）。`,
+      }).catch(() => {})
+      await port.evaluateBreakerAfterTask('conference_chair', [{ key: csKey, beforeFp: csFp }], (nextSnap) =>
+        new Map((nextSnap?.questions_needing_cold_start_conference || []).map((q) => [`cold_start_wave:${q}`, `cold:${q}`])),
+      )
     })) {
       dispatchedSomething = true
     }
@@ -236,14 +213,18 @@ export async function dispatchStage2Step(port, snap, sig, maxConcurrentWorkers =
     }
   }
 
-  // 6) 宏观大外环四拍脉冲推进（ROUND_1 -> ROUND_2 -> SURVEY_REFRESHING -> ADJUDICATING）
+  // 6) v0.3.3 脉冲研讨会推进（ROUND_1_OPEN_POSTS -> ROUND_2_PEER_REPLIES -> CHAIR_MODERATION <-> FOLLOWUP_DEBATE -> ADJUDICATING）
   const waveFpMap = buildWaveConferenceFingerprints(snap)
   const activeWaves = Array.isArray(snap.active_wave_conferences)
     ? snap.active_wave_conferences
     : (Array.isArray(snap.active_conferences) ? snap.active_conferences : [])
+  const runnableWaveStatuses = new Set([
+    'ROUND_1_OPEN_POSTS', 'ROUND_2_PEER_REPLIES', 'CHAIR_MODERATION', 'FOLLOWUP_DEBATE',
+    'ROUND_1_CRITIQUE', 'ROUND_2_REBUTTAL', 'SURVEY_REFRESHING', 'ADJUDICATING',
+  ])
   for (const conf of activeWaves) {
     if (!conf?.conference_id) continue
-    if (!['ROUND_1_CRITIQUE', 'ROUND_2_REBUTTAL', 'SURVEY_REFRESHING', 'ADJUDICATING'].includes(String(conf.status || ''))) {
+    if (!runnableWaveStatuses.has(String(conf.status || ''))) {
       continue
     }
     const wKey = `wave:${conf.conference_id}`

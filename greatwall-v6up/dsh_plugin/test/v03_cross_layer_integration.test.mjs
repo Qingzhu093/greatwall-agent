@@ -53,21 +53,15 @@ async function setupInitializedWorkspace(bridge, ws, { subquestions = ['Q1'], to
 }
 
 async function createBranchViaPython(bridge, ws, questionId = 'Q1', familyId = 'fam_a') {
-  const rFam = await bridge.callTool('register_method_family', {
+  const rSeed = await bridge.callTool('chief_seed_branch', {
     question_id: questionId,
-    family_id: familyId,
-    mechanism_signature: `机理 ${familyId}`,
+    family_signature: `机理 ${familyId}`,
+    blueprint_md: `围绕 ${familyId} 开展可复现探索与严格边界核验的测试蓝图。`,
     orthogonal_contrast: `正交对照 ${familyId}`,
-  }, { workspaceRoot: ws, role: 'logistics_coordinator', sessionId: 's_log' })
-  assert.equal(rFam.ok, true, JSON.stringify(rFam))
-
-  const rFork = await bridge.callTool('fork_branch', {
-    question_id: questionId,
-    fork_mode: 'orthogonal',
-    target_family_id: familyId,
-  }, { workspaceRoot: ws, role: 'logistics_coordinator', sessionId: 's_log' })
-  assert.equal(rFork.ok, true, JSON.stringify(rFork))
-  return rFork.data
+    slot_quota: 1,
+  }, { workspaceRoot: ws, role: 'gw_chief', sessionId: 'gw-chief-test', humanMandate: { rpcId: `rpc_${familyId}` } })
+  assert.equal(rSeed.ok, true, JSON.stringify(rSeed))
+  return rSeed.data
 }
 
 test('cross-1 (#1 & #6): 真实 Python 快照驱动圆桌派发，连续停滞熔断后自动写 DB FAILED 释放开会锁', async () => {

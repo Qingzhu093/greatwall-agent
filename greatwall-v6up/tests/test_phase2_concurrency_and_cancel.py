@@ -113,24 +113,18 @@ def evaluate(artifact, spec, tier):
             artifact_schema="python_run",
             default_spec={"public_input": {"seed": 1}, "sleep_sec": slow_sleep_sec, "timeout_sec": 30},
         )
-        tool_register_method_family(
+        from core_python.mcp_server.tools_operator import tool_chief_seed_branch
+        fb = tool_chief_seed_branch(
             conn=conn,
-            caller_role="logistics_coordinator",
-            session_id="s_log",
-            question_id="Q1",
-            family_id="fam_a",
-            mechanism_signature="sig_a",
-            orthogonal_contrast="contrast_a",
-        )
-        fb = tool_fork_branch(
-            conn=conn,
+            caller_role="gw_chief",
+            session_id="gw-chief-test",
             workspace_root=str(ws),
-            caller_role="logistics_coordinator",
-            session_id="s_log",
             question_id="Q1",
-            parent_node_id=None,
-            fork_mode="orthogonal",
-            target_family_id="fam_a",
+            family_signature="sig_a",
+            blueprint_md="并发与取消测试专用首代学派蓝图。",
+            orthogonal_contrast="contrast_a",
+            slot_quota=1,
+            human_rpc_id="rpc_p2_seed",
         )
         node_id = fb["data"]["node_id"]
         wt = Path(fb["data"]["worktree_abs_path"])
