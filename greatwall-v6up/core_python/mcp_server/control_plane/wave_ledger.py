@@ -7,6 +7,7 @@ import sqlite3
 from typing import Any
 
 from ..mcp_core_helpers import load_runtime_config
+from .operator_policy import active_arrangements, effective_policy
 from .snapshot_queries import fetch_streetlight_warning_questions
 
 def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[str, Any]:
@@ -16,7 +17,8 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
     p0 = conn.execute("SELECT goal_and_completion_md FROM parse0_contract WHERE contract_id = 'active'").fetchone()
     active_rev = int(qrow["active_spec_revision"] or 0) if qrow else 0
     cfg = load_runtime_config()
-    max_slots = int(qrow["max_active_branches"] or cfg.get("max_active_branches_per_question", 4)) if qrow else 4
+    q_pol = effective_policy(active_arrangements(conn), question_id=qid, base=dict(qrow) if qrow else None)
+    max_slots = int(q_pol.get("max_active_branches") or (qrow["max_active_branches"] if qrow else 0) or cfg.get("max_active_branches_per_question", 4))
     completed_waves = int(qrow["completed_waves"] or 0) if qrow else 0
 
     l3_rows = [

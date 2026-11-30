@@ -45,8 +45,13 @@ description: 长城 Agent v0.3.3 科研自主发现主控冷启动与协同规�
    - **② 必答子题与推进顺序**（`subquestions` 如 `["Q1","Q2","Q3"]`，可选 `question_order`）；
    - **③ 初始科研仪器清单**（`initial_instruments`）：无现成脚本可传 `[]`（由工造司在 Stage 1 锻造），已有脚本则传 `[{ instrument_id, question_id, instrument_type, script_rel_path, description }]`；
    - **④ 种子方法学派树**（`seed_families`）：**强烈建议为每道子题拟定 1~3 个正交初始学派树** `[{ family_id, question_id, mechanism_signature, orthogonal_contrast, slot_quota, seed_prompt }]`（若传 `[]`，进入 Stage 2 后将由首轮 0 末端冷启动研讨会或 `gw_chief` 手动补种）；
-   - **⑤ 总预算与最短投入窗口**（`total_budget` 如 `{"max_total_handoffs": 40, "max_official_evals": 120}`，`min_commitment_window_sec` 默认 `0`）；
-   - **⑥ 自主档位与交付规范**（`autonomy_mode`: `"WAVE_CONFIRM"` 默认波次确认 / `"AUTOPILOT"` 夜间巡航；`delivery_spec_md`）。
+   - **⑤ 总预算、窗口与并发默认档位（严禁主控自行编造数字）**：
+     - `total_budget`：**所有预算子项默认均不设限（留空 `{}` 即不设硬上限）**；仅当人类明确提出限额要求时才按需填写：`max_total_handoffs`（全院交班上限）、`max_official_evals`（全院正式评测上限）、`max_total_tokens`（全院累计 Token 上限，单位 tokens）、`max_wall_clock_sec`（全院最长运行时长，单位秒）、`question_token_budget`（单子题 Token 上限，默认 `0` 不设限）、`max_waves`（单子题最大波次，默认 `0` 不设限）；
+     - `min_commitment_window_sec`：默认 `0`（秒，不强制锁定时长）；
+     - `max_concurrent_workers`（在 `start` 时生效）：**默认 `6`**（硬上限 `10`，不含 `+1` 人类保留槽）；
+     - `effective_context_window`（在 `start` 时生效）：默认自动按 `min(360000, 模型物理窗口)` 计算；
+     - **铁律**：人类未主动指定预算限额或并发槽位数时，在向人类呈现的 Parse 0 确认表单中必须**如实写明“默认不设限 / 并发默认 6”**并留空传参，**严禁主控自行拍脑袋放大或编造预算与并发数字**。
+   - **⑥ 自主档位与交付规范**（`autonomy_mode`: `"AUTOPILOT"` 默认长期无人值守、研讨会公报自动落地且随时可追查纠偏 / `"WAVE_CONFIRM"` 逐波人工签字；`delivery_spec_md`）。
 3. **第 3 步：调用 `init` 落盘 Parse 0 契约**
    - 调用 `greatwall_orchestrate(action="init", workspace_root="<绝对路径>", goal_and_completion_md=..., subquestions=..., seed_families=..., ...)`。
 4. **第 4 步：调用 `start` 启动后台事件池并交接退场**

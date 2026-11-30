@@ -195,7 +195,9 @@ def preflight_validate_wave_actions(
     if qrow is None:
         raise FailClosedError(ERR_NOT_FOUND, f"子题 {qid!r} 不存在")
     cfg = load_runtime_config()
-    max_slots = int(qrow["max_active_branches"] or cfg.get("max_active_branches_per_question", 4))
+    from .operator_policy import active_arrangements, effective_policy
+    q_pol = effective_policy(active_arrangements(conn), question_id=qid, base=dict(qrow))
+    max_slots = int(q_pol.get("max_active_branches") or qrow["max_active_branches"] or cfg.get("max_active_branches_per_question", 4))
     active_rev = get_subproblem_active_spec_revision(conn, qid)
 
     families = {

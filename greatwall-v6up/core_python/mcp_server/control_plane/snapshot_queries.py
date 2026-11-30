@@ -265,6 +265,10 @@ def fetch_closure_gate_raw_data(conn: sqlite3.Connection) -> dict[str, Any]:
         ).fetchone()["cnt"]
         or 0
     )
+    used_total_tokens = int(
+        conn.execute("SELECT COALESCE(SUM(spent_tokens), 0) AS tok FROM subproblem_runtime_state").fetchone()["tok"]
+        or 0
+    )
     return {
         "p0": p0,
         "closure": closure,
@@ -274,6 +278,7 @@ def fetch_closure_gate_raw_data(conn: sqlite3.Connection) -> dict[str, Any]:
         "pending_reviews": pending_reviews,
         "used_handoffs": used_handoffs,
         "used_official_evals": used_official_evals,
+        "used_total_tokens": used_total_tokens,
     }
 
 
@@ -301,7 +306,8 @@ def fetch_snapshot_queues_and_tables(conn: sqlite3.Connection) -> dict[str, Any]
                    n.effective_context_window, n.spec_revision, n.active_claim_md, n.intra_merge_node_ids_json,
                    n.is_pruned, n.first_reflection_unlocked, n.last_revision_requests_json, n.lane_assignment,
                    n.will_md, n.explorer_will_md, n.pending_handoff_mode, n.pending_handoff_reason, n.updated_at,
-                   COALESCE(f.family_status, 'ACTIVE') AS family_status
+                   COALESCE(f.family_status, 'ACTIVE') AS family_status,
+                   COALESCE((SELECT l.lead_kind FROM tree_frontier_leads l WHERE l.claimed_by_node_id = n.node_id LIMIT 1), '') AS claimed_lead_kind
             FROM lineage_nodes n
             LEFT JOIN method_families f ON f.family_id = n.family_id
             WHERE n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')

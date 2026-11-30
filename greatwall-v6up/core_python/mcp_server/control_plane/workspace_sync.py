@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -495,6 +496,38 @@ _SNAPSHOT_RUNS_MAX_FILE_BYTES = 1 * 1024 * 1024
 _SNAPSHOT_RUNS_MAX_TOTAL_BYTES = 5 * 1024 * 1024
 
 
+def _make_writable_and_retry(func: Any, path: str, _exc_info: Any) -> None:
+    """Windows 下清理只读封印文件（如 papers/<slug>/PUBLISHED_AS_L3-*.json）时先解除只读位再重试。"""
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+    except OSError:
+        pass
+
+
+def _force_remove_tree(target_dir: Path) -> None:
+    if not target_dir.exists():
+        return
+    shutil.rmtree(target_dir, onexc=_make_writable_and_retry)
+
+
+def _safe_copy_file(src: str | Path, dst: str | Path) -> str:
+    """安全覆盖复制文件：目标若为只读先解锁再写，并将快照副本置为可写避免下次覆盖触发 Errno 13。"""
+    dst_p = Path(dst)
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    if dst_p.exists():
+        try:
+            os.chmod(dst_p, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+    out = shutil.copy2(src, dst_p)
+    try:
+        os.chmod(dst_p, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+    return str(out)
+
+
 def backup_retained_candidate_snapshot(
     *,
     workspace_root: str,
@@ -514,7 +547,7 @@ def backup_retained_candidate_snapshot(
     else:
         snap_dir = paths["snapshots_dir"] / branch_id / "retained_candidate"
     if snap_dir.exists():
-        shutil.rmtree(snap_dir, ignore_errors=True)
+        _force_remove_tree(snap_dir)
     snap_dir.mkdir(parents=True, exist_ok=True)
 
     wt = Path(os.path.realpath(worktree_abs_path))
@@ -523,23 +556,23 @@ def backup_retained_candidate_snapshot(
             src = safe_resolve_in_worktree(worktree_abs_path, candidate_rel_path)
             if src.is_file():
                 dst = snap_dir / Path(candidate_rel_path)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+                _safe_copy_file(src, dst)
         else:
             for item in wt.iterdir():
                 if item.name in (".git", "__pycache__", ".venv", "inputs", "runs", ".greatwall_donors", ".greatwall_intra_donors", ".greatwall_library"):
                     continue
                 dst = snap_dir / item.name
                 if item.is_dir():
-                    shutil.copytree(item, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"), dirs_exist_ok=True)
+                    shutil.copytree(item, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"), copy_function=_safe_copy_file, dirs_exist_ok=True)
                 elif item.is_file():
-                    shutil.copy2(item, dst)
+                    _safe_copy_file(item, dst)
         tools_src = wt / "tools"
         if tools_src.is_dir():
             shutil.copytree(
                 tools_src,
                 snap_dir / "tools",
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                copy_function=_safe_copy_file,
                 dirs_exist_ok=True,
             )
         papers_src = wt / "papers"
@@ -548,6 +581,7 @@ def backup_retained_candidate_snapshot(
                 papers_src,
                 snap_dir / "papers",
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                copy_function=_safe_copy_file,
                 dirs_exist_ok=True,
             )
         runs_src = wt / "runs"
@@ -566,9 +600,8 @@ def backup_retained_candidate_snapshot(
                     continue
                 rel_sub = fp.relative_to(runs_src)
                 dst_fp = snap_dir / "runs" / rel_sub
-                dst_fp.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    shutil.copy2(fp, dst_fp)
+                    _safe_copy_file(fp, dst_fp)
                     runs_total += sz
                 except OSError:
                     continue
@@ -585,8 +618,7 @@ def restore_retained_candidate_snapshot(snapshot_abs_path: str, worktree_abs_pat
         if item.is_file():
             rel = item.relative_to(snap)
             dst = wt / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, dst)
+            _safe_copy_file(item, dst)
     return True
 
 

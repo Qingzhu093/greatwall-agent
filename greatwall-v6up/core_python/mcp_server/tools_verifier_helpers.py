@@ -334,7 +334,7 @@ def apply_revise_or_exhaust(
                     anchor_node_id=str(src_node["node_id"]),
                     target_review_id=rev_id,
                     goal_md=goal_txt,
-                    priority=150,
+                    priority=400,
                 )
                 created_revise_lead_id = ld["lead_id"]
 

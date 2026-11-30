@@ -37,7 +37,7 @@
       "library_verifier",
       "conference_chair"
     ],
-    "default_autonomy_mode": "WAVE_CONFIRM",
+    "default_autonomy_mode": "AUTOPILOT",
     "human_priority_reserved_slots": 1,
     "chief_anchor_min_chars": 400,
     "chief_anchor_per_question_chars": 100,

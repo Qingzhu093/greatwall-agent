@@ -132,7 +132,7 @@ def init_parse0_contract(
     stage: str | None = None,
     epoch_id: int = 1,
     human_signed_at: str | None = None,
-    autonomy_mode: str = "WAVE_CONFIRM",
+    autonomy_mode: str = "AUTOPILOT",
 ) -> dict[str, Any]:
     """写入或更新 active Parse 0 六项启动契约表单（同事务自动初始化 subproblem_runtime_state）。"""
     clean_goal = str(goal_and_completion_md or "").strip()
@@ -148,9 +148,9 @@ def init_parse0_contract(
         raise FailClosedError(ERR_INVALID_INPUT, "Parse 0 第 2 项 subquestions 至少须包含 1 个非空子题标识")
     order_list = [str(q).strip() for q in (question_order or []) if str(q).strip()]
     clean_shared_inputs = [str(p).strip().replace("\\", "/") for p in (shared_inputs_rel_paths or []) if str(p).strip()]
-    eff_autonomy = str(autonomy_mode or "WAVE_CONFIRM").strip().upper()
+    eff_autonomy = str(autonomy_mode or "AUTOPILOT").strip().upper()
     if eff_autonomy not in ALLOWED_AUTONOMY_MODES:
-        eff_autonomy = "WAVE_CONFIRM"
+        eff_autonomy = "AUTOPILOT"
     now = utc_now_iso()
     signed_ts = str(human_signed_at or now)
     explicit_stage = stage if stage in ("STAGE1_PARSE0", "STAGE2_EVOLVE", "STAGE3_CONSOLIDATE", "CLOSED_VERIFIED") else None

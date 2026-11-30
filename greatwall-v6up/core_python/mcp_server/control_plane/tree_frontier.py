@@ -489,14 +489,40 @@ def has_active_wave_conference(conn: sqlite3.Connection, question_id: str) -> bo
     return row is not None
 
 
+_CHORE_LEAD_KINDS = ("REVISE_MANUSCRIPT",)
+
+
+def count_active_chore_shovels_in_family(conn: sqlite3.Connection, family_id: str) -> int:
+    """统计指定学派树当前正在运行的按需退修/杂务临时铲数（每树最多 1 席，无单休眠）。"""
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS cnt FROM lineage_nodes n
+        WHERE n.family_id = ?
+          AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
+          AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
+          AND COALESCE(n.is_pruned, 0) = 0
+          AND EXISTS (
+              SELECT 1 FROM tree_frontier_leads l
+              WHERE l.claimed_by_node_id = n.node_id AND l.lead_kind = 'REVISE_MANUSCRIPT'
+          )
+        """,
+        (str(family_id),),
+    ).fetchone()
+    return int(row["cnt"] or 0) if row else 0
+
+
 def count_active_shovels_in_family(conn: sqlite3.Connection, family_id: str) -> int:
     row = conn.execute(
         """
-        SELECT COUNT(*) AS cnt FROM lineage_nodes
-        WHERE family_id = ?
-          AND node_status IN ('EXPLORING', 'ACTIVE_REVISING')
-          AND COALESCE(control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
-          AND COALESCE(is_pruned, 0) = 0
+        SELECT COUNT(*) AS cnt FROM lineage_nodes n
+        WHERE n.family_id = ?
+          AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
+          AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
+          AND COALESCE(n.is_pruned, 0) = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM tree_frontier_leads l
+              WHERE l.claimed_by_node_id = n.node_id AND l.lead_kind = 'REVISE_MANUSCRIPT'
+          )
         """,
         (str(family_id),),
     ).fetchone()
@@ -506,11 +532,15 @@ def count_active_shovels_in_family(conn: sqlite3.Connection, family_id: str) -> 
 def count_active_shovels_in_question(conn: sqlite3.Connection, question_id: str) -> int:
     row = conn.execute(
         """
-        SELECT COUNT(*) AS cnt FROM lineage_nodes
-        WHERE question_id = ?
-          AND node_status IN ('EXPLORING', 'ACTIVE_REVISING')
-          AND COALESCE(control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
-          AND COALESCE(is_pruned, 0) = 0
+        SELECT COUNT(*) AS cnt FROM lineage_nodes n
+        WHERE n.question_id = ?
+          AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
+          AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
+          AND COALESCE(n.is_pruned, 0) = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM tree_frontier_leads l
+              WHERE l.claimed_by_node_id = n.node_id AND l.lead_kind = 'REVISE_MANUSCRIPT'
+          )
         """,
         (str(question_id),),
     ).fetchone()
@@ -561,29 +591,54 @@ def reconcile_tree_frontier_spawns(
 
         max_q_shovels = max(1, int(q_pol.get("max_active_branches", qrow["max_active_branches"] or 3)))
         cur_q_shovels = count_active_shovels_in_question(conn, qid)
-        if cur_q_shovels >= max_q_shovels:
-            continue
 
-        fams = conn.execute(
+        active_fams = conn.execute(
             """
             SELECT * FROM method_families
-            WHERE question_id = ? AND family_status = 'ACTIVE' AND COALESCE(slot_quota, 1) > 0
+            WHERE question_id = ? AND family_status = 'ACTIVE'
             ORDER BY created_at ASC
             """,
             (qid,),
         ).fetchall()
 
-        for fam in fams:
+        # 1) 每棵活跃树按需 +1 退修/杂务临时槽（仅在存在 OPEN REVISE_MANUSCRIPT 时拉起，用完即退，不常态化占常规编制）
+        for fam in active_fams:
+            fid = str(fam["family_id"])
+            if count_active_chore_shovels_in_family(conn, fid) >= 1:
+                continue
+            revise_lead = conn.execute(
+                """
+                SELECT lead_id FROM tree_frontier_leads
+                WHERE family_id = ? AND status = 'OPEN' AND lead_kind = 'REVISE_MANUSCRIPT'
+                ORDER BY priority DESC, created_at ASC LIMIT 1
+                """,
+                (fid,),
+            ).fetchone()
+            if revise_lead is not None:
+                created = spawn_node_for_frontier_lead(
+                    conn,
+                    workspace_root=workspace_root,
+                    lead_id=str(revise_lead["lead_id"]),
+                )
+                spawned.append(created)
+
+        if cur_q_shovels >= max_q_shovels:
+            continue
+
+        # 2) 常规主线研究槽位补齐（按各树 slot_quota 与子题 max_active_branches 配额）
+        for fam in active_fams:
             if cur_q_shovels >= max_q_shovels:
                 break
             fid = str(fam["family_id"])
             quota = max(0, int(fam["slot_quota"] or 0))
+            if quota <= 0:
+                continue
             in_fam = count_active_shovels_in_family(conn, fid)
             while in_fam < quota and cur_q_shovels < max_q_shovels:
                 next_lead = conn.execute(
                     """
                     SELECT lead_id FROM tree_frontier_leads
-                    WHERE family_id = ? AND status = 'OPEN'
+                    WHERE family_id = ? AND status = 'OPEN' AND lead_kind != 'REVISE_MANUSCRIPT'
                     ORDER BY priority DESC, created_at ASC LIMIT 1
                     """,
                     (fid,),

@@ -765,7 +765,7 @@ def submit_wave_verdict_decision(
     }
 
     p0 = conn.execute("SELECT autonomy_mode FROM parse0_contract WHERE contract_id = 'active'").fetchone()
-    baseline_autonomy = str(p0["autonomy_mode"] or "WAVE_CONFIRM") if p0 else "WAVE_CONFIRM"
+    baseline_autonomy = str(p0["autonomy_mode"] or "AUTOPILOT") if p0 else "AUTOPILOT"
     autonomy = effective_policy(active_arrangements(conn)).get("autonomy_mode", baseline_autonomy)
     has_high_risk_pause = any(_action_kind(a) == "PAUSE_FOR_HUMAN" for a in actions)
     need_human = autonomy != "AUTOPILOT" or has_high_risk_pause

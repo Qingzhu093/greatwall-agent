@@ -373,7 +373,7 @@ def operator_command(
                 subquestions=subqs,
                 shared_inputs_rel_paths=list(details.get("shared_inputs_rel_paths") or []),
                 delivery_spec_md=str(details.get("delivery_spec_md") or ""),
-                autonomy_mode=str(details.get("autonomy_mode") or "WAVE_CONFIRM"),
+                autonomy_mode=str(details.get("autonomy_mode") or "AUTOPILOT"),
                 seed_families=seed_list,
             )
             data.update(p0_res)
@@ -583,13 +583,19 @@ def operator_command(
                 raise FailClosedError(ERR_NOT_FOUND, f"脉冲研讨会 {cid!r} 不存在")
             if str(conf["status"]) in ("COMPLETED", "CANCELLED", "EXPIRED", "FAILED"):
                 raise FailClosedError(ERR_CONFLICT, f"研讨会 {cid!r} 已终结 ({conf['status']})，不可再插话")
+            replace_existing = bool(details.get("replace_existing", False))
             prev_h = str(conf["human_agenda_md"] or "").strip()
-            merged_h = (prev_h + "\n\n" + agenda_md).strip() if prev_h else agenda_md
+            merged_h = agenda_md if replace_existing else ((prev_h + "\n\n" + agenda_md).strip() if prev_h else agenda_md)
             ag_obj = json.loads(conf["agenda_json"] or "{}")
             ag_obj["human_agenda_md"] = merged_h
             bs = json.loads(conf["board_state_json"] or "{}") if "board_state_json" in conf.keys() else {}
             if bool(details.get("post_to_board", True)):
                 posts = list(bs.get("posts") or [])
+                if replace_existing:
+                    for old_p in posts:
+                        if old_p.get("speech_act") == "HUMAN_AGENDA_INJECTION":
+                            old_p["superseded"] = True
+                            old_p["statement_md"] = "[已由总控更正并覆写，本条作废]"
                 next_no = max((int(p.get("post_no") or 0) for p in posts), default=0) + 1
                 posts.append({
                     "post_no": next_no,

@@ -326,6 +326,7 @@ def check_stage2_closure_gate_data(
     pending_reviews = raw["pending_reviews"]
     used_handoffs = raw["used_handoffs"]
     used_official_evals = raw["used_official_evals"]
+    used_total_tokens = int(raw.get("used_total_tokens") or 0)
 
     req_qs = json.loads(p0["subquestions_json"]) if p0 else []
     min_window_sec = int(p0["min_commitment_window_sec"] or 0) if p0 else 0
@@ -343,11 +344,14 @@ def check_stage2_closure_gate_data(
         total_budget = {}
     max_handoffs = total_budget.get("max_total_handoffs")
     max_evals = total_budget.get("max_official_evals")
+    max_tokens = total_budget.get("max_total_tokens")
     max_wall_clock = total_budget.get("max_wall_clock_sec")
     budget_exhausted = False
     if isinstance(max_handoffs, (int, float)) and max_handoffs > 0 and used_handoffs >= int(max_handoffs):
         budget_exhausted = True
     if isinstance(max_evals, (int, float)) and max_evals > 0 and used_official_evals >= int(max_evals):
+        budget_exhausted = True
+    if isinstance(max_tokens, (int, float)) and max_tokens > 0 and used_total_tokens >= int(max_tokens):
         budget_exhausted = True
     if isinstance(max_wall_clock, (int, float)) and max_wall_clock > 0 and elapsed_sec >= float(max_wall_clock):
         budget_exhausted = True
@@ -398,7 +402,12 @@ def check_stage2_closure_gate_data(
         "elapsed_sec": round(elapsed_sec, 2),
         "commitment_window_satisfied": window_satisfied,
         "budget_exhausted": budget_exhausted,
-        "budget_usage": {"used_handoffs": used_handoffs, "used_official_evals": used_official_evals, "limits": total_budget},
+        "budget_usage": {
+            "used_handoffs": used_handoffs,
+            "used_official_evals": used_official_evals,
+            "used_total_tokens": used_total_tokens,
+            "limits": total_budget,
+        },
         "human_stop_requested_at": human_stop_ts or None,
         "pending_reviews": pending_reviews,
         "pending_revalidation": pending_reval,
@@ -430,7 +439,7 @@ def schedule_control_plane_snapshot(
     stage1_works_checked = bool(int(p0.get("stage1_works_checked") or 0)) if p0 else False
     latest_spec_revision = int(p0.get("latest_spec_revision") or 0) if p0 else 0
     latest_ruling_summary_md = str(p0.get("latest_ruling_summary_md") or "") if p0 else ""
-    autonomy_mode = str(p0.get("autonomy_mode") or "WAVE_CONFIRM") if p0 else "WAVE_CONFIRM"
+    autonomy_mode = str(p0.get("autonomy_mode") or "AUTOPILOT") if p0 else "AUTOPILOT"
     autonomy_mode = project_policy.get("autonomy_mode", autonomy_mode)
     missing_initial_instruments = compute_missing_initial_instruments(conn) if p0 else []
     goal_md = str(p0["goal_and_completion_md"] or "") if p0 else ""
@@ -527,12 +536,17 @@ def schedule_control_plane_snapshot(
         return -int(subproblem_states.get(qid, {}).get("priority_weight", 100)), qid
 
     need_briefing.sort(key=dispatch_order)
-    ready_to_run.sort(key=lambda node: (not node["operator_named"], *dispatch_order(node)))
+    ready_to_run.sort(key=lambda node: (not node["operator_named"], str(node.get("claimed_lead_kind") or "") != "REVISE_MANUSCRIPT", *dispatch_order(node)))
 
     current_nodes = {row["node_id"] for row in live_slots}
+    chore_node_ids = {
+        str(r["claimed_by_node_id"])
+        for r in conn.execute("SELECT claimed_by_node_id FROM tree_frontier_leads WHERE lead_kind = 'REVISE_MANUSCRIPT' AND claimed_by_node_id IS NOT NULL").fetchall()
+    }
     physical_per_q: dict[str, int] = {}
     for row in live_slots:
-        physical_per_q[row["question_id"]] = physical_per_q.get(row["question_id"], 0) + 1
+        if row["node_id"] not in chore_node_ids:
+            physical_per_q[row["question_id"]] = physical_per_q.get(row["question_id"], 0) + 1
     ordinary_free = max(0, slot_cap - sum(row["slot_tier"] == "normal" for row in live_slots))
     reserve_free = not any(row["slot_tier"] == "human_reserve" for row in live_slots)
     selected_ready = []
@@ -540,9 +554,10 @@ def schedule_control_plane_snapshot(
         if node["node_id"] in current_nodes:
             continue
         qid = node["question_id"]
+        is_chore = str(node.get("claimed_lead_kind") or "") == "REVISE_MANUSCRIPT"
         q_policy = subproblem_states.get(qid, {})
         cap = int(q_policy.get("max_active_branches", 3))
-        if physical_per_q.get(qid, 0) >= cap:
+        if not is_chore and physical_per_q.get(qid, 0) >= cap:
             continue
         if node["operator_named"] and reserve_free:
             reserve_free = False
@@ -553,7 +568,8 @@ def schedule_control_plane_snapshot(
         else:
             continue
         selected_ready.append({**node, "slot_tier": tier})
-        physical_per_q[qid] = physical_per_q.get(qid, 0) + 1
+        if not is_chore:
+            physical_per_q[qid] = physical_per_q.get(qid, 0) + 1
 
     blind_reviews = qdata["blind_reviews"]
     active_instruments = qdata["active_instruments"]
@@ -743,7 +759,7 @@ def uninitialized_schedule_snapshot(max_concurrent_workers: int | None = None) -
         "operation_receipts": [],
         "operator_slot_ledger": {"working": [], "draining": [], "hibernated_or_human": []},
         "stage": "STAGE1_PARSE0",
-        "autonomy_mode": "WAVE_CONFIRM",
+        "autonomy_mode": "AUTOPILOT",
         "parse0_signed": False,
         "stage1_works_checked": False,
         "initial_instruments": [],
@@ -803,7 +819,7 @@ def uninitialized_schedule_snapshot(max_concurrent_workers: int | None = None) -
             "elapsed_sec": 0.0,
             "commitment_window_satisfied": True,
             "budget_exhausted": False,
-            "budget_usage": {"used_handoffs": 0, "used_official_evals": 0, "limits": {}},
+            "budget_usage": {"used_handoffs": 0, "used_official_evals": 0, "used_total_tokens": 0, "limits": {}},
             "human_stop_requested_at": None,
             "pending_reviews": [],
             "pending_revalidation": [],

@@ -47,7 +47,7 @@ export class GreatwallOrchestrator {
 
     const wsDataRoot = path.dirname(resolveTelemetryFilePath({ dataDir, workspaceRoot: this.workspaceRoot }))
     this.instanceLock = new WorkspaceInstanceLock(path.join(wsDataRoot, 'host.lock'))
-    this.slotAllocator = new WorkerSlotAllocator(Number(orchCfg.default_max_concurrent_workers || 4), 1)
+    this.slotAllocator = new WorkerSlotAllocator(Number(orchCfg.max_concurrent_workers || 6), 1)
     this.humanTakeover = new HumanTakeoverCoordinator({ ctx, bridge, workspaceRoot: this.workspaceRoot, telemetry: this.telemetry })
     this.host = new AgentSessionHost({
       ctx, bridge, workspaceRoot: this.workspaceRoot, rolePrompts: this.rolePrompts,
