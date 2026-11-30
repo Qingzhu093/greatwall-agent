@@ -21,6 +21,7 @@ from .control_plane.effects_outbox import enqueue_runtime_effect
 from .control_plane.paper_capsule import collect_paper_dir_submission
 from .control_plane.tree_frontier import (
     add_frontier_lead,
+    build_adaptive_taboo_view,
     count_active_shovels_in_family,
     propagate_ancestor_invalidation_alerts,
     reconcile_tree_frontier_spawns,
@@ -143,12 +144,28 @@ def tool_get_companion_context(
             """,
             (qid, *_ACTIVE_CONF_STATUSES),
         ).fetchone()
+        active_conf_payload = None
+        if conf:
+            board_obj = json.loads(conf["board_state_json"] or "{}")
+            ledger_posts = json.loads(conf["critiques_ledger_json"] or "[]")
+            # 消除 board_state.posts 与 critiques_ledger 双份全量重复拷贝导致的上下文翻倍膨胀
+            if isinstance(board_obj, dict) and board_obj.get("posts"):
+                ledger_posts = []
+            active_conf_payload = {
+                "conference_id": str(conf["conference_id"]),
+                "wave_no": int(conf["wave_no"]),
+                "status": str(conf["status"]),
+                "agenda": json.loads(conf["agenda_json"] or "{}"),
+                "human_agenda_md": str(conf["human_agenda_md"] or ""),
+                "board_state": board_obj,
+                "critiques_ledger": ledger_posts,
+            }
         return build_tool_receipt(
             conn=conn,
             tool_name="get_companion_context",
             question_id=qid,
             node_id=node_id,
-            next_step_guidance="你当前处于已封存研讨会参会态（TIER_CONF，零档案写权），请结合共享看板与跨树查卷调用 submit_conference_statement 发言。",
+            next_step_guidance="你当前处于独立研讨会参会态（TIER_CONF，零档案写权），请结合共享看板与跨树查卷调用 submit_conference_statement 发言。",
             data={
                 "mode": "CONFERENCE_PARTICIPANT",
                 "node_id": node_id,
@@ -157,21 +174,9 @@ def tool_get_companion_context(
                 "question_id": qid,
                 "briefing_sealed_at": str(node["briefing_sealed_at"]),
                 "mechanism_summary": str(node["mechanism_summary"] or ""),
-                "column_a_facts_md": str(node["column_a_facts_md"] or ""),
+                "column_a_facts_md": str(node["column_a_facts_md"] or "")[:3000],
                 "bound_obs_ids": json.loads(node["bound_obs_ids_json"] or "[]"),
-                "active_conference": (
-                    {
-                        "conference_id": str(conf["conference_id"]),
-                        "wave_no": int(conf["wave_no"]),
-                        "status": str(conf["status"]),
-                        "critiques_ledger": json.loads(conf["critiques_ledger_json"] or "[]"),
-                        "agenda": json.loads(conf["agenda_json"] or "{}"),
-                        "human_agenda_md": str(conf["human_agenda_md"] or ""),
-                        "board_state": json.loads(conf["board_state_json"] or "{}"),
-                    }
-                    if conf
-                    else None
-                ),
+                "active_conference": active_conf_payload,
             },
         )
 
@@ -211,11 +216,12 @@ def tool_get_companion_context(
                 "question_id": str(r["question_id"]),
                 "instrument_role": str(r["instrument_role"]),
                 "artifact_schema": str(r["artifact_schema"] or "python_run"),
+                "purpose_one_liner": str(r["purpose_one_liner"] or "")[:140],
                 "health_status": str(r["health_status"]),
             }
             for r in conn.execute(
                 """
-                SELECT instrument_id, version, question_id, instrument_role, artifact_schema, health_status
+                SELECT instrument_id, version, question_id, instrument_role, artifact_schema, purpose_one_liner, health_status
                 FROM instruments
                 WHERE is_active = 1 AND health_status = 'HEALTHY' AND (question_id = ? OR question_id = 'ALL')
                 ORDER BY instrument_id, version
@@ -370,13 +376,14 @@ def tool_get_companion_context(
             "active_revision_requests": json.loads(node["last_revision_requests_json"] or "[]"),
             "retained_snapshot_abs_path": node["retained_snapshot_abs_path"],
             "lineage_dead_ends_count": dead_ends_total,
+            "adaptive_taboo_index": build_adaptive_taboo_view(conn, family_id=fid, branch_id=branch_id),
         }
         return build_tool_receipt(
             conn=conn,
             tool_name="get_companion_context",
             question_id=qid,
             node_id=node_id,
-            next_step_guidance="请结合本树委任状、同树兄弟在途占坑图与精确父看板，执行定额滚动重写并调 save_lineage_briefing（总长 <= 8000 字，确认 active_claim_md 占坑声明）。",
+            next_step_guidance="请结合本树委任状、同树兄弟占坑图、自适应二层禁区索引与精确父看板，执行真实认知蒸馏并调 save_lineage_briefing（总长 <= 8000 字，严禁原样复读父看板）。",
             data=payload,
         )
 
@@ -391,19 +398,21 @@ def tool_get_companion_context(
                 f"当前上下文水位 {cur_tokens}/{win} ({cur_tokens / win:.1%}) 未达到 {reflect_pct:.0%} 阈值，严禁提前拉取 REFLECT_37 专属馆藏目录与死胡同摘要！",
             )
 
+        adaptive_taboo = build_adaptive_taboo_view(conn, family_id=fid, branch_id=branch_id)
         dead_ends_summary = [
             {
                 "dead_end_id": str(r["dead_end_id"]),
+                "cluster_tag": str(r["cluster_tag"] or "general"),
                 "category": str(r["category"]),
-                "scope_condition_md": str(r["scope_condition_md"])[:200],
-                "failure_mechanism_md": str(r["failure_mechanism_md"])[:240],
+                "scope_condition_md": str(r["scope_condition_md"])[:160],
+                "failure_mechanism_md": str(r["failure_mechanism_md"])[:180],
             }
             for r in conn.execute(
                 """
-                SELECT dead_end_id, category, scope_condition_md, failure_mechanism_md
+                SELECT dead_end_id, cluster_tag, category, scope_condition_md, failure_mechanism_md
                 FROM lineage_dead_ends
                 WHERE (? != '' AND family_id = ?) OR branch_id = ?
-                ORDER BY created_at DESC LIMIT 12
+                ORDER BY created_at DESC LIMIT 8
                 """,
                 (fid, fid, branch_id),
             ).fetchall()
@@ -412,18 +421,20 @@ def tool_get_companion_context(
             {
                 "entry_id": str(r["entry_id"]),
                 "ledger_type": str(r["ledger_type"]),
+                "entry_tier": str(r["entry_tier"] or "CORE"),
                 "l3_entry_kind": r["l3_entry_kind"],
                 "l2_category": r["l2_category"],
                 "author_family_id": r["author_family_id"],
-                "title": str(r["title"]),
-                "abstract_preview": str(r["abstract_md"])[:240],
+                "title": str(r["title"])[:100],
+                "abstract_preview": str(r["abstract_md"])[:150],
             }
             for r in conn.execute(
                 """
-                SELECT entry_id, ledger_type, l3_entry_kind, l2_category, author_family_id, title, abstract_md
+                SELECT entry_id, ledger_type, entry_tier, l3_entry_kind, l2_category, author_family_id, title, abstract_md
                 FROM internal_research_ledger
-                WHERE is_active = 1 AND question_id = ?
-                ORDER BY created_at DESC LIMIT 20
+                WHERE is_active = 1 AND question_id = ? AND COALESCE(entry_tier, 'CORE') != 'SUPERSEDED'
+                  AND (ledger_type = 'L2_FAILURE_RECORD' OR COALESCE(entry_tier, 'CORE') = 'CORE')
+                ORDER BY created_at DESC LIMIT 12
                 """,
                 (qid,),
             ).fetchall()
@@ -447,7 +458,10 @@ def tool_get_companion_context(
             tool_name="get_companion_context",
             question_id=qid,
             node_id=node_id,
-            next_step_guidance="请切换外部严苛专家视角（临床诊断师 + 情报员），从 C01–C11 对症选 1–2 类，给盲区诊断与最多 2 条相关证据编号，完成不超过两轮后调 record_reflection_and_unlock_pull 解锁 TIER_2。",
+            next_step_guidance=(
+                "【真实苏格拉底双拍问诊协议】第 1 拍请先结合盲区类别 C01–C11 向探索者抛出 1–2 个直击隐含假设要害的对抗性问题（严禁自问自答编造探索者回复！）；"
+                "待宿主将探索者真实应答传回你的第 2 拍后，再调用 record_reflection_and_unlock_pull 录入真实问答、verdict_3state、diagnosis_summary_md 与 recommended_entry_ids 解锁 TIER_2。"
+            ),
             data={
                 "mode": "REFLECT_37",
                 "node_id": node_id,
@@ -456,6 +470,7 @@ def tool_get_companion_context(
                 "question_id": qid,
                 "pressure_tokens": int(node["pressure_tokens"] or 0),
                 "observations": obs_rows,
+                "adaptive_taboo_index": adaptive_taboo,
                 "lineage_dead_ends_summary": dead_ends_summary,
                 "central_library_l3_l2_catalog_preview": library_catalog_preview,
                 "meta_reflection_categories": load_meta_reflection_categories(),
@@ -527,10 +542,11 @@ def tool_save_lineage_briefing(
     sec5_immediate_will: str,
     claimed_lead_id: str | None = None,
     active_claim_md: str = "",
+    taboo_clusters: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """定额滚动重压缩看板：五段非空且总长 <= 8000 字，并可同步确认在途占坑声明 active_claim_md。"""
+    """定额滚动重压缩看板：五段非空且总长 <= 8000 字，支持维护自适应二层禁区簇摘要 taboo_clusters。"""
     enforce_role_tool_permission(conn, caller_role, "save_lineage_briefing", session_id=session_id, node_id=node_id)
-    node = conn.execute("SELECT question_id, branch_id, briefing_sealed_at, active_claim_md FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()
+    node = conn.execute("SELECT question_id, branch_id, family_id, briefing_sealed_at, active_claim_md FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()
     if node is None:
         raise FailClosedError(ERR_NOT_FOUND, f"节点 {node_id!r} 不存在")
     if str(node["branch_id"]) != str(branch_id):
@@ -561,6 +577,7 @@ def tool_save_lineage_briefing(
     bid = f"brf_{uuid.uuid4().hex[:10]}"
     now = utc_now_iso()
     eff_claim = str(active_claim_md or "").strip() or str(node["active_claim_md"] or "").strip() or sections["sec5_immediate_will"][:600]
+    fid = str(node["family_id"] or "").strip()
 
     with rw_immediate_tx(conn):
         conn.execute(
@@ -588,6 +605,21 @@ def tool_save_lineage_briefing(
             "UPDATE lineage_nodes SET active_claim_md = ?, updated_at = ? WHERE node_id = ?",
             (eff_claim[:2000], now, node_id),
         )
+        if fid and isinstance(taboo_clusters, dict) and taboo_clusters:
+            frow = conn.execute("SELECT taboo_clusters_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
+            try:
+                cur_tc = json.loads(frow["taboo_clusters_json"] or "{}") if frow else {}
+                if not isinstance(cur_tc, dict):
+                    cur_tc = {}
+            except Exception:
+                cur_tc = {}
+            for k, v in taboo_clusters.items():
+                if str(k).strip() and str(v).strip():
+                    cur_tc[str(k).strip()[:60]] = str(v).strip()[:240]
+            conn.execute(
+                "UPDATE method_families SET taboo_clusters_json = ? WHERE family_id = ?",
+                (json.dumps(cur_tc, ensure_ascii=False), fid),
+            )
         if claimed_lead_id and str(claimed_lead_id).strip():
             conn.execute(
                 """
@@ -616,9 +648,11 @@ def tool_record_reflection_and_unlock_pull(
     selected_categories: list[str],
     turns: list[dict[str, Any]],
     verdict_3state: str,
+    diagnosis_summary_md: str = "",
+    recommended_entry_ids: list[str] | None = None,
     holiday_prompt_id: int | None = None,
 ) -> dict[str, Any]:
-    """记录 37% 元反思并当场置位 first_reflection_unlocked = 1（释放进入 TIER_2 跨树查馆权）。"""
+    """记录 37% 真实 P2P 苏格拉底问答、诊断结论与推荐馆藏 ID，并置位 first_reflection_unlocked = 1。"""
     enforce_role_tool_permission(conn, caller_role, "record_reflection_and_unlock_pull", session_id=session_id, node_id=node_id)
     node = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()
     if node is None:
@@ -648,7 +682,7 @@ def tool_record_reflection_and_unlock_pull(
         raise FailClosedError(ERR_INVALID_INPUT, "兼容字段 holiday_prompt_id 仅允许 1–28 或 null")
 
     max_turns = int(cfg.get("reflection_max_turns", 2))
-    max_chars_turn = int(cfg.get("reflection_max_chars_per_turn", 500))
+    max_chars_turn = int(cfg.get("reflection_max_chars_per_turn", 600))
     if not isinstance(turns, list) or len(turns) == 0 or len(turns) > max_turns:
         raise FailClosedError(ERR_INVALID_INPUT, f"turns 必须包含 1 到 {max_turns} 轮精简问答")
     for idx, t in enumerate(turns):
@@ -662,6 +696,9 @@ def tool_record_reflection_and_unlock_pull(
     if verdict_u not in ALLOWED_VERDICT_3STATE:
         raise FailClosedError(ERR_INVALID_INPUT, f"非法 verdict_3state={verdict_3state!r}，仅允许 {sorted(ALLOWED_VERDICT_3STATE)}")
 
+    diag_clean = str(diagnosis_summary_md or "").strip()[:1200]
+    rec_ids = list(dict.fromkeys(str(x).strip() for x in (recommended_entry_ids or []) if str(x).strip()))[:4]
+
     existing = json.loads(node["reflections_json"] or "[]")
     now = utc_now_iso()
     existing.append(
@@ -670,6 +707,8 @@ def tool_record_reflection_and_unlock_pull(
             "selected_categories": [str(c) for c in selected_categories],
             "turns": turns,
             "verdict_3state": verdict_u,
+            "diagnosis_summary_md": diag_clean,
+            "recommended_entry_ids": rec_ids,
         }
     )
 
@@ -684,8 +723,14 @@ def tool_record_reflection_and_unlock_pull(
         tool_name="record_reflection_and_unlock_pull",
         question_id=str(node["question_id"]),
         node_id=node_id,
-        next_step_guidance="37% 元反思已落库并当场置位 first_reflection_unlocked = 1！本节点已晋升 TIER_2 解锁全馆 L3/L2 胶囊与确定性状态盘。",
-        data={"node_id": node_id, "first_reflection_unlocked": 1, "verdict_3state": verdict_u},
+        next_step_guidance="37% 元反思已落库并当场置位 first_reflection_unlocked = 1！诊断结论与推荐馆藏将同步推送至探索者。",
+        data={
+            "node_id": node_id,
+            "first_reflection_unlocked": 1,
+            "verdict_3state": verdict_u,
+            "diagnosis_summary_md": diag_clean,
+            "recommended_entry_ids": rec_ids,
+        },
     )
 
 

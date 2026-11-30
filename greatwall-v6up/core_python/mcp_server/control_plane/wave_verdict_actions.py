@@ -196,7 +196,11 @@ def preflight_validate_wave_actions(
         raise FailClosedError(ERR_NOT_FOUND, f"子题 {qid!r} 不存在")
     cfg = load_runtime_config()
     from .operator_policy import active_arrangements, effective_policy
-    q_pol = effective_policy(active_arrangements(conn), question_id=qid, base=dict(qrow))
+    arrs_now = active_arrangements(conn)
+    q_pol = effective_policy(arrs_now, question_id=qid, base=dict(qrow))
+    proj_pol = effective_policy(arrs_now)
+    p0_row = conn.execute("SELECT autonomy_mode FROM parse0_contract WHERE contract_id = 'active'").fetchone()
+    eff_autonomy = str(proj_pol.get("autonomy_mode") or (p0_row["autonomy_mode"] if p0_row else "") or "AUTOPILOT").upper()
     max_slots = int(q_pol.get("max_active_branches") or qrow["max_active_branches"] or cfg.get("max_active_branches_per_question", 4))
     active_rev = get_subproblem_active_spec_revision(conn, qid)
 
@@ -236,6 +240,7 @@ def preflight_validate_wave_actions(
                 WHERE question_id = ? AND author_family_id = ?
                   AND ledger_type = 'L3_VERIFIED' AND is_active = 1
                   AND COALESCE(publish_tier, '') != 'MARGINAL_NOTE'
+                  AND COALESCE(entry_tier, 'CORE') = 'CORE'
                   AND created_at >= ?
                 LIMIT 1
                 """,
@@ -243,7 +248,7 @@ def preflight_validate_wave_actions(
             ).fetchone()
             if new_l3 is not None:
                 violations.append(
-                    f"actions[{idx}] 防误杀拦截：学派树 {fid!r} 在开会后已产出新核心 L3（{new_l3['entry_id']}），禁止归档"
+                    f"actions[{idx}] 防误杀拦截：学派树 {fid!r} 在开会后已产出新主干 CORE L3（{new_l3['entry_id']}），禁止永久归档（如需腾槽请使用 SET_TREE_SLOTS 将 slot_quota 置为 0 可逆休耕）"
                 )
             archived_in_plan.add(fid)
             sim_slots.pop(fid, None)
@@ -330,13 +335,21 @@ def preflight_validate_wave_actions(
                       AND verified_spec_revision >= ?
                       AND rigor_score >= 7
                       AND COALESCE(publish_tier, '') != 'MARGINAL_NOTE'
+                      AND COALESCE(entry_tier, 'CORE') = 'CORE'
                     """,
                     (qid, json.dumps(entry_ids), active_rev),
                 ).fetchall()
                 if len(rows) != len(entry_ids):
                     violations.append(
-                        f"actions[{idx}] 组合完备拦截：composite_entry_ids 须全部为当前口径 v{active_rev}、有效且 rigor>=7 的核心 L3"
+                        f"actions[{idx}] 组合完备拦截：composite_entry_ids 须全部为当前口径 v{active_rev}、有效且 rigor>=7 的主干 CORE L3"
                     )
+
+        elif kind == "PAUSE_FOR_HUMAN":
+            if eff_autonomy == "AUTOPILOT":
+                violations.append(
+                    f"actions[{idx}] AUTOPILOT 硬契约拦截：全自动无人值守模式下物理禁止 PAUSE_FOR_HUMAN 挂起全院！"
+                    "请在当前保守默认口径下给出确定性调度动作，并将需人类事后审阅的口径疑问写入 human_review_notes_md。"
+                )
 
     for fid in archived_in_plan:
         if any(_action_kind(a) == "SET_TREE_SLOTS" and str(a.get("family_id") or "").strip() == fid and int(a.get("slot_quota", 0)) > 0 for a in actions):
@@ -570,11 +583,12 @@ def _exec_archive_family(conn: sqlite3.Connection, conf: sqlite3.Row, action: di
         """
         SELECT 1 FROM internal_research_ledger
         WHERE question_id = ? AND author_family_id = ? AND ledger_type = 'L3_VERIFIED'
-          AND is_active = 1 AND COALESCE(publish_tier, '') != 'MARGINAL_NOTE' AND created_at >= ?
+          AND is_active = 1 AND COALESCE(publish_tier, '') != 'MARGINAL_NOTE'
+          AND COALESCE(entry_tier, 'CORE') = 'CORE' AND created_at >= ?
         """,
         (qid, fid, str(conf["created_at"])),
     ).fetchone() is not None:
-        raise FailClosedError(ERR_LOCKED, f"学派树 {fid!r} 开会后已出新核心 L3，跳过归档")
+        raise FailClosedError(ERR_LOCKED, f"学派树 {fid!r} 开会后已出新主干 CORE L3，跳过永久归档")
 
     conn.execute(
         "UPDATE method_families SET family_status = 'ARCHIVED', slot_quota = 0 WHERE question_id = ? AND family_id = ?",
@@ -664,12 +678,12 @@ def _exec_open_new_tree(conn: sqlite3.Connection, conf: sqlite3.Row, action: dic
     conn.execute(
         """
         INSERT INTO method_families(
-            family_id, question_id, mechanism_signature, orthogonal_contrast,
+            family_id, question_id, mechanism_signature, declared_mechanism_signature_md, orthogonal_contrast,
             family_status, slot_quota, protection_waves_left, latest_tree_mandate_md,
-            donor_node_ids_json, created_at
-        ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, 1, ?, '[]', ?)
+            donor_node_ids_json, donor_family_ids_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, 1, ?, '[]', '[]', ?)
         """,
-        (fid, qid, sig, contrast, slot_quota, seed_goal[:4000], now),
+        (fid, qid, sig, sig, contrast, slot_quota, seed_goal[:4000], now),
     )
     goal_with_reqs = seed_goal + (f"\n\n[前置条件] {', '.join(clean_reqs)}" if clean_reqs else "")
     lead = add_frontier_lead(
@@ -679,6 +693,7 @@ def _exec_open_new_tree(conn: sqlite3.Connection, conf: sqlite3.Row, action: dic
         goal_md=goal_with_reqs,
         lead_kind="EXTEND",
         created_by_source="conference_communique",
+        requires=clean_reqs,
         priority=200,
     )
     return {
@@ -716,19 +731,21 @@ def _exec_spawn_synthesis(conn: sqlite3.Connection, conf: sqlite3.Row, action: d
     conn.execute(
         """
         INSERT INTO method_families(
-            family_id, question_id, mechanism_signature, orthogonal_contrast,
+            family_id, question_id, mechanism_signature, declared_mechanism_signature_md, orthogonal_contrast,
             family_status, slot_quota, protection_waves_left, latest_tree_mandate_md,
-            donor_node_ids_json, created_at
-        ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, 1, ?, ?, ?)
+            donor_node_ids_json, donor_family_ids_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, 1, ?, ?, ?, ?)
         """,
         (
             fid,
             qid,
             sig,
+            sig,
             contrast,
             slot_quota,
             goal[:4000],
             json.dumps([str(primary["node_id"]), str(secondary["node_id"])], ensure_ascii=False),
+            json.dumps([str(primary["family_id"]), str(secondary["family_id"])], ensure_ascii=False),
             now,
         ),
     )
@@ -742,6 +759,7 @@ def _exec_spawn_synthesis(conn: sqlite3.Connection, conf: sqlite3.Row, action: d
         created_by_source="conference_communique",
         anchor_node_id=None,
         secondary_node_ids=[],
+        requires=clean_reqs,
         priority=220,
     )
     return {
@@ -855,6 +873,7 @@ def execute_wave_phases(
                 newly_created_fids.add(str(result["family_id"]))
             elif kind == "DISCRIMINATOR":
                 desc = str(action.get("description") or action.get("probe_requirement_md") or "").strip()
+                tgt_nodes = [str(x).strip() for x in (action.get("target_node_ids") or []) if str(x).strip()]
                 ticket = submit_works_ticket(
                     conn,
                     question_id=str(conf["question_id"]),
@@ -862,8 +881,9 @@ def execute_wave_phases(
                     instrument_id=action.get("instrument_id"),
                     description=desc,
                     source=f"wave_conference:{conf['conference_id']}",
+                    target_node_ids=tgt_nodes,
                 )
-                result = {"ticket_id": ticket["ticket_id"], "description": desc}
+                result = {"ticket_id": ticket["ticket_id"], "description": desc, "target_node_ids": tgt_nodes}
             elif kind == "PAUSE_FOR_HUMAN":
                 reason = _action_reason(action, json.loads(conf["verdict_json"] or "{}").get("rationale_md", ""))
                 result = set_subproblem_state(

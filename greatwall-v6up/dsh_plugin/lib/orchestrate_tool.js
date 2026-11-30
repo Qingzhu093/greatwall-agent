@@ -36,7 +36,8 @@ export const ORCHESTRATE_TOOL_SCHEMA = Object.freeze({
         properties: {
           instrument_id: { type: 'string', description: '仪器唯一编号，如 inst_q1' },
           question_id: { type: 'string', description: '所属子题 ID 或 ALL' },
-          instrument_type: { type: 'string', description: 'VERDICT / PROBE / ENV' },
+          instrument_role: { type: 'string', description: 'VERDICT / PROBE / ENV' },
+          instrument_type: { type: 'string', description: 'instrument_role 兼容别名（VERDICT / PROBE / ENV）' },
           script_rel_path: { type: 'string', description: '已有仪器脚本相对路径（可选）' },
           description: { type: 'string', description: '仪器用途说明' },
         },
@@ -167,6 +168,17 @@ export function projectOrchestrateResultForAgent(rawRes = {}) {
       ? st.runningExplorers.map((e) => ({ nodeId: e.nodeId, questionId: e.questionId }))
       : [],
     runningGovernanceTasks: Array.isArray(st.runningGovernanceTasks) ? st.runningGovernanceTasks : [],
+    ...(Array.isArray(st.circuitBrokenItems) && st.circuitBrokenItems.length > 0 ? { circuitBrokenItems: st.circuitBrokenItems } : {}),
+    ...(st.stage === 'STAGE1_PARSE0' && st.snapshot
+      ? {
+          stage1Diagnostics: {
+            parse0Signed: Boolean(st.snapshot.parse0_signed),
+            stage1WorksChecked: Boolean(st.snapshot.stage1_works_checked),
+            missingInitialInstrumentsCount: (st.snapshot.missing_initial_instruments || []).length,
+            externalLiteratureCount: Number(st.snapshot.external_literature_count || 0),
+          },
+        }
+      : {}),
     pendingProposalsCount: Number(st.pendingProposalsCount || 0),
     pendingHandoffNodes: Array.isArray(st.pendingHandoffNodes) ? st.pendingHandoffNodes : [],
     closureAllowed: Boolean(st.closureAllowed),

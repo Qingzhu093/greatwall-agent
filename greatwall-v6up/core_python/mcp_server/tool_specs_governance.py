@@ -1,0 +1,525 @@
+"""GreatWall Agent v0.3.4 治理、外藏学术引擎、编年史与工造司窄工具契约。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .tool_specs_common import _ARRANGEMENT_SCHEMA, _CHIEF_OPERATIONS, _schema, _spec
+
+GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
+    # ========================================================================
+    # 1. gw_chief（内核 8 个窄工具）
+    # ========================================================================
+    _spec(
+        name="chief_get_overview_snapshot",
+        roles="gw_chief",
+        access="read",
+        description="[gw_chief] L0 轻量全局总览：返回自主档位、各子题状态、多游标树森林（含可逆休耕 k=0 与按需退修槽）、待确认提案/事后审阅备忘与活跃研讨会。",
+        input_schema=_schema({"question_id": {"type": "string", "default": "ALL"}}, []),
+    ),
+    _spec(
+        name="chief_trace_entity",
+        roles="gw_chief",
+        access="read",
+        description="[gw_chief] L1 强外键 Chain of Recall 下钻查账（question / family / node / review / entry / conference / proposal / gap / obs）。",
+        input_schema=_schema(
+            {
+                "entity_type": {"type": "string"},
+                "entity_id": {"type": "string"},
+            },
+            ["entity_type", "entity_id"],
+        ),
+    ),
+    _spec(
+        name="chief_read",
+        roles="gw_chief",
+        access="read",
+        description="[gw_chief] L2 按 UTF-16 游标分页只读任意单对象（契约、状态盘、手稿、胶囊、仪器手册 instrument/<id>、公报、回执等）。",
+        input_schema=_schema(
+            {
+                "resource": {"type": "string"},
+                "offset": {"type": "integer", "default": 0},
+                "limit": {"type": "integer", "default": 4000},
+            },
+            ["resource"],
+        ),
+    ),
+    _spec(
+        name="chief_operate",
+        roles="gw_chief",
+        access="write",
+        needs_workspace_root=True,
+        description="[gw_chief] 人类当面授权或转办授权下执行立项、调槽（含 k=0 休耕）、剪枝、插前沿、跨树合体、议程覆写、批复公报与救济。",
+        input_schema=_schema(
+            {
+                "operation": {"type": "string", "enum": _CHIEF_OPERATIONS},
+                "arrangement": {**_ARRANGEMENT_SCHEMA, "type": ["object", "null"]},
+                "arrangements": {"type": ["array", "null"], "items": _ARRANGEMENT_SCHEMA},
+                "node_action": {
+                    "type": ["object", "null"],
+                    "properties": {
+                        "node_ids": {"type": "array", "items": {"type": "string"}},
+                        "mode": {"type": "string", "enum": ["retire", "hibernate", "pause_takeover", "resume", "early_handoff", "reactivate"]},
+                        "archive_family": {"type": "boolean"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["node_ids", "mode"],
+                },
+                "handback_id": {"type": ["string", "null"]},
+                "details": {
+                    "type": ["object", "null"],
+                    "properties": {
+                        "arrangement_id": {"type": "string"},
+                        "family_id": {"type": "string"},
+                        "mode": {"type": "string"},
+                        "slot_quota": {"type": "integer"},
+                        "mandate_md": {"type": "string"},
+                        "salvage_audit": {"type": "boolean"},
+                        "node_id": {"type": "string"},
+                        "cancel_gap_ids": {"type": "array", "items": {"type": "string"}},
+                        "lead_kind": {"type": "string"},
+                        "anchor_node_id": {"type": ["string", "null"]},
+                        "secondary_node_ids": {"type": "array", "items": {"type": "string"}},
+                        "goal_md": {"type": "string"},
+                        "spawn_immediately": {"type": "boolean"},
+                        "primary_node_id": {"type": "string"},
+                        "secondary_node_id": {"type": "string"},
+                        "synthesis_goal_md": {"type": "string"},
+                        "conference_id": {"type": "string"},
+                        "human_agenda_md": {"type": "string"},
+                        "post_to_board": {"type": "boolean"},
+                        "replace_existing": {"type": "boolean"},
+                        "proposal_id": {"type": "string"},
+                        "overrides": {
+                            "type": ["object", "null"],
+                            "properties": {
+                                "drop_action_indices": {"type": "array", "items": {"type": "integer"}},
+                                "patch_actions": {"type": "array", "items": {"type": "object"}},
+                                "extra_tree_mandates": {"type": "object"},
+                                "extra_communique_note_md": {"type": "string"},
+                            },
+                        },
+                        "question_id": {"type": "string"},
+                        "sub_op": {"type": "string"},
+                        "composite_entry_ids": {"type": "array", "items": {"type": "string"}},
+                        "gap_action": {"type": "string"},
+                        "gap_id": {"type": "string"},
+                        "formal_statement_md": {"type": "string"},
+                        "verification_spec_md": {"type": "string"},
+                        "remedy_kind": {"type": "string"},
+                        "review_id": {"type": "string"},
+                        "source_node_id": {"type": "string"},
+                        "chief_audit_focus_md": {"type": "string"},
+                        "ticket_type": {"type": "string"},
+                        "ticket_id": {"type": "string"},
+                        "instrument_id": {"type": "string"},
+                        "description": {"type": "string"},
+                        "topic_query": {"type": "string"},
+                        "reason": {"type": "string"},
+                        "note_id": {"type": "string"},
+                        "content_md": {"type": "string"},
+                        "summary_md": {"type": "string"},
+                        "goal_and_completion_md": {"type": "string"},
+                        "subquestions": {"type": "array", "items": {"type": "string"}},
+                        "question_order": {"type": "array", "items": {"type": "string"}},
+                        "seed_families": {"type": "array", "items": {"type": "object"}},
+                        "initial_instruments": {"type": "array", "items": {"type": "object"}},
+                        "autonomy_mode": {"type": "string"},
+                        "max_concurrent_workers": {"type": "integer"},
+                        "total_budget": {"type": "object"},
+                        "delivery_spec_md": {"type": "string"},
+                        "shared_inputs_rel_paths": {"type": "array", "items": {"type": "string"}},
+                    },
+                },
+            },
+            ["operation"],
+        ),
+    ),
+    _spec(
+        name="chief_send_branch_note",
+        roles="gw_chief",
+        access="write",
+        description="[gw_chief] 经当面人类授权发导师便签：传 node_id 定点投递单把铲子，或传 family_id 整树广播并可选更新树委任状。",
+        input_schema=_schema(
+            {
+                "note_md": {"type": "string"},
+                "node_id": {"type": "string", "default": ""},
+                "family_id": {"type": "string", "default": ""},
+                "update_tree_mandate": {"type": "boolean", "default": False},
+            },
+            ["note_md"],
+        ),
+    ),
+    _spec(
+        name="chief_seed_branch",
+        roles="gw_chief",
+        access="write",
+        needs_workspace_root=True,
+        description="[gw_chief] 经当面人类授权按完整蓝图新建正交学派树（或向指定树注入高优前沿）并动用 +1 人类保留槽立即拉起首把铲子。",
+        input_schema=_schema(
+            {
+                "question_id": {"type": "string"},
+                "family_signature": {"type": "string"},
+                "blueprint_md": {"type": "string"},
+                "orthogonal_contrast": {"type": "string"},
+                "slot_quota": {"type": "integer", "default": 1},
+                "target_family_id": {"type": "string", "default": ""},
+            },
+            ["question_id", "family_signature", "blueprint_md", "orthogonal_contrast"],
+        ),
+    ),
+    _spec(
+        name="chief_preview_impact",
+        roles="gw_chief",
+        access="read",
+        description="[gw_chief] 零副作用推测预演：只读测算改题影响面、排雷查重、运行安排或公报调整受影响学派树与分支清单。",
+        input_schema=_schema(
+            {
+                "preview_kind": {"type": "string", "enum": ["run_arrangement", "ruling_amendment", "avoidance_check", "wave_verdict", "subproblem_budget"]},
+                "arrangement": {**_ARRANGEMENT_SCHEMA, "type": ["object", "null"]},
+                "question_id": {"type": "string", "default": "ALL"},
+                "query_text": {"type": "string", "default": ""},
+                "target_id": {"type": ["string", "null"], "default": None},
+            },
+            ["preview_kind"],
+        ),
+    ),
+    _spec(
+        name="chief_propose_control_action",
+        roles="gw_chief",
+        access="write",
+        description="[gw_chief] 将人类自然语言意图整理为宪章正门确认单写入 control_proposals 等待人类显式落签。",
+        input_schema=_schema(
+            {
+                "action_type": {"type": "string", "enum": ["AMEND_RULING_DRAFT", "AUTHORIZE_PARTIAL_DELIVERY", "ADVANCE_EPOCH", "APPROVE_WAVE_VERDICT"]},
+                "target_id": {"type": "string"},
+                "payload": {"type": "object", "default": {}},
+                "rationale_md": {"type": "string"},
+                "human_action_question": {"type": "string", "default": ""},
+            },
+            ["action_type", "target_id", "rationale_md"],
+        ),
+    ),
+    # ========================================================================
+    # 2. external_surveyor（3 个：配备专用结构化学术检索/全文提取引擎，物理零院内泄露）
+    # ========================================================================
+    _spec(
+        name="get_survey_requests",
+        roles="external_surveyor",
+        access="read",
+        description="[external_surveyor] 仅返回脱敏外部文献查新单（含 deepen_ref_id 定向深化单）与已有外藏 [R###] 一句话目录。",
+        input_schema=_schema({"question_id": {"type": "string", "default": "ALL"}}, ["question_id"]),
+    ),
+    _spec(
+        name="query_academic_sources",
+        roles="external_surveyor",
+        access="read",
+        long_running=True,
+        description="[external_surveyor] 受控内核级学术文献检索与正文提取引擎：直连 OpenAlex / arXiv / Crossref / Wikipedia MediaWiki REST API，并支持按 arxiv_id 或 oa_url 服务端流式解析 HTML/ar5iv/TeX 中的精确公式与定理段落（物理零本地文件访问）。",
+        input_schema=_schema(
+            {
+                "query": {"type": "string", "default": ""},
+                "sources": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["openalex", "arxiv", "crossref", "wikipedia"]},
+                    "default": ["openalex", "arxiv", "crossref"],
+                },
+                "arxiv_id": {"type": "string", "default": ""},
+                "wikipedia_title": {"type": "string", "default": ""},
+                "oa_url": {"type": "string", "default": ""},
+                "max_results": {"type": "integer", "default": 8},
+            },
+            [],
+        ),
+    ),
+    _spec(
+        name="publish_external_literature_card",
+        roles="external_surveyor",
+        access="write",
+        description="[external_surveyor] 发布单卡单权威来源外藏卡 [R###]（严禁多篇杂糅与自编未验证公式）或诚实无解结案（UNAVAILABLE_REPORT）。",
+        input_schema=_schema(
+            {
+                "outcome": {"type": "string", "default": "CARD_PUBLISHED"},
+                "ref_id": {"type": ["string", "null"], "default": None},
+                "question_id": {"type": "string"},
+                "title": {"type": ["string", "null"], "default": None},
+                "abstract_md": {"type": ["string", "null"], "default": None},
+                "exact_preconditions_md": {"type": ["string", "null"], "default": None},
+                "formulas_or_operators_md": {"type": ["string", "null"], "default": None},
+                "read_depth": {"type": ["string", "null"], "default": None},
+                "support_scope": {"type": ["string", "null"], "default": None},
+                "source_citation": {"type": ["string", "null"], "default": None},
+                "fulfilled_request_ids": {"type": ["array", "null"], "items": {"type": "string"}, "default": None},
+                "unavailable_reason_md": {"type": ["string", "null"], "default": None},
+            },
+            ["question_id"],
+        ),
+    ),
+    # ========================================================================
+    # 3. library_chronicler & 零外网院内综述/导览（6 个，纯只读零馆藏状态修改权）
+    # ========================================================================
+    _spec(
+        name="get_chronicler_snapshot",
+        roles="library_chronicler",
+        access="read",
+        description="[library_chronicler] 零外网只读拉取指定子题的活跃 CORE L3 / ADDENDUM 拓扑、外藏 [R###] 索引与待办任务。",
+        input_schema=_schema(
+            {
+                "question_id": {"type": "string", "default": "ALL"},
+                "conference_id": {"type": ["string", "null"], "default": None},
+            },
+            ["question_id"],
+        ),
+    ),
+    _spec(
+        name="export_stage3_final_delivery",
+        roles="library_chronicler",
+        access="write",
+        needs_workspace_root=True,
+        long_running=True,
+        concludes_turn=True,
+        description="[library_chronicler] 基于已审 CORE L3 汇编 Stage 3 五件套（统一消化 delivery_notes_md 非阻塞润色备注）并冻结 verified_capsules/。",
+        input_schema=_schema(
+            {
+                "delivery_mode": {"type": "string"},
+                "formal_paper_md": {"type": "string"},
+                "selected_l3_ids_by_question": {"type": "object"},
+                "remaining_gaps_by_question": {"type": "object"},
+                "reproduction_candidate_nodes": {"type": "array", "items": {"type": "string"}},
+            },
+            ["delivery_mode", "formal_paper_md", "selected_l3_ids_by_question", "remaining_gaps_by_question", "reproduction_candidate_nodes"],
+        ),
+    ),
+    _spec(
+        name="request_internal_survey",
+        roles=("explorer", "lineage_companion", "gw_chief"),
+        access="write",
+        description="[explorer(37%+)/lineage_companion(TIER_2)/gw_chief] 异步请求零外网院内专题文献综述或子题知识导览图（每节点最多两次）。",
+        input_schema=_schema(
+            {
+                "question_id": {"type": "string"},
+                "query_md": {"type": "string"},
+                "focus_scope": {"type": "string", "default": "QUESTION_ONLY"},
+                "node_id": {"type": ["string", "null"], "default": None},
+            },
+            ["question_id", "query_md"],
+        ),
+    ),
+    _spec(
+        name="get_internal_survey_report",
+        roles=("explorer", "lineage_companion", "gw_chief", "conference_chair"),
+        access="read",
+        description="[explorer(37%+)/lineage_companion(TIER_2)/conference_chair/gw_chief] 读取纯只读院内专题综述或《子题知识导览图》。",
+        input_schema=_schema(
+            {
+                "survey_req_id": {"type": "string", "default": ""},
+                "question_id": {"type": "string", "default": "ALL"},
+            },
+            [],
+        ),
+    ),
+    _spec(
+        name="get_internal_survey_task",
+        roles="library_chronicler",
+        access="read",
+        description="[library_chronicler] 读取专题原始查询、全馆三层目录、外藏 [R###] 目录、题面契约与有效观测摘要。",
+        input_schema=_schema({"survey_req_id": {"type": "string"}}, ["survey_req_id"]),
+    ),
+    _spec(
+        name="publish_internal_survey_report",
+        roles="library_chronicler",
+        access="write",
+        concludes_turn=True,
+        description="[library_chronicler] 发布 200–16000 字纯只读院内专题综述/知识导览（支持引用 L3/L2/R###/Obs，严禁下路线指令，零馆藏修改权）。",
+        input_schema=_schema(
+            {
+                "survey_req_id": {"type": "string"},
+                "report_md": {"type": "string"},
+                "cited_entry_ids": {"type": "array", "items": {"type": "string"}},
+                "cited_obs_ids": {"type": "array", "items": {"type": "string"}, "default": []},
+            },
+            ["survey_req_id", "report_md", "cited_entry_ids"],
+        ),
+    ),
+    # ========================================================================
+    # 4. conference_chair（3 个：极简三卡账本、机制核查、AUTOPILOT 硬契约公报）
+    # ========================================================================
+    _spec(
+        name="get_conference_dossier",
+        roles="conference_chair",
+        access="read",
+        description="[conference_chair] L0 拉取研讨会极简三卡账本（①各树波次演进轨迹与机制签名对照、②52% UNTESTED 赌注与外藏种子池、③折叠式结题成熟度摘要）与共享看板帖流。",
+        input_schema=_schema({"conference_id": {"type": "string"}}, ["conference_id"]),
+    ),
+    _spec(
+        name="moderate_conference_round",
+        roles="conference_chair",
+        access="write",
+        concludes_turn=True,
+        description="[conference_chair] 在 CHAIR_MODERATION 阶段决策 CONTINUE_DEBATE（点名 1–3 名末端追辩 <=3 轮）或 CONVERGE_TO_COMMUNIQUE 直入 ADJUDICATING。",
+        input_schema=_schema(
+            {
+                "conference_id": {"type": "string"},
+                "decision": {"type": "string"},
+                "target_node_ids": {"type": "array", "items": {"type": "string"}, "default": []},
+                "focus_md": {"type": "string", "default": ""},
+                "minutes_md": {"type": "string", "default": ""},
+            },
+            ["conference_id", "decision"],
+        ),
+    ),
+    _spec(
+        name="submit_conference_verdict",
+        roles="conference_chair",
+        access="write",
+        needs_workspace_root=True,
+        concludes_turn=True,
+        description="[conference_chair] 签发三段式《研讨会公报》（支持 SET_TREE_SLOTS(0) 可逆休耕让槽与 Pull 跨树合体；AUTOPILOT 下物理禁调 PAUSE_FOR_HUMAN，疑问记入 human_review_notes_md）。",
+        input_schema=_schema(
+            {
+                "conference_id": {"type": "string"},
+                "actions": {"type": "array", "items": {"type": "object"}},
+                "rationale_md": {"type": "string"},
+                "communique_public_md": {"type": "string", "default": ""},
+                "tree_mandates": {"type": "object", "default": {}},
+                "node_takeaways": {"type": "object", "default": {}},
+                "human_review_notes_md": {"type": "string", "default": ""},
+                "ambiguous_spec_alert_md": {"type": "string", "default": ""},
+            },
+            ["conference_id", "actions", "rationale_md"],
+        ),
+    ),
+    # ========================================================================
+    # 5. 全院共享报修（1 个）+ works_engineer（6 个：《仪器使用手册》硬门禁与快照直测）
+    # ========================================================================
+    _spec(
+        name="submit_works_ticket",
+        roles=(
+            "explorer",
+            "lineage_companion",
+            "library_verifier",
+            "conference_chair",
+            "library_chronicler",
+            "external_surveyor",
+        ),
+        access="write",
+        description="[全院共享] 向科研仪器科报修或提交 DISCRIMINATOR 判别仪器工单（支持指定 target_node_ids 供上线时对冻结快照直测）。",
+        input_schema=_schema(
+            {
+                "question_id": {"type": "string", "default": "ALL"},
+                "ticket_type": {"type": "string", "enum": ["INSTRUMENT_ERROR", "PAIN_POINT", "DUPLICATE_TOOL", "EXPLOIT", "DISCRIMINATOR"]},
+                "description": {"type": "string"},
+                "instrument_id": {"type": ["string", "null"], "default": None},
+                "target_node_ids": {"type": "array", "items": {"type": "string"}, "default": []},
+            },
+            ["question_id", "ticket_type", "description"],
+        ),
+    ),
+    _spec(
+        name="get_works_engineering_queue",
+        roles="works_engineer",
+        access="read",
+        description="[works_engineer] L0 紧凑工程队列骨架（默认仅返 OPEN 工单、UNHEALTHY 熔断仪器、PENDING 重评与仪器调用计数；传 include_resolved=True 分页查历史）。",
+        input_schema=_schema(
+            {
+                "question_id": {"type": "string", "default": "ALL"},
+                "include_resolved": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "default": 20},
+            },
+            ["question_id"],
+        ),
+    ),
+    _spec(
+        name="register_question_instrument",
+        roles="works_engineer",
+        access="write",
+        needs_workspace_root=True,
+        long_running=True,
+        description="[works_engineer] 注册新科研仪器（硬门禁：VERDICT 须过校准集，且所有仪器必须提供 purpose_one_liner 与包含接口契约/调用样例/tracks 词典的 usage_manual_md，缺手册拒登）。",
+        input_schema=_schema(
+            {
+                "question_id": {"type": "string"},
+                "instrument_id": {"type": "string"},
+                "instrument_role": {"type": "string"},
+                "instrument_rel_path": {"type": "string"},
+                "purpose_one_liner": {"type": "string"},
+                "usage_manual_md": {"type": "string"},
+                "calibration_suite_rel_path": {"type": ["string", "null"], "default": None},
+                "artifact_schema": {"type": "string", "default": "python_run"},
+                "plugin_protocol_version": {"type": "string", "default": "v3"},
+                "default_spec": {"type": ["object", "null"], "default": None},
+            },
+            ["question_id", "instrument_id", "instrument_role", "instrument_rel_path", "purpose_one_liner", "usage_manual_md", "artifact_schema", "plugin_protocol_version"],
+        ),
+    ),
+    _spec(
+        name="upgrade_instrument_with_calibration",
+        roles="works_engineer",
+        access="write",
+        needs_workspace_root=True,
+        long_running=True,
+        description="[works_engineer] 校准集 100% 通过即升版仪器，必须同步提交或更新 usage_manual_md 使用手册。",
+        input_schema=_schema(
+            {
+                "question_id": {"type": "string"},
+                "instrument_id": {"type": "string"},
+                "new_instrument_rel_path": {"type": "string"},
+                "calibration_suite_rel_path": {"type": "string"},
+                "purpose_one_liner": {"type": "string", "default": ""},
+                "usage_manual_md": {"type": "string"},
+                "artifact_schema": {"type": ["string", "null"], "default": None},
+                "default_spec": {"type": ["object", "null"], "default": None},
+                "resolved_ticket_ids": {"type": "array", "items": {"type": "string"}, "default": []},
+                "upgrade_summary_md": {"type": "string", "default": ""},
+            },
+            ["question_id", "instrument_id", "new_instrument_rel_path", "calibration_suite_rel_path", "usage_manual_md"],
+        ),
+    ),
+    _spec(
+        name="recompute_stage_b_only",
+        roles="works_engineer",
+        access="write",
+        needs_workspace_root=True,
+        long_running=True,
+        description="[works_engineer] 读持久化 Stage A 产物按新版仪器诚实重评（保留旧收据，缺字段标 INCOMPATIBLE）。",
+        input_schema=_schema({"obs_id": {"type": "string"}, "question_id": {"type": "string"}}, ["obs_id", "question_id"]),
+    ),
+    _spec(
+        name="update_skill_ledger",
+        roles="works_engineer",
+        access="write",
+        needs_workspace_root=True,
+        description="[works_engineer] 校验实存后向工作区 SKILL_LEDGER.json 登记共享工具/探针及简要调用说明。",
+        input_schema=_schema(
+            {
+                "skill_id": {"type": "string"},
+                "applicable_scope": {"type": "string"},
+                "version": {"type": "integer"},
+                "raw_success_count": {"type": "integer"},
+                "raw_failure_count": {"type": "integer"},
+                "verified_artifact_rel_path": {"type": "string"},
+                "rollback_pointer": {"type": "string"},
+                "usage_summary": {"type": "string", "default": ""},
+            },
+            ["skill_id", "applicable_scope", "version", "raw_success_count", "raw_failure_count", "verified_artifact_rel_path", "rollback_pointer"],
+        ),
+    ),
+    _spec(
+        name="resolve_works_ticket",
+        roles="works_engineer",
+        access="write",
+        needs_workspace_root=True,
+        long_running=True,
+        description="[works_engineer] 显式结案工造司工单；若为带 target_node_ids 的 DISCRIMINATOR 工单且传 instrument_id，自动对目标冻结快照直测生成客观对比报告。",
+        input_schema=_schema(
+            {
+                "ticket_id": {"type": "string"},
+                "resolution": {"type": "string"},
+                "resolution_note": {"type": "string"},
+                "instrument_id": {"type": ["string", "null"], "default": None},
+                "target_node_ids": {"type": "array", "items": {"type": "string"}, "default": []},
+            },
+            ["ticket_id", "resolution", "resolution_note"],
+        ),
+    ),
+)

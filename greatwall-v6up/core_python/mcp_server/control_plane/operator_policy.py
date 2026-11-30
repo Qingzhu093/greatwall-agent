@@ -129,8 +129,10 @@ def check_question_branch_quota(
 def validate_arrangement(arrangement: dict[str, Any]) -> tuple[str, str, dict[str, Any], str, str | None]:
     scope = str(arrangement.get("scope_type") or "").upper()
     target = str(arrangement.get("target_id") or "").strip()
+    if scope == "PROJECT" and target.upper() in ("", "ALL", "PROJECT", "*", "GLOBAL"):
+        target = "ALL"
     if scope not in ("PROJECT", "QUESTION", "NODE") or not target or (scope == "PROJECT" and target != "ALL"):
-        raise FailClosedError(ERR_INVALID_INPUT, "运行安排需要有效的 scope_type 与 target_id")
+        raise FailClosedError(ERR_INVALID_INPUT, "运行安排需要有效的 scope_type 与 target_id（PROJECT 作用域请传 target_id='ALL'）")
     limits = {"priority_weight": (-10000, 10000), "max_active_branches": (1, 100),
               "max_concurrent_workers": (1, load_runtime_config()["max_concurrent_workers_hard_cap"])}
     choices = {

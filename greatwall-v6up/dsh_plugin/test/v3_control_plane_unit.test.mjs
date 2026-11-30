@@ -106,7 +106,7 @@ test('DSH RC5 流式拒答：首次回合与续跑均保留错误码并写入遥
 })
 
 test('1. 8套Preset、8角色路由与平台感知原生工具白名单', () => {
-  assert.equal(ALL_31_MCP_TOOLS.size, 44)
+  assert.equal(ALL_31_MCP_TOOLS.size, 45)
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('register_question_instrument'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('upgrade_instrument_with_calibration'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('resolve_works_ticket'))
@@ -333,7 +333,7 @@ test('5. GreatwallMcpBridge 分级超时与 Python 31 窄工具实时握手冒�
     assert.equal(bridge.resolveControlTimeoutMs('control_plane/recover_heavy_jobs'), 300_000)
 
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 44)
+    assert.equal(tools.length, 45)
     const snap = await bridge.control('control_plane/schedule_snapshot', {})
     assert.equal(snap?.ok, true)
     assert.equal(snap?.data?.stage, 'STAGE1_PARSE0')
@@ -383,10 +383,13 @@ test('6. pair_lifecycle 单节点同会话伴随暂停续传与 70% 两步清醒
       async spawnAndRunAgent(opts) {
         const sid = opts.sessionId || `s_${opts.role}_${events.length}`
         events.push({ type: 'spawn', role: opts.role, sid, keepAlive: opts.keepAliveAfterIdle })
+        const isUnlockCall = opts.role === 'lineage_companion' && String(opts.prompt || '').includes('第 2 拍')
         const res = {
           sessionId: sid,
           role: opts.role,
-          turnSignals: opts.role === 'explorer' ? [{ trigger: 'REFLECT_37' }] : [],
+          turnSignals: opts.role === 'explorer'
+            ? [{ trigger: 'REFLECT_37' }]
+            : (isUnlockCall ? [{ toolName: 'record_reflection_and_unlock_pull', receipt: { ok: true, data: { verdict_3state: 'MINIMAL_EXPERIMENT_NEXT' } } }] : []),
           nativeThresholds: [],
           isAbnormalEnd: false,
           blackboxSummary: 'blackbox',
@@ -398,15 +401,13 @@ test('6. pair_lifecycle 单节点同会话伴随暂停续传与 70% 两步清醒
           },
         }
         if (opts.keepAliveAfterIdle) liveSessions.set(sid, { role: opts.role, turnSignals: res.turnSignals })
+        else await res.dispose('completed')
         return res
       },
       async continueAliveAgent(sid, promptText) {
         const sess = liveSessions.get(sid)
         events.push({ type: 'continue', role: sess?.role, sid, promptHead: promptText.slice(0, 28) })
-        if (sess?.role === 'lineage_companion' && promptText.includes('探索者 Round 1')) {
-          sess.turnSignals.push({ toolName: 'record_reflection_and_unlock_pull' })
-        }
-        if (sess?.role === 'explorer' && promptText.includes('37–70% 深度攻坚')) {
+        if (sess?.role === 'explorer' && !promptText.includes('苏格拉底') && !promptText.includes('70% 清醒收官')) {
           sess.turnSignals.push({ trigger: 'HANDOFF_70' })
         }
         return {
@@ -552,6 +553,9 @@ test('8. 无阈值绝不跳过 37% 提前交接 + 70% 只读禁写/评测 MCP + 
             sequence.push('explorer:will_turn')
             return { lastAssistantText: '亲笔遗嘱正文_PERSISTED', blackboxSummary: 'bb_final', turnSignals: sess.turnSignals, nativeThresholds: [], isAbnormalEnd: false }
           }
+          if (promptText.includes('苏格拉底')) {
+            return { lastAssistantText: '探索者问诊应答', blackboxSummary: 'bb_socratic', turnSignals: [], nativeThresholds: [], isAbnormalEnd: false }
+          }
           expTurn += 1
           if (expTurn === 2) {
             sequence.push('explorer:turn2:hit_37')
@@ -574,7 +578,7 @@ test('8. 无阈值绝不跳过 37% 提前交接 + 70% 只读禁写/评测 MCP + 
     assert.ok(receivedTaskCtx.includes('BRIEF_BODY_MARKER'), '探索者上下文必须包含五段看板正文')
     assert.ok(receivedTaskCtx.includes('handback_to_chief'), '探索者上下文必须包含 v0.3 越界退回总控守则')
     assert.ok(sequence.indexOf('explorer:turn2:hit_37') > sequence.indexOf('explorer:turn1:no_threshold'), '首轮无阈值必须续推，不可跳过 37%')
-    assert.ok(sequence.indexOf('setReadonly:true') > sequence.indexOf('explorer:turn3:hit_70'), '必须触达 70% 后才切只读收官')
+    assert.ok(sequence.lastIndexOf('setReadonly:true') > sequence.indexOf('explorer:turn3:hit_70'), '必须触达 70% 后才切只读收官')
     const persistWill = persistedCalls.find((c) => c.method === 'control_plane/record_pending_handoff')
     assert.ok(persistWill, '探索者写完遗嘱销毁前必须持久化 pending_handoff 至 SQLite')
     assert.equal(persistWill.params.explorer_will_md, '亲笔遗嘱正文_PERSISTED')
@@ -668,6 +672,9 @@ test('10. 不跑到 70% 不停工（>8 轮续推不强切）+ 37% 未真解锁�
           explorerPrompts.push(promptText)
           if (promptText.includes('70% 清醒收官')) {
             return { lastAssistantText: '11轮后亲笔遗嘱', blackboxSummary: 'bb', turnSignals: sess.turnSignals, nativeThresholds: [], isAbnormalEnd: false }
+          }
+          if (promptText.includes('苏格拉底')) {
+            return { lastAssistantText: '探索者问诊应答', blackboxSummary: 'bb_socratic', turnSignals: [], nativeThresholds: [], isAbnormalEnd: false }
           }
           expTurn += 1
           if (expTurn === 2) {
@@ -1453,7 +1460,7 @@ test('26. GreatwallMcpBridge.describeContracts 实时握手与 Node 静态契约
   try {
     const snap1 = await bridge.describeContracts()
     const pyAll = [...new Set(Object.values(snap1.role_mcp_tools || {}).flat())].sort()
-    assert.equal(snap1.tool_count, 44)
+    assert.equal(snap1.tool_count, 45)
     assert.deepEqual(pyAll, [...ALL_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.readonly_blocked_mcp_tools].sort(), [...READONLY_BLOCKED_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.long_running_mcp_tools].sort(), [...LONG_RUNNING_MCP_TOOLS].sort())
@@ -1732,7 +1739,7 @@ test('31. Phase 2B RC5 严格 JSON Schema 适配：遍历全量 47 工具 100% �
 
   try {
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 44)
+    assert.equal(tools.length, 45)
     for (const t of tools) {
       const adapted = normalizeSchemaForDsh(t.inputSchema, { toolName: t.name })
       assertRc5StrictSchema(adapted, t.name)

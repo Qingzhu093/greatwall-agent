@@ -19,6 +19,12 @@ from .schema_v033 import (
     V033_SEALED_HANDOFF_TRIGGER_SQL,
     V033_WAVE_CONFERENCES_DDL,
 )
+from .schema_v034 import (
+    V034_EPISTEMIC_EDGES_DDL,
+    V034_INCREMENTAL_COLUMNS,
+    V034_MINI_PAPERS_VIEW_SQL,
+    V034_TREE_FRONTIER_LEADS_DDL,
+)
 from .schema_v03 import SEALED_HANDOFF_TRIGGER_SQL, V03_SCHEMA_SQL
 
 
@@ -523,12 +529,15 @@ def _migrate_v033_schema_and_backfill(conn: sqlite3.Connection) -> None:
             "communique_public_md TEXT NOT NULL DEFAULT ''",
         ),
     }
+    added_slot_quota_col = False
     for table, col_defs in v033_columns.items():
         existing = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
         for col_def in col_defs:
             col_name = col_def.split()[0]
             if col_name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_def}")
+                if table == "method_families" and col_name == "slot_quota":
+                    added_slot_quota_col = True
 
     # 2. 按需无损重建受 CHECK / NOT NULL 约束的 5 张核心表 + node_interventions
     _migrate_relaxed_char_limit_constraints(conn)
@@ -593,13 +602,13 @@ def _migrate_v033_schema_and_backfill(conn: sqlite3.Connection) -> None:
             """
         )
 
-        # 3d. 回填存量活跃学派树的初始 slot_quota（至少为 1 或当前在途铲子数）
+        # 3d. 回填 v0.3.2 旧库升级时的初始 slot_quota，并保持 v0.3.4 ACTIVE 休耕树 (slot_quota=0) 幂等不被覆写
         fam_rows = conn.execute(
             "SELECT family_id, question_id, family_status, slot_quota FROM method_families"
         ).fetchall()
         for frow in fam_rows:
             fid = str(frow["family_id"])
-            if str(frow["family_status"]) == "ACTIVE":
+            if str(frow["family_status"]) == "ACTIVE" and added_slot_quota_col:
                 active_cnt = int(
                     conn.execute(
                         """
@@ -622,7 +631,7 @@ def _migrate_v033_schema_and_backfill(conn: sqlite3.Connection) -> None:
                     (fid,),
                 )
 
-        # 3e. 为存量已封存但无子节点且无任何前沿记录的活跃树未剪枝末端回填初始 OPEN 前沿（幂等）
+        # 3e. 仅为从未产生过任何 tree_frontier_leads 的旧库非休耕活跃树未剪枝末端回填初始 OPEN 前沿（幂等）
         leaf_rows = conn.execute(
             """
             SELECT n.node_id, n.question_id, n.family_id, n.will_md, n.mechanism_summary
@@ -630,12 +639,13 @@ def _migrate_v033_schema_and_backfill(conn: sqlite3.Connection) -> None:
             JOIN method_families f ON f.family_id = n.family_id
             JOIN subproblem_runtime_state s ON s.question_id = n.question_id
             WHERE f.family_status = 'ACTIVE'
+              AND COALESCE(f.slot_quota, 0) > 0
               AND n.node_status = 'SEALED'
               AND COALESCE(n.is_pruned, 0) = 0
               AND NOT EXISTS (SELECT 1 FROM lineage_nodes c WHERE c.parent_node_id = n.node_id)
               AND NOT EXISTS (
                   SELECT 1 FROM tree_frontier_leads t
-                  WHERE t.family_id = n.family_id AND t.status IN ('OPEN', 'CLAIMED')
+                  WHERE t.family_id = n.family_id
               )
               AND NOT EXISTS (
                   SELECT 1 FROM lineage_nodes a
@@ -710,3 +720,53 @@ def init_database_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(V032_SCHEMA_SQL)
     _migrate_v032_constraints_and_backfill(conn)
     _migrate_v033_schema_and_backfill(conn)
+    _migrate_v034_schema_and_backfill(conn)
+
+
+def _migrate_v034_schema_and_backfill(conn: sqlite3.Connection) -> None:
+    """幂等升级至 v0.3.4：仪器使用手册、自适应二层禁区、有界前沿、源头三层馆藏与无人值守备忘。"""
+    for tbl, col, col_def in V034_INCREMENTAL_COLUMNS:
+        existing_cols = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if existing_cols and col not in existing_cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
+
+    tfl_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tree_frontier_leads'").fetchone()
+    tfl_ddl = str(tfl_row["sql"] or "") if tfl_row else ""
+    if tfl_ddl and ("'SUPERSEDED'" not in tfl_ddl or "requires_json" not in tfl_ddl):
+        _rebuild_from_schema(conn, "tree_frontier_leads", V034_TREE_FRONTIER_LEADS_DDL)
+
+    edge_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'epistemic_edges'").fetchone()
+    edge_ddl = str(edge_row["sql"] or "") if edge_row else ""
+    if edge_ddl and ("'ADDENDUM_OF'" not in edge_ddl or "'SUPERSEDES'" not in edge_ddl):
+        _rebuild_from_schema(conn, "epistemic_edges", V034_EPISTEMIC_EDGES_DDL)
+
+    with rw_immediate_tx(conn):
+        conn.execute(
+            """
+            UPDATE internal_research_ledger
+            SET entry_tier = CASE WHEN publish_tier = 'MARGINAL_NOTE' THEN 'ADDENDUM' ELSE 'CORE' END
+            WHERE ledger_type = 'L3_VERIFIED' AND COALESCE(entry_tier, '') = ''
+            """
+        )
+        conn.execute(
+            """
+            UPDATE instruments
+            SET purpose_one_liner = COALESCE(NULLIF(purpose_one_liner, ''), instrument_role || ' 测量仪器 ' || instrument_id)
+            WHERE COALESCE(purpose_one_liner, '') = ''
+            """
+        )
+        conn.execute(
+            """
+            UPDATE survey_requests
+            SET fulfilled_ref_ids_json = json_array(fulfilled_ref_id)
+            WHERE COALESCE(fulfilled_ref_id, '') != '' AND COALESCE(fulfilled_ref_ids_json, '[]') = '[]'
+            """
+        )
+
+    conn.executescript(STAGE1_TRIGGER_SQL)
+    conn.executescript(V033_SEALED_HANDOFF_TRIGGER_SQL)
+    conn.executescript(V034_MINI_PAPERS_VIEW_SQL)
+    conn.commit()
+    fk_violations = conn.execute("PRAGMA foreign_key_check;").fetchall()
+    if fk_violations:
+        raise FailClosedError(ERR_STORAGE, f"v0.3.4 迁移后外键完整性校验失败: {len(fk_violations)} 条异常")

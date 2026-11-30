@@ -165,8 +165,8 @@ def archive_to_l2_and_seal(
             title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md,
             body_proof_or_code_md, bound_obs_ids_json, verified_review_id,
             verified_spec_revision, is_active, created_at, author_node_id, author_branch_id, author_family_id,
-            rigor_score, novelty_score, significance_score, reviewer_comment_md
-        ) VALUES (?, ?, 'L2_FAILURE_RECORD', NULL, NULL, '', ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+            rigor_score, novelty_score, significance_score, reviewer_comment_md, entry_tier
+        ) VALUES (?, ?, 'L2_FAILURE_RECORD', NULL, NULL, '', ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, '')
         """,
         (
             entry_id,
@@ -209,8 +209,11 @@ def apply_revise_or_exhaust(
     qid = str(rev["question_id"])
     rev_id = str(rev["review_id"])
 
-    # 1. 组合完备终核防误毙：写胶水缺口悬赏，绝不污染 L2！
+    # 1. 组合完备终核防误毙：仅对实质科学/证明缝隙写 LOAD_BEARING 悬赏，过滤纯文档排版/局限性小节包装瑕疵（防伪缺口锁死子题）！
     if str(rev["source_type"]) == "COMPOSITE_FULL_GOAL":
+        import re
+
+        packaging_re = re.compile(r"(?:排版|格式|润色|章节标题|局限性声明小节|致谢|注释风格|markdown格式)", re.IGNORECASE)
         conn.execute(
             """
             UPDATE review_queue
@@ -222,6 +225,9 @@ def apply_revise_or_exhaust(
         )
         created_gap_ids: list[str] = []
         for item_text in revision_items[:3]:
+            clean_it = str(item_text).strip()
+            if packaging_re.search(clean_it) and len(clean_it) < 80:
+                continue
             gid = next_prefixed_id(conn, "open_lemma_gaps", "gap_id", "gap_")
             conn.execute(
                 """
@@ -230,7 +236,7 @@ def apply_revise_or_exhaust(
                     created_by_source, formal_statement_md, verification_spec_md, gap_tier, status, created_at
                 ) VALUES (?, ?, NULL, NULL, ?, 'composite_verifier', ?, ?, 'LOAD_BEARING', 'OPEN', ?)
                 """,
-                (gid, qid, rev_id, str(item_text)[:2000], f"来自组合终核 {rev_id} 的拼接胶水缺口", now),
+                (gid, qid, rev_id, clean_it[:2000], f"来自组合终核 {rev_id} 的拼接胶水缺口", now),
             )
             created_gap_ids.append(gid)
         return {
@@ -536,3 +542,104 @@ def fulfill_open_gaps_and_wake_branches(
             )
         woken.append({"gap_id": gid, "woken_node_id": next_node_id, "fulfilled_by_l3_id": fulfilled_by_l3_id})
     return woken
+
+
+def apply_stage2_source_tier_and_supersedes(
+    conn: sqlite3.Connection,
+    *,
+    entry_id: str,
+    question_id: str,
+    rev: sqlite3.Row,
+    publish_tier: str,
+    entry_tier: str | None,
+    parent_entry_id: str | None,
+    confirmed_supersedes_ids: list[str] | None,
+    delivery_notes_md: str,
+    session_id: str,
+    now: str,
+) -> dict[str, Any]:
+    """v0.3.4 源头三层馆藏定性与原子取代机制（唯一状态变更点，编年史官纯只读）：
+    1. 确定 entry_tier ('CORE' | 'ADDENDUM') 并绑定可选 parent_entry_id（写 ADDENDUM_OF 边）；
+    2. 对 confirmed_supersedes_ids（或回退读取手稿声明 declared_supersedes_json 中由审稿确认的同题旧 L3）
+       同事务原子置 entry_tier='SUPERSEDED', superseded_by_entry_id=entry_id 并写 SUPERSEDES 边；
+    3. 写入 capsule_api_md 与非阻塞润色附记 delivery_notes_md。
+    """
+    eff_parent = str(parent_entry_id or (rev["declared_parent_entry_id"] if "declared_parent_entry_id" in rev.keys() else "") or "").strip() or None
+    raw_etier = str(entry_tier or "").strip().upper()
+    if publish_tier == "MARGINAL_NOTE" or eff_parent:
+        eff_etier = "ADDENDUM" if raw_etier != "CORE" or publish_tier == "MARGINAL_NOTE" else "CORE"
+        if eff_parent and raw_etier == "":
+            eff_etier = "ADDENDUM"
+    else:
+        eff_etier = "ADDENDUM" if raw_etier == "ADDENDUM" else "CORE"
+
+    if eff_parent:
+        p_exists = conn.execute(
+            "SELECT entry_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED'",
+            (eff_parent,),
+        ).fetchone()
+        if p_exists is None:
+            raise FailClosedError(ERR_INVALID_INPUT, f"挂载母本 parent_entry_id={eff_parent!r} 不存在或非 L3 条目")
+
+    if confirmed_supersedes_ids is None:
+        raw_decl_sup = str(rev["declared_supersedes_json"] or "[]") if "declared_supersedes_json" in rev.keys() else "[]"
+        try:
+            parsed_decl = json.loads(raw_decl_sup)
+            sup_candidates = [str(s).strip() for s in (parsed_decl if isinstance(parsed_decl, list) else []) if str(s).strip()]
+        except Exception:
+            sup_candidates = []
+    else:
+        sup_candidates = [str(s).strip() for s in confirmed_supersedes_ids if str(s).strip()]
+    superseded_done: list[str] = []
+    if eff_etier == "CORE":
+        for old_id in dict.fromkeys(sup_candidates):
+            if old_id == entry_id:
+                continue
+            old_row = conn.execute(
+                "SELECT entry_id, question_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1",
+                (old_id,),
+            ).fetchone()
+            if old_row is None or str(old_row["question_id"]) != question_id:
+                raise FailClosedError(ERR_INVALID_INPUT, f"待取代旧条目 {old_id!r} 不存在或不属于同子题 {question_id}")
+            conn.execute(
+                """
+                UPDATE internal_research_ledger
+                SET entry_tier = 'SUPERSEDED', superseded_by_entry_id = ?
+                WHERE entry_id = ?
+                """,
+                (entry_id, old_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO epistemic_edges(edge_id, source_id, target_id, edge_track, edge_type, session_id, metadata_json, created_at)
+                VALUES (?, ?, ?, 'CLAIM_DECLARED', 'SUPERSEDES', ?, '{}', ?)
+                """,
+                (f"ce_{uuid.uuid4().hex[:12]}", entry_id, old_id, session_id, now),
+            )
+            superseded_done.append(old_id)
+
+    if eff_parent:
+        conn.execute(
+            """
+            INSERT INTO epistemic_edges(edge_id, source_id, target_id, edge_track, edge_type, session_id, metadata_json, created_at)
+            VALUES (?, ?, ?, 'CLAIM_DECLARED', 'ADDENDUM_OF', ?, '{}', ?)
+            """,
+            (f"ce_{uuid.uuid4().hex[:12]}", entry_id, eff_parent, session_id, now),
+        )
+
+    cap_api = str(rev["capsule_api_md"] or "").strip() if "capsule_api_md" in rev.keys() else ""
+    d_notes = str(delivery_notes_md or "").strip()[:3000]
+    conn.execute(
+        """
+        UPDATE internal_research_ledger
+        SET entry_tier = ?, parent_entry_id = ?, supersedes_ids_json = ?, capsule_api_md = ?, delivery_notes_md = ?
+        WHERE entry_id = ?
+        """,
+        (eff_etier, eff_parent, json.dumps(superseded_done, ensure_ascii=False), cap_api, d_notes, entry_id),
+    )
+    return {
+        "entry_tier": eff_etier,
+        "parent_entry_id": eff_parent,
+        "superseded_entry_ids": superseded_done,
+        "has_delivery_notes": bool(d_notes),
+    }

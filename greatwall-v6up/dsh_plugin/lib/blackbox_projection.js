@@ -6,9 +6,23 @@
  * @module dsh-greatwall-v6up/blackbox_projection
  */
 
+function cleanProgressNoiseAndSlice(raw, maxLen = 700, headLen = 240, tailLen = 420) {
+  const normalized = String(raw ?? '')
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('\r')) return line
+      const segs = line.split('\r').filter((s) => s.trim().length > 0)
+      return segs.length ? segs[segs.length - 1] : ''
+    })
+    .join('\n')
+    .trim()
+  if (normalized.length <= maxLen) return normalized
+  return `${normalized.slice(0, headLen)}\n...[中间省略 ${normalized.length - headLen - tailLen} 字]...\n${normalized.slice(normalized.length - tailLen)}`
+}
+
 function stripTextFromBlocks(blocks) {
   if (!Array.isArray(blocks)) {
-    return typeof blocks === 'string' ? blocks : ''
+    return typeof blocks === 'string' ? cleanProgressNoiseAndSlice(blocks, 900, 300, 520) : ''
   }
   const parts = []
   for (const blk of blocks) {
@@ -16,12 +30,13 @@ function stripTextFromBlocks(blocks) {
     // 物理剔除 thinking / reasoning 类内部块
     if (blk.type === 'thinking' || blk.type === 'reasoning') continue
     if (blk.type === 'text' && typeof blk.text === 'string') {
-      parts.push(blk.text)
+      parts.push(cleanProgressNoiseAndSlice(blk.text, 900, 300, 520))
     } else if (blk.type === 'tool-call' || blk.type === 'tool_use') {
       const argText = typeof blk.arguments === 'string' ? blk.arguments : JSON.stringify(blk.input ?? blk.arguments ?? {})
-      parts.push(`[ToolCall ${blk.name}(${argText.slice(0, 500)})]`)
+      parts.push(`[ToolCall ${blk.name}(${cleanProgressNoiseAndSlice(argText, 500, 200, 260)})]`)
     } else if (blk.type === 'tool-result' || blk.type === 'tool_result') {
-      parts.push(`[ToolResult ${String(blk.toolCallId ?? blk.tool_use_id ?? '')}: ${JSON.stringify(blk.content ?? '').slice(0, 600)}]`)
+      const rawContent = typeof blk.content === 'string' ? blk.content : JSON.stringify(blk.content ?? '')
+      parts.push(`[ToolResult ${String(blk.toolCallId ?? blk.tool_use_id ?? '')}: ${cleanProgressNoiseAndSlice(rawContent, 700, 240, 420)}]`)
     }
   }
   return parts.join('\n')

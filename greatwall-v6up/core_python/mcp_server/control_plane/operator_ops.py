@@ -55,7 +55,7 @@ def _drain_node(conn: sqlite3.Connection, node: sqlite3.Row, mode: str, op_id: s
     now = utc_now_iso()
     immediate = retire or mode == "IMMEDIATE_YIELD"
     new_state = "DRAIN_AFTER_HANDOFF" if mode == "FINISH_CURRENT_HANDOFF" else "DRAIN_AFTER_TURN"
-    if not is_live:
+    if not is_live and (retire or mode != "FINISH_CURRENT_HANDOFF" or node["node_status"] not in ACTIVE):
         new_state = "HIBERNATED"
     conn.execute(
         "UPDATE lineage_nodes SET node_status=?, control_state=?, control_generation=?, updated_at=?,operator_arrangement_id=? WHERE node_id=?",
@@ -244,6 +244,15 @@ def _apply_arrangement(conn: sqlite3.Connection, params: dict[str, Any], op_id: 
          ends, expires, _dump(batch_ids if ends == "AFTER_INFLIGHT_BATCH" else []), status,
          actor, op_id, now, now, now if status == "EXPIRED" else None),
     )
+    if status == "ACTIVE" and scope in ("PROJECT", "QUESTION"):
+        arrs_now = active_arrangements(conn)
+        q_targets = [target] if scope == "QUESTION" else [r["question_id"] for r in conn.execute("SELECT question_id FROM subproblem_runtime_state").fetchall()]
+        for qid in q_targets:
+            eff = effective_policy(arrs_now, question_id=str(qid))
+            conn.execute(
+                "UPDATE subproblem_runtime_state SET priority_weight=?, max_active_branches=?, dispatch_policy=?, updated_at=? WHERE question_id=?",
+                (int(eff["priority_weight"]), int(eff["max_active_branches"]), str(eff["dispatch_policy"]), now, str(qid)),
+            )
     return {"arrangement_id": aid, "arrangement_version": version, "arrangement_status": status}, watched if status == "ACTIVE" else []
 
 

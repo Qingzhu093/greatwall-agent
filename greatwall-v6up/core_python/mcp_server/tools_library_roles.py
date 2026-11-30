@@ -47,34 +47,34 @@ def tool_get_survey_requests(
     session_id: str,
     question_id: str = "ALL",
 ) -> dict[str, Any]:
-    """仅返回脱敏后的外部查新请求与已有外藏 [R###] 列表（严禁返回任何院内 L3/L2 或分支草稿！）。"""
+    """仅返回脱敏后的外部查新请求（含 deepen_ref_id 定向深化指针）与已有外藏 [R###] L0 轻量目录（严禁返回任何院内 L3/L2 或分支草稿！）。"""
     enforce_role_tool_permission(conn, caller_role, "get_survey_requests", session_id=session_id)
     qf = str(question_id or "ALL").strip()
     if qf.upper() == "ALL":
         reqs = [
             dict(r)
             for r in conn.execute(
-                "SELECT req_id, question_id, topic_query, reason, status, created_at FROM survey_requests WHERE status = 'PENDING' ORDER BY created_at ASC"
+                "SELECT req_id, question_id, topic_query, reason, deepen_ref_id, status, created_at FROM survey_requests WHERE status = 'PENDING' ORDER BY created_at ASC"
             ).fetchall()
         ]
         ext_cards = [
             dict(r)
             for r in conn.execute(
-                "SELECT ref_id, question_id, title, read_depth, support_scope, source_citation, created_at FROM external_literature_cards ORDER BY ref_id"
+                "SELECT ref_id, question_id, title, read_depth, support_scope FROM external_literature_cards ORDER BY ref_id"
             ).fetchall()
         ]
     else:
         reqs = [
             dict(r)
             for r in conn.execute(
-                "SELECT req_id, question_id, topic_query, reason, status, created_at FROM survey_requests WHERE status = 'PENDING' AND question_id = ? ORDER BY created_at ASC",
+                "SELECT req_id, question_id, topic_query, reason, deepen_ref_id, status, created_at FROM survey_requests WHERE status = 'PENDING' AND question_id = ? ORDER BY created_at ASC",
                 (qf,),
             ).fetchall()
         ]
         ext_cards = [
             dict(r)
             for r in conn.execute(
-                "SELECT ref_id, question_id, title, read_depth, support_scope, source_citation, created_at FROM external_literature_cards WHERE question_id = ? ORDER BY ref_id",
+                "SELECT ref_id, question_id, title, read_depth, support_scope FROM external_literature_cards WHERE question_id = ? ORDER BY ref_id",
                 (qf,),
             ).fetchall()
         ]
@@ -83,9 +83,18 @@ def tool_get_survey_requests(
         conn=conn,
         tool_name="get_survey_requests",
         question_id=qf,
-        next_step_guidance=f"现有 {len(reqs)} 条待采编外部查新请求与 {len(ext_cards)} 张外藏 [R###] 卡（严格物理隔离院内成果）。",
+        next_step_guidance=(
+            f"现有 {len(reqs)} 条待采编外部查新请求与 {len(ext_cards)} 张外藏 [R###] L0 索引（严格物理隔离院内成果）。"
+            " 请优先调用 query_academic_sources 检索 OpenAlex/arXiv/Crossref/Wikipedia，确保单卡对应单一权威文献。"
+        ),
         data={"pending_requests": reqs, "existing_external_cards": ext_cards},
     )
+
+
+_SELF_INVENTED_FORMULA_RE = re.compile(
+    r"(?:本文自拟|本人自拟|本卡自编|我推导的公式|此处自行构造|未见于原文献的自编)",
+    re.IGNORECASE,
+)
 
 
 def tool_publish_external_literature_card(
@@ -105,7 +114,7 @@ def tool_publish_external_literature_card(
     outcome: str = "CARD_PUBLISHED",
     unavailable_reason_md: str | None = None,
 ) -> dict[str, Any]:
-    """入库外藏参考卡 [R###]（CARD_PUBLISHED）或对不存在来源诚实结案（UNAVAILABLE_REPORT，绝不造伪卡）。"""
+    """入库单卡单文献外藏参考卡 [R###]（CARD_PUBLISHED）或对不存在来源诚实结案（UNAVAILABLE_REPORT，绝不造伪卡）。"""
     enforce_role_tool_permission(conn, caller_role, "publish_external_literature_card", session_id=session_id)
     out_u = str(outcome or "CARD_PUBLISHED").strip().upper()
     if out_u not in ALLOWED_SURVEY_OUTCOMES:
@@ -117,43 +126,59 @@ def tool_publish_external_literature_card(
         if len(reason_clean) < 10:
             raise FailClosedError(ERR_INVALID_INPUT, "UNAVAILABLE_REPORT 必须提供 >=10 字的 unavailable_reason_md")
         req_ids = [str(r).strip() for r in (fulfilled_request_ids or []) if str(r).strip()]
-        if not req_ids:
-            raise FailClosedError(ERR_INVALID_INPUT, "UNAVAILABLE_REPORT 必须提供非空 fulfilled_request_ids")
         closed_reqs: list[str] = []
-        with rw_immediate_tx(conn):
-            for req_id in req_ids:
-                cur = conn.execute(
-                    """
-                    UPDATE survey_requests
-                    SET status = 'CLOSED_UNAVAILABLE', fulfilled_ref_id = NULL, resolution_note = ?, updated_at = ?
-                    WHERE req_id = ? AND status = 'PENDING'
-                    """,
-                    (reason_clean[:1500], now, req_id),
-                )
-                if cur.rowcount > 0:
-                    closed_reqs.append(req_id)
+        if req_ids:
+            with rw_immediate_tx(conn):
+                for req_id in req_ids:
+                    cur = conn.execute(
+                        """
+                        UPDATE survey_requests
+                        SET status = 'CLOSED_UNAVAILABLE', fulfilled_ref_id = NULL, resolution_note = ?, updated_at = ?
+                        WHERE req_id = ? AND status = 'PENDING'
+                        """,
+                        (reason_clean[:1500], now, req_id),
+                    )
+                    if cur.rowcount > 0:
+                        closed_reqs.append(req_id)
         return build_tool_receipt(
             conn=conn,
             tool_name="publish_external_literature_card",
             question_id=question_id,
-            next_step_guidance=f"已诚实结案 {len(closed_reqs)} 条无解查新单（未插伪卡）。",
-            data={"outcome": "UNAVAILABLE_REPORT", "ref_id": None, "closed_unavailable_request_ids": closed_reqs},
+            next_step_guidance=(
+                f"已诚实结案 {len(closed_reqs)} 条无解查新单（未插伪卡）。"
+                if closed_reqs
+                else "已如实记录自驱采编不可得报告（未插伪卡）。"
+            ),
+            data={
+                "outcome": "UNAVAILABLE_REPORT",
+                "ref_id": None,
+                "closed_unavailable_request_ids": closed_reqs,
+                "self_initiated": len(req_ids) == 0,
+            },
         )
 
     rid = str(ref_id or "").strip()
     abs_clean = str(abstract_md or "").strip()
+    pre_clean = str(exact_preconditions_md or "").strip()
+    form_clean = str(formulas_or_operators_md or "").strip()
+    cit_clean = str(source_citation or "").strip()
     if not rid:
         raise FailClosedError(ERR_INVALID_INPUT, "ref_id 不能为空")
     if len(abs_clean) < 60 or len(abs_clean) > 1500:
         raise FailClosedError(ERR_INVALID_INPUT, f"abstract_md 长度须在 60–1500 字之间（实收 {len(abs_clean)} 字）")
-    if not str(exact_preconditions_md or "").strip() or not str(formulas_or_operators_md or "").strip():
+    if not pre_clean or not form_clean:
         raise FailClosedError(ERR_INVALID_INPUT, "exact_preconditions_md 与 formulas_or_operators_md 不能为空")
     if read_depth not in ALLOWED_READ_DEPTHS:
         raise FailClosedError(ERR_INVALID_INPUT, f"非法 read_depth={read_depth!r}")
     if support_scope not in ALLOWED_SUPPORT_SCOPES:
         raise FailClosedError(ERR_INVALID_INPUT, f"非法 support_scope={support_scope!r}")
-    if not str(source_citation or "").strip():
+    if not cit_clean:
         raise FailClosedError(ERR_INVALID_INPUT, "source_citation 不能为空")
+    if _SELF_INVENTED_FORMULA_RE.search(f"{abs_clean}\n{form_clean}"):
+        raise FailClosedError(
+            ERR_INVALID_INPUT,
+            "外藏参考卡必须忠实摘录原文献定理、算子或算法框架，严禁夹带自编未验证公式！",
+        )
 
     fulfilled: list[str] = []
     with rw_immediate_tx(conn):
@@ -175,27 +200,52 @@ def tool_publish_external_literature_card(
                 question_id,
                 str(title or "").strip(),
                 abs_clean,
-                str(exact_preconditions_md).strip(),
-                str(formulas_or_operators_md).strip(),
+                pre_clean,
+                form_clean,
                 read_depth,
                 support_scope,
-                str(source_citation).strip(),
+                cit_clean,
                 now,
             ),
         )
-        for req_id in fulfilled_request_ids or []:
-            cur = conn.execute(
-                "UPDATE survey_requests SET status = 'FULFILLED', fulfilled_ref_id = ?, updated_at = ? WHERE req_id = ? AND status = 'PENDING'",
-                (rid, now, str(req_id).strip()),
+        for raw_req_id in fulfilled_request_ids or []:
+            req_id_s = str(raw_req_id).strip()
+            if not req_id_s:
+                continue
+            existing_req = conn.execute(
+                "SELECT status, fulfilled_ref_id, fulfilled_ref_ids_json FROM survey_requests WHERE req_id = ?",
+                (req_id_s,),
+            ).fetchone()
+            if existing_req is None:
+                continue
+            try:
+                ref_list = json.loads(existing_req["fulfilled_ref_ids_json"] or "[]")
+                if not isinstance(ref_list, list):
+                    ref_list = []
+            except Exception:
+                ref_list = []
+            if existing_req["fulfilled_ref_id"] and str(existing_req["fulfilled_ref_id"]) not in ref_list:
+                ref_list.append(str(existing_req["fulfilled_ref_id"]))
+            if rid not in ref_list:
+                ref_list.append(rid)
+            conn.execute(
+                """
+                UPDATE survey_requests
+                SET status = 'FULFILLED',
+                    fulfilled_ref_id = COALESCE(fulfilled_ref_id, ?),
+                    fulfilled_ref_ids_json = ?,
+                    updated_at = ?
+                WHERE req_id = ? AND status IN ('PENDING', 'FULFILLED')
+                """,
+                (rid, json.dumps(ref_list, ensure_ascii=False), now, req_id_s),
             )
-            if cur.rowcount > 0:
-                fulfilled.append(str(req_id).strip())
+            fulfilled.append(req_id_s)
 
     return build_tool_receipt(
         conn=conn,
         tool_name="publish_external_literature_card",
         question_id=question_id,
-        next_step_guidance=f"外藏参考卡 {rid} 已入库（标注为未复验外部先验，核销 {len(fulfilled)} 条查新单）。",
+        next_step_guidance=f"外藏参考卡 {rid} 已入库（单卡权威文献，已关联查新单 {fulfilled}）。若同一查新单覆盖多流派，可继续发布下一张独立 [R###] 卡并传相同 fulfilled_request_ids 追加关联。",
         data={"outcome": "CARD_PUBLISHED", "ref_id": rid, "is_unverified_external": True, "fulfilled_request_ids": fulfilled},
     )
 
@@ -648,25 +698,28 @@ def tool_submit_conference_verdict(
     caller_role: str,
     session_id: str,
     conference_id: str,
-    actions: list[dict[str, Any]],
-    rationale_md: str,
+    actions: list[dict[str, Any]] | None = None,
+    rationale_md: str = "",
     communique_public_md: str = "",
     tree_mandates: dict[str, Any] | None = None,
     node_takeaways: dict[str, Any] | None = None,
     ambiguous_spec_alert_md: str = "",
+    human_review_notes_md: str = "",
 ) -> dict[str, Any]:
     enforce_role_tool_permission(conn, caller_role, "submit_conference_verdict", session_id=session_id)
+    eff_actions = list(actions) if isinstance(actions, list) else []
     res = submit_wave_verdict_decision(
         conn,
         workspace_root=workspace_root,
         conference_id=conference_id,
         verdict_payload={
-            "actions": actions,
+            "actions": eff_actions,
             "rationale_md": rationale_md,
             "communique_public_md": communique_public_md,
             "tree_mandates": tree_mandates or {},
             "node_takeaways": node_takeaways or {},
-            "ambiguous_spec_alert_md": ambiguous_spec_alert_md,
+            "ambiguous_spec_alert_md": ambiguous_alert if (ambiguous_alert := ambiguous_spec_alert_md) else "",
+            "human_review_notes_md": human_review_notes_md,
         },
         rationale_md=rationale_md,
     )

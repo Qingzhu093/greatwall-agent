@@ -311,8 +311,24 @@ def tool_chief_read(conn: sqlite3.Connection, caller_role: str, session_id: str,
             text = "\n".join(lines)
     elif len(parts) >= 4 and parts[0] == "entry" and parts[2] == "capsule":
         rel_path = "/".join(parts[3:])
-        cap = read_capsule_attachment(conn, entry_id=parts[1], rel_path=rel_path)
+        erow = conn.execute("SELECT capsule_dir_abs_path FROM internal_research_ledger WHERE entry_id=?", (parts[1],)).fetchone()
+        if erow is None or not str(erow["capsule_dir_abs_path"] or "").strip():
+            raise FailClosedError(ERR_NOT_FOUND, f"馆藏条目 {parts[1]!r} 不存在或未固化物理胶囊")
+        cap = read_capsule_attachment(str(erow["capsule_dir_abs_path"]), rel_path)
         text = str(cap.get("content") or "")
+    elif len(parts) == 2 and parts[0] == "instrument":
+        irow = conn.execute(
+            "SELECT instrument_id, version, question_id, instrument_role, artifact_schema, purpose_one_liner, usage_manual_md, default_spec_json FROM instruments WHERE instrument_id=? AND is_active=1 ORDER BY version DESC LIMIT 1",
+            (parts[1],),
+        ).fetchone()
+        if irow:
+            text = (
+                f"# 仪器使用手册 — {irow['instrument_id']} (v{irow['version']}, {irow['instrument_role']})\n\n"
+                f"- **一句话用途**: {irow['purpose_one_liner'] or ''}\n"
+                f"- **协议类型**: `{irow['artifact_schema']}`\n\n"
+                f"{irow['usage_manual_md'] or ''}\n\n"
+                f"## default_spec_json\n```json\n{irow['default_spec_json'] or '{}'}\n```"
+            )
     elif len(parts) == 3 and parts[0] == "node" and parts[2] == "transcript":
         node = _active_node(conn, parts[1])
         return {"ok": True, "data": {"resource": resource, "session_id": f"gw-exp-{node['node_id']}"}}

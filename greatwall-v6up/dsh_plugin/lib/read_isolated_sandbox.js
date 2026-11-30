@@ -127,7 +127,11 @@ export function evaluateShellCommandGuard(commandText, opts) {
   const cmd = String(commandText ?? '')
   if (!cmd.trim()) return null
 
-  if (PROTECTED_TOKEN_RE.test(cmd)) {
+  const preMaskedCmd = maskOwnSandboxInCommand(cmd, opts.sandboxCanon)
+  const cmdForProtCheck = role === 'works_engineer'
+    ? preMaskedCmd.replace(/_hidden_calibrations/gi, '<WORKS_OWN_CALIB>')
+    : preMaskedCmd
+  if (PROTECTED_TOKEN_RE.test(cmdForProtCheck)) {
     return 'SANDBOX_VIOLATION: Shell 命令严禁触及受保护数据库、隐藏校准集或外部不可变冻结资产'
   }
   if (/(?:\.greatwall_donors|\.greatwall_intra_donors|\.greatwall_library)\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
@@ -259,6 +263,9 @@ export function createSandboxCallEvaluator(opts) {
       if (opts.readonlyPhase?.() === 'HOLIDAY_52') {
         if (role === 'explorer' && name === HOLIDAY_UNLOCK_TOOL) return undefined
         return `SANDBOX_VIOLATION: 52% 夜科学停码期禁止写入、终端和评测；提交 ${HOLIDAY_UNLOCK_TOOL} 或完成两回合后恢复。`
+      }
+      if (opts.readonlyPhase?.() === 'REFLECT_37') {
+        return `SANDBOX_VIOLATION: 37% 苏格拉底专家问诊回合禁止写入、终端与评测 (${name})；请直接用 <=500 字纯文本回答伴随助手的诊断问题，答毕自动恢复全部研究权限！`
       }
       return `SANDBOX_VIOLATION: 该会话已处于只读态（70% 遗嘱或已封存/归档），严禁调用写入、终端或状态变更工具 (${name})`
     }

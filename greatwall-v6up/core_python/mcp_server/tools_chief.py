@@ -86,7 +86,7 @@ def tool_chief_get_overview_snapshot(
         hard_ledger = build_wave_hard_ledger(conn, qid)
         latest_comm = conn.execute(
             """
-            SELECT conference_id, wave_no, status, completed_at
+            SELECT conference_id, wave_no, status, human_review_notes_md, completed_at
             FROM wave_conferences
             WHERE question_id = ? AND status IN ('COMPLETED', 'PENDING_HUMAN_APPROVAL')
             ORDER BY wave_no DESC LIMIT 1
@@ -110,6 +110,7 @@ def tool_chief_get_overview_snapshot(
                 "latest_survey_revision": int(latest_sv["revision"]) if latest_sv else 0,
                 "latest_communique_conference_id": str(latest_comm["conference_id"]) if latest_comm else None,
                 "latest_communique_wave_no": int(latest_comm["wave_no"]) if latest_comm else 0,
+                "latest_human_review_notes_md": str(latest_comm["human_review_notes_md"] or "")[:400] if latest_comm else "",
                 "method_families": hard_ledger.get("family_tree_matrix") or [],
                 "total_allocated_slots": int(hard_ledger.get("total_allocated_slots") or 0),
                 "max_active_branches": int(hard_ledger.get("max_active_branches") or 4),

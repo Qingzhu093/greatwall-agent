@@ -140,20 +140,29 @@ def record_fact_edge(
     source_id: str,
     target_id: str,
     edge_type: str,
+    edge_track: str = "FACT_LOG",
     session_id: str = "",
     metadata: dict[str, Any] | None = None,
 ) -> str:
-    """写入客观 `FACT_LOG` 事实边（READ / RETRIEVED / USED_TOOL）。"""
-    et = str(edge_type or "USED_TOOL").strip().upper()
-    if et not in ALLOWED_FACT_EDGE_TYPES:
-        et = "USED_TOOL"
-    eid = f"fe_{uuid.uuid4().hex[:12]}"
+    """写入 `epistemic_edges` 边（默认 `FACT_LOG` 事实边，或显式 `CLAIM_DECLARED` 声明边如 `INTRA_TREE_MERGE`）。"""
+    track = str(edge_track or "FACT_LOG").strip().upper()
+    if track == "CLAIM_DECLARED":
+        et = str(edge_type or "MOTIVATING_REF").strip().upper()
+        if et not in ALLOWED_CLAIMED_EDGE_TYPES:
+            et = "MOTIVATING_REF"
+    else:
+        track = "FACT_LOG"
+        et = str(edge_type or "USED_TOOL").strip().upper()
+        if et not in ALLOWED_FACT_EDGE_TYPES:
+            et = "USED_TOOL"
+    eid_prefix = "ce" if track == "CLAIM_DECLARED" else "fe"
+    eid = f"{eid_prefix}_{uuid.uuid4().hex[:12]}"
     conn.execute(
         """
         INSERT INTO epistemic_edges(edge_id, source_id, target_id, edge_track, edge_type, session_id, metadata_json, created_at)
-        VALUES (?, ?, ?, 'FACT_LOG', ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (eid, str(source_id), str(target_id), et, str(session_id or ""), json.dumps(metadata or {}, ensure_ascii=False), utc_now_iso()),
+        (eid, str(source_id), str(target_id), track, et, str(session_id or ""), json.dumps(metadata or {}, ensure_ascii=False), utc_now_iso()),
     )
     return eid
 

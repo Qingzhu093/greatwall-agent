@@ -348,11 +348,11 @@ def append_conference_statement(
             missing_nos = [n for n in reply_nos if n not in existing_post_nos]
             if missing_nos:
                 raise FailClosedError(ERR_INVALID_INPUT, f"reply_to_post_nos 引用了不存在的帖号: {missing_nos}")
-            # 从引用的帖子自动补充 target_node_ids（若未显式填）
+            # 从引用的帖子自动补充 target_node_ids（仅纳入合法参会末端节点 valid，忽略系统议程帖或总控帖作者，防误拦 ERR_INVALID_INPUT）
             for p in posts:
                 if int(p.get("post_no") or 0) in reply_nos:
                     author = str(p.get("node_id") or "")
-                    if author and author != node_id and author not in targets:
+                    if author and author != node_id and author in valid and author not in targets:
                         targets.append(author)
         if round_no == 2 and len(valid) >= 2 and not targets and not reply_nos:
             raise FailClosedError(ERR_INVALID_INPUT, "第 2 轮同行跟帖须提供 reply_to_post_nos 或 target_node_ids")
@@ -746,12 +746,14 @@ def submit_wave_verdict_decision(
     tree_mandates = verdict_payload.get("tree_mandates") if isinstance(verdict_payload.get("tree_mandates"), dict) else {}
     node_takeaways = verdict_payload.get("node_takeaways") if isinstance(verdict_payload.get("node_takeaways"), dict) else {}
     ambiguous_alert = str(verdict_payload.get("ambiguous_spec_alert_md") or "").strip()
+    human_review_notes = str(verdict_payload.get("human_review_notes_md") or "").strip()
     exec_diff_md = build_executive_diff_md(conf, actions, preflight)
 
     comm_json = {
         "tree_mandates": tree_mandates,
         "node_takeaways": node_takeaways,
         "actions": actions,
+        "human_review_notes_md": human_review_notes,
         "executive_diff_md": exec_diff_md,
     }
     full_verdict = {
@@ -761,6 +763,7 @@ def submit_wave_verdict_decision(
         "tree_mandates": tree_mandates,
         "node_takeaways": node_takeaways,
         "ambiguous_spec_alert_md": ambiguous_alert,
+        "human_review_notes_md": human_review_notes,
         "executive_diff_md": exec_diff_md,
     }
 
@@ -774,16 +777,31 @@ def submit_wave_verdict_decision(
         conn.execute(
             """
             UPDATE wave_conferences
-            SET verdict_json = ?, communique_public_md = ?, communique_json = ?
+            SET verdict_json = ?, communique_public_md = ?, communique_json = ?, human_review_notes_md = ?
             WHERE conference_id = ?
             """,
             (
                 json.dumps(full_verdict, ensure_ascii=False),
                 comm_public,
                 json.dumps(comm_json, ensure_ascii=False),
+                human_review_notes,
                 str(conference_id),
             ),
         )
+        if human_review_notes:
+            enqueue_runtime_effect(
+                conn,
+                effect_key=f"chief:human_notes:{conference_id}",
+                kind="NOTIFY_CHIEF",
+                target_type="QUESTION",
+                target_id=str(conf["question_id"]),
+                payload={
+                    "event_category": "HUMAN_REVIEW_NOTES",
+                    "conference_id": str(conference_id),
+                    "question_id": str(conf["question_id"]),
+                    "human_review_notes_md": human_review_notes[:1500],
+                },
+            )
         if ambiguous_alert:
             enqueue_runtime_effect(
                 conn,

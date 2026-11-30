@@ -169,8 +169,8 @@ function checkToolContractsSync(pySnapshot) {
   }
 
   const mismatches = []
-  if (pySnapshot.schema_version !== '0.3.3') mismatches.push({ field: 'schema_version' })
-  if (pySnapshot.tool_count !== 44 || ALL_MCP_TOOLS.size !== 44) mismatches.push({ field: 'tool_count' })
+  if (pySnapshot.schema_version !== '0.3.4') mismatches.push({ field: 'schema_version' })
+  if (pySnapshot.tool_count !== 45 || ALL_MCP_TOOLS.size !== 45) mismatches.push({ field: 'tool_count' })
   const pyRoles = pySnapshot.role_mcp_tools || {}
   const pyAllTools = [...new Set(Object.values(pyRoles).flat())]
 

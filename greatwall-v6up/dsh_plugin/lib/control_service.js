@@ -69,7 +69,13 @@ export function normalizeInitParse0Payload(args = {}) {
     goalAndCompletionMd: goalText,
     subquestions: subQs,
     questionOrder: Array.isArray(rawOrder) ? rawOrder : [],
-    initialInstruments: Array.isArray(rawInsts) ? rawInsts : [],
+    initialInstruments: Array.isArray(rawInsts)
+      ? rawInsts.map((it) => {
+          if (!it || typeof it !== 'object') return it
+          const roleVal = it.instrument_role ?? it.instrument_type
+          return roleVal ? { ...it, instrument_role: String(roleVal).trim().toUpperCase() } : it
+        })
+      : [],
     seedFamilies: Array.isArray(rawSeeds) ? rawSeeds : [],
     totalBudget: rawBudget && typeof rawBudget === 'object' && !Array.isArray(rawBudget) ? rawBudget : {},
     minCommitmentWindowSec: Number(src.min_commitment_window_sec ?? src.minCommitmentWindowSec ?? 0) || 0,

@@ -425,6 +425,8 @@ def tool_get_unblinded_manuscript_and_peers(
             "stage1_ledger": ledger_items,
             "rigor_score": rev["rigor_score"],
             "declared_citations": json.loads(rev["declared_citations_json"]),
+            "declared_parent_entry_id": rev["declared_parent_entry_id"] if "declared_parent_entry_id" in rev.keys() else None,
+            "declared_supersedes": json.loads(rev["declared_supersedes_json"] or "[]") if "declared_supersedes_json" in rev.keys() else [],
             "peer_calibration_pack": build_peer_calibration_pack(conn, qid),
             "composite_entries_full": composite,
             "peer_l3_entries": peer_l3,
@@ -461,6 +463,10 @@ def tool_submit_stage2_unblind_verdict(
     reviewer_comment_md: str = "",
     tags: list[str] | None = None,
     confirmed_citations: list[str] | None = None,
+    entry_tier: str | None = None,
+    parent_entry_id: str | None = None,
+    confirmed_supersedes_ids: list[str] | None = None,
+    delivery_notes_md: str = "",
     ambiguous_spec_alert_md: str = "",
     workspace_root: str = "",
 ) -> dict[str, Any]:
@@ -782,6 +788,20 @@ def tool_submit_stage2_unblind_verdict(
         )
 
         record_publication_citations(conn, entry_id, citations, session_id, composite=composite)
+        from .tools_verifier_helpers import apply_stage2_source_tier_and_supersedes
+        tier_meta = apply_stage2_source_tier_and_supersedes(
+            conn,
+            entry_id=entry_id,
+            question_id=qid,
+            rev=rev,
+            publish_tier=ptier_u,
+            entry_tier=entry_tier,
+            parent_entry_id=parent_entry_id,
+            confirmed_supersedes_ids=confirmed_supersedes_ids,
+            delivery_notes_md=delivery_notes_md,
+            session_id=session_id,
+            now=now,
+        )
 
         # 裁决 3：ACCEPT_NARROWED 同事务追加 1 条 L2_FAILURE_RECORD 忠实记录主命题失灵边界
         if fv == "ACCEPT_NARROWED" and clean_refuted:
@@ -876,6 +896,9 @@ def tool_submit_stage2_unblind_verdict(
             "l3_entry_kind": kind_u,
             "goal_coverage": cov_u,
             "publish_tier": ptier_u,
+            "entry_tier": tier_meta["entry_tier"],
+            "parent_entry_id": tier_meta["parent_entry_id"],
+            "superseded_entry_ids": tier_meta["superseded_entry_ids"],
             "overall_score": overall,
             "verified_spec_revision": rev_spec,
             "fulfilled_gaps": woken_gaps,

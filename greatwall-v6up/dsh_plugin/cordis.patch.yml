@@ -3,6 +3,12 @@
 # - greatwall-chief 复用根压缩服务，Web Profile 未启用根服务时使用总控专属压缩组
 # - 仅 greatwall-external-surveyor 挂载 @deepseek-ai/dsh-tool-web（唯一联网，物理禁读院内成果）
 - insert:
+    - id: greatwall-agent-preset-registry-fallback
+      name: '@deepseek-ai/dsh-agent-preset-registry'
+      disabled: !!js Boolean(ctx.root.get('agentPresets'))
+      config:
+        default: greatwall-chief
+
     - id: greatwall-v6up
       name: 'dsh-greatwall-v6up'
 

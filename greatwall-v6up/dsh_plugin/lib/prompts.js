@@ -37,6 +37,15 @@ export const SEALED_COMPANION_CONFERENCE_TOOLS = Object.freeze([
   'submit_conference_statement',
 ])
 
+/** 37% 苏格拉底问诊第 1 拍伴随提问工具子集（物理卸载 record_reflection_and_unlock_pull，杜绝未问先判自问自答）。 */
+export const COMPANION_REFLECT_ASK_TOOLS = Object.freeze([
+  'get_companion_context',
+  'read_lineage_graph',
+  'query_library_catalog',
+  'get_library_entry',
+  'request_literature_survey',
+])
+
 export const ALL_MCP_TOOLS = Object.freeze(new Set(Object.values(ROLE_MCP_TOOLS).flat()))
 export const ALL_31_MCP_TOOLS = ALL_MCP_TOOLS
 

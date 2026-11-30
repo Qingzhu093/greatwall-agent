@@ -19,7 +19,7 @@
     "briefing_section_soft_guidance_only": true
   },
   "orchestration_and_eval": {
-    "version": "0.3.3",
+    "version": "0.3.4-alpha.1",
     "require_explicit_model_binding": true,
     "stage1_always_verify_initial_instruments": true,
     "governance_item_circuit_breaker_max_stalled_runs": 2,

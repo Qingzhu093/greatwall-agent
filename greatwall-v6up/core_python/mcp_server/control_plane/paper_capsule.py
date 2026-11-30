@@ -41,6 +41,9 @@ _SUPPORTING_IMAGE_EXTS = frozenset({".png", ".svg"})
 _SUPPORTING_MAX_TEXT_TOTAL = 1 * 1024 * 1024
 _SUPPORTING_MAX_IMAGE_FILE = 2 * 1024 * 1024
 _SUPPORTING_MAX_FILES = 24
+_RAW_LOGS_MAX_TOTAL_BYTES = 4 * 1024 * 1024
+_RAW_LOGS_MAX_FILES = 64
+_CAPSULE_API_MAX_CHARS = 4000
 _VERIFICATION_MAX_TOTAL_BYTES = 64 * 1024
 _TEXT_SANITIZE_EXTS = frozenset({".md", ".txt", ".py", ".c", ".cpp", ".h", ".rs", ".jl", ".m", ".r", ".sh", ".ps1", ".json", ".csv", ".tsv", ".yaml", ".yml", ".lean", ".tex"})
 
@@ -104,13 +107,26 @@ def collect_paper_dir_submission(
                 f"防重投拦截：目录 {clean_rel!r} 已录用为 {entry_id} 且 paper.md 未发生任何改动！如需发表新成果请新建 papers/<new_slug>/ 目录。",
             )
 
+    capsule_api_md = ""
+    api_fp = pdir / "CAPSULE_API.md"
+    if api_fp.is_file():
+        capsule_api_md = api_fp.read_bytes().decode("utf-8", errors="replace").strip()
+        if len(capsule_api_md) > _CAPSULE_API_MAX_CHARS:
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                f"{clean_rel}/CAPSULE_API.md 超过 {_CAPSULE_API_MAX_CHARS} 字上限（实际 {len(capsule_api_md)} 字）",
+            )
+
     appendix_files: list[str] = []
+    has_py_appendix = False
     app_dir = pdir / "appendix"
     if app_dir.is_dir():
         app_total = 0
         for fp in sorted(app_dir.rglob("*")):
             if not fp.is_file() or "__pycache__" in fp.parts or fp.suffix.lower() == ".pyc":
                 continue
+            if fp.suffix.lower() == ".py":
+                has_py_appendix = True
             sz = fp.stat().st_size
             if sz > _APPENDIX_MAX_FILE_BYTES:
                 raise FailClosedError(ERR_INVALID_INPUT, f"appendix 附件 {fp.name} 超过 256 KB 上限")
@@ -122,33 +138,50 @@ def collect_paper_dir_submission(
                 raise FailClosedError(ERR_INVALID_INPUT, f"appendix/ 文件数超过 {_APPENDIX_MAX_FILES} 个上限")
 
     supporting_files: list[str] = []
+    raw_log_files: list[str] = []
     sup_dir = pdir / "supporting"
     if sup_dir.is_dir():
         sup_text_total = 0
+        raw_logs_total = 0
         for fp in sorted(sup_dir.rglob("*")):
             if not fp.is_file():
                 continue
+            rel_to_sup = fp.relative_to(sup_dir)
+            is_raw_log = len(rel_to_sup.parts) >= 2 and rel_to_sup.parts[0] == "raw_logs"
             ext = fp.suffix.lower()
-            if ext not in _SUPPORTING_TEXT_EXTS and ext not in _SUPPORTING_IMAGE_EXTS:
+            if ext not in _SUPPORTING_TEXT_EXTS and ext not in _SUPPORTING_IMAGE_EXTS and not (is_raw_log and ext == ".log"):
                 continue
             sz = fp.stat().st_size
+            if is_raw_log:
+                raw_logs_total += sz
+                if raw_logs_total > _RAW_LOGS_MAX_TOTAL_BYTES:
+                    raise FailClosedError(ERR_INVALID_INPUT, "supporting/raw_logs/ 原始日志总计超过 4 MB 上限")
+                raw_log_files.append(fp.relative_to(pdir).as_posix())
+                if len(raw_log_files) > _RAW_LOGS_MAX_FILES:
+                    raise FailClosedError(ERR_INVALID_INPUT, f"supporting/raw_logs/ 文件数超过 {_RAW_LOGS_MAX_FILES} 个上限")
+                continue
             if ext in _SUPPORTING_IMAGE_EXTS:
                 if sz > _SUPPORTING_MAX_IMAGE_FILE:
                     raise FailClosedError(ERR_INVALID_INPUT, f"supporting 图表 {fp.name} 超过 2 MB 上限")
             else:
                 sup_text_total += sz
                 if sup_text_total > _SUPPORTING_MAX_TEXT_TOTAL:
-                    raise FailClosedError(ERR_INVALID_INPUT, "supporting/ 文本数据总计超过 1 MB 上限")
+                    raise FailClosedError(ERR_INVALID_INPUT, "supporting/ 文本数据总计超过 1 MB 上限（大批量运行日志请放入 supporting/raw_logs/）")
             supporting_files.append(fp.relative_to(pdir).as_posix())
             if len(supporting_files) > _SUPPORTING_MAX_FILES:
-                raise FailClosedError(ERR_INVALID_INPUT, f"supporting/ 文件数超过 {_SUPPORTING_MAX_FILES} 个上限")
+                raise FailClosedError(
+                    ERR_INVALID_INPUT,
+                    f"supporting/ 核心图表与数据文件数超过 {_SUPPORTING_MAX_FILES} 个上限（原始长日志请归入 supporting/raw_logs/）",
+                )
 
     return {
         "manuscript_dir_rel_path": clean_rel,
         "paper_md": paper_text,
         "paper_md_sha256": paper_sha,
+        "capsule_api_md": capsule_api_md,
+        "has_py_appendix": has_py_appendix,
         "appendix_rel_paths": appendix_files,
-        "supporting_rel_paths": supporting_files,
+        "supporting_rel_paths": [*supporting_files, *raw_log_files],
     }
 
 
@@ -226,8 +259,17 @@ def freeze_l3_paper_capsule(
     if snap_root is not None:
         pdir_in_snap = (snap_root / paper_dir_rel) if paper_dir_rel else None
         if pdir_in_snap is not None and pdir_in_snap.is_dir():
+            api_in_snap = pdir_in_snap / "CAPSULE_API.md"
+            if api_in_snap.is_file():
+                api_txt = _sanitize_text(api_in_snap.read_text(encoding="utf-8", errors="replace"))[:_CAPSULE_API_MAX_CHARS]
+                (capsule_dir / "CAPSULE_API.md").write_text(api_txt, encoding="utf-8")
             _copy_sanitized_sub(pdir_in_snap / "appendix", capsule_dir / "appendix", max_bytes=_APPENDIX_MAX_TOTAL_BYTES, max_files=_APPENDIX_MAX_FILES)
-            _copy_sanitized_sub(pdir_in_snap / "supporting", capsule_dir / "supporting", max_bytes=_SUPPORTING_MAX_TEXT_TOTAL + _SUPPORTING_MAX_IMAGE_FILE * 2, max_files=_SUPPORTING_MAX_FILES)
+            _copy_sanitized_sub(
+                pdir_in_snap / "supporting",
+                capsule_dir / "supporting",
+                max_bytes=_SUPPORTING_MAX_TEXT_TOTAL + _RAW_LOGS_MAX_TOTAL_BYTES + _SUPPORTING_MAX_IMAGE_FILE * 2,
+                max_files=_SUPPORTING_MAX_FILES + _RAW_LOGS_MAX_FILES,
+            )
         else:
             # 兜底收集旧式投稿的入口脚本与 tools/、runs/
             _copy_sanitized_sub(snap_root / "tools", capsule_dir / "appendix" / "tools", max_bytes=_APPENDIX_MAX_TOTAL_BYTES, max_files=_APPENDIX_MAX_FILES)
@@ -359,9 +401,11 @@ def build_deterministic_subproblem_dashboard(
     question_id: str,
     *,
     allowed_l3_family_ids: set[str] | None = None,
+    limit: int = 12,
 ) -> dict[str, Any]:
-    """v0.3.3 纯 SQL 确定性子题全局状态盘（彻底替代 LLM 主观四栏 Living Survey）。"""
+    """v0.3.4 纯 SQL 确定性子题全局状态盘（L0 严控 <= 4KB：仅展活跃 CORE L3 摘要与仪器一句话用途）。"""
     qid = str(question_id or "").strip()
+    eff_limit = max(1, min(20, int(limit or 12)))
     p0 = conn.execute(
         "SELECT goal_and_completion_md, delivery_spec_md, latest_ruling_summary_md FROM parse0_contract WHERE contract_id = 'active'"
     ).fetchone()
@@ -369,10 +413,18 @@ def build_deterministic_subproblem_dashboard(
     active_rev = get_subproblem_active_spec_revision(conn, qid)
 
     instruments = [
-        dict(r)
+        {
+            "instrument_id": str(r["instrument_id"]),
+            "version": int(r["version"]),
+            "instrument_role": str(r["instrument_role"]),
+            "artifact_schema": str(r["artifact_schema"] or "python_run"),
+            "health_status": str(r["health_status"] or "HEALTHY"),
+            "purpose_one_liner": str(r["purpose_one_liner"] or "")[:140],
+            "manual_entry_id": f"INST:{r['instrument_id']}",
+        }
         for r in conn.execute(
             """
-            SELECT instrument_id, version, instrument_role, artifact_schema, health_status, default_spec_json
+            SELECT instrument_id, version, instrument_role, artifact_schema, health_status, purpose_one_liner
             FROM instruments
             WHERE is_active = 1 AND (question_id = ? OR question_id = 'ALL')
             ORDER BY instrument_id, version DESC
@@ -383,13 +435,13 @@ def build_deterministic_subproblem_dashboard(
 
     l3_rows = conn.execute(
         """
-        SELECT entry_id, l3_entry_kind, goal_coverage, publish_tier, verified_spec_revision,
-               author_family_id, title, abstract_md, exact_verified_scope_md,
-               capsule_dir_abs_path, rigor_score, novelty_score, significance_score, overall_score, created_at
+        SELECT entry_id, l3_entry_kind, goal_coverage, publish_tier, entry_tier,
+               parent_entry_id, superseded_by_entry_id, verified_spec_revision,
+               author_family_id, title, abstract_md,
+               capsule_dir_abs_path, capsule_api_md, rigor_score, novelty_score, significance_score, overall_score, created_at
         FROM internal_research_ledger
         WHERE question_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1
         ORDER BY
-            CASE WHEN publish_tier = 'MARGINAL_NOTE' THEN 1 ELSE 0 END ASC,
             COALESCE(significance_score, 5) DESC,
             COALESCE(overall_score, 5.0) DESC,
             created_at DESC
@@ -399,31 +451,32 @@ def build_deterministic_subproblem_dashboard(
 
     core_l3: list[dict[str, Any]] = []
     marginal_count = 0
+    superseded_count = 0
     for r in l3_rows:
         if allowed_l3_family_ids is not None and str(r["author_family_id"] or "") not in allowed_l3_family_ids:
             continue
-        if str(r["publish_tier"] or "") == "MARGINAL_NOTE":
+        etier = str(r["entry_tier"] or "CORE").upper()
+        if etier == "SUPERSEDED" or str(r["superseded_by_entry_id"] or "").strip():
+            superseded_count += 1
+            continue
+        if etier == "ADDENDUM" or str(r["publish_tier"] or "") == "MARGINAL_NOTE":
             marginal_count += 1
+            continue
+        if len(core_l3) >= eff_limit:
             continue
         core_l3.append(
             {
                 "entry_id": str(r["entry_id"]),
                 "l3_entry_kind": r["l3_entry_kind"],
                 "goal_coverage": r["goal_coverage"],
-                "publish_tier": r["publish_tier"],
+                "entry_tier": "CORE",
                 "verified_spec_revision": int(r["verified_spec_revision"] or 0),
                 "author_family_id": r["author_family_id"],
-                "title": str(r["title"]),
-                "abstract_preview": str(r["abstract_md"] or "")[:350],
-                "exact_verified_scope_md": str(r["exact_verified_scope_md"] or "")[:300],
+                "title": str(r["title"])[:100],
+                "abstract_preview": str(r["abstract_md"] or "")[:140],
                 "has_capsule": bool(str(r["capsule_dir_abs_path"] or "").strip()),
-                "scores": {
-                    "rigor": r["rigor_score"],
-                    "novelty": r["novelty_score"],
-                    "significance": r["significance_score"],
-                    "overall": r["overall_score"],
-                },
-                "created_at": str(r["created_at"]),
+                "has_capsule_api": bool(str(r["capsule_api_md"] or "").strip()),
+                "overall_score": r["overall_score"],
             }
         )
 
@@ -431,29 +484,32 @@ def build_deterministic_subproblem_dashboard(
         {
             "entry_id": str(r["entry_id"]),
             "radar_kind": str(r["radar_kind"]),
-            "title": str(r["title"]),
-            "scope_preview": str(r["scope_md"] or "")[:300],
+            "title": str(r["title"])[:90],
+            "scope_preview": str(r["scope_md"] or "")[:120],
         }
         for r in conn.execute(
             """
             SELECT entry_id, radar_kind, title, scope_md
             FROM v_library_avoidance_radar
             WHERE question_id = ?
-            ORDER BY created_at DESC LIMIT 20
+            ORDER BY created_at DESC LIMIT 8
             """,
             (qid,),
         ).fetchall()
     ]
 
     open_gaps = [
-        dict(r)
+        {
+            "gap_id": str(r["gap_id"]),
+            "blocked_family_id": r["blocked_family_id"],
+            "formal_statement_md": str(r["formal_statement_md"] or "")[:160],
+        }
         for r in conn.execute(
             """
-            SELECT gap_id, blocked_node_id, blocked_family_id, origin_review_id,
-                   created_by_source, formal_statement_md, verification_spec_md, created_at
+            SELECT gap_id, blocked_family_id, formal_statement_md
             FROM open_lemma_gaps
             WHERE question_id = ? AND status = 'OPEN' AND gap_tier = 'LOAD_BEARING'
-            ORDER BY created_at ASC LIMIT 16
+            ORDER BY created_at ASC LIMIT 8
             """,
             (qid,),
         ).fetchall()
@@ -476,18 +532,19 @@ def build_deterministic_subproblem_dashboard(
         "dispatch_state": str(sub["dispatch_state"]) if sub else "DISPATCHING",
         "baseline_entry_id": sub["baseline_entry_id"] if sub else None,
         "solved_entry_id": sub["solved_entry_id"] if sub else None,
-        "parse0_goal_summary_md": str(p0["goal_and_completion_md"] or "")[:1200] if p0 else "",
-        "latest_ruling_summary_md": str(p0["latest_ruling_summary_md"] or "")[:800] if p0 else "",
+        "parse0_goal_summary_md": str(p0["goal_and_completion_md"] or "")[:500] if p0 else "",
+        "latest_ruling_summary_md": str(p0["latest_ruling_summary_md"] or "")[:400] if p0 else "",
         "active_instruments": instruments,
         "core_l3_catalog": core_l3,
         "marginal_notes_folded_count": marginal_count,
+        "superseded_folded_count": superseded_count,
         "avoidance_radar": avoidance_radar,
         "open_lemma_gaps": open_gaps,
         "latest_wave_communique": (
             {
                 "conference_id": str(latest_comm["conference_id"]),
                 "wave_no": int(latest_comm["wave_no"]),
-                "communique_public_md": str(latest_comm["communique_public_md"] or latest_comm["minutes_md"] or ""),
+                "communique_public_md": str(latest_comm["communique_public_md"] or latest_comm["minutes_md"] or "")[:500],
                 "completed_at": latest_comm["completed_at"],
             }
             if latest_comm

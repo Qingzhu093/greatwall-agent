@@ -66,6 +66,8 @@ export function extractLastAssistantText(surfaceSnap) {
  * @param {Iterable<string>} mountedToolNames
  * @param {string} [platform]
  */
+const OPTIONAL_VISION_NATIVE_TOOLS = new Set(['read_image'])
+
 export function assertRequiredNativeTools(role, mountedToolNames, platform = process.platform) {
   const mounted = new Set(mountedToolNames || [])
   const allowed = new Set(resolvePlatformAllowedTools(role, platform))
@@ -73,7 +75,7 @@ export function assertRequiredNativeTools(role, mountedToolNames, platform = pro
     ...resolvePlatformAllowedTools(name, 'win32'), ...resolvePlatformAllowedTools(name, 'linux'),
   ]))
   const forbidden = [...mounted].filter((name) => knownNative.has(name) && !allowed.has(name))
-  const missing = [...allowed].filter((name) => !mounted.has(name))
+  const missing = [...allowed].filter((name) => !mounted.has(name) && !OPTIONAL_VISION_NATIVE_TOOLS.has(name))
   if (forbidden.length) {
     const label = allowed.size === 0 ? `纯 DB 治理角色 ${role}` : `角色 ${role}`
     const kind = forbidden.every((name) => name === 'write' || name === 'edit') ? '写工具' : '原生工具'

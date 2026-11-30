@@ -185,6 +185,94 @@ def _stage_readonly_instruments(
     staged_files.append(cat_fp.relative_to(sandbox_dir).as_posix())
 
 
+def _stage_parent_baseline_and_diff(
+    conn: sqlite3.Connection,
+    rev: sqlite3.Row,
+    submission_dir: Path,
+    sandbox_dir: Path,
+    staged_files: list[str],
+) -> None:
+    """对增量扩充（ADDENDUM）、替代旧版（SUPERSEDES）或退修重投（revises_review_id）手稿，只读挂载母本并生成精确 Diff 摘要。"""
+    import difflib
+
+    parent_eid = str(rev["declared_parent_entry_id"] or "").strip() if "declared_parent_entry_id" in rev.keys() else ""
+    sup_ids: list[str] = []
+    if "declared_supersedes_json" in rev.keys() and rev["declared_supersedes_json"]:
+        try:
+            sup_ids = [str(x).strip() for x in json.loads(rev["declared_supersedes_json"] or "[]") if str(x).strip()]
+        except Exception:
+            sup_ids = []
+    revises_rid = str(rev["revises_review_id"] or "").strip() if "revises_review_id" in rev.keys() else ""
+
+    anchor_eid = parent_eid or (sup_ids[0] if sup_ids else "")
+    baseline_title = ""
+    baseline_text = ""
+    baseline_dir: Path | None = None
+
+    if anchor_eid:
+        prow = conn.execute(
+            "SELECT entry_id, title, body_proof_or_code_md, capsule_dir_abs_path FROM internal_research_ledger WHERE entry_id = ?",
+            (anchor_eid,),
+        ).fetchone()
+        if prow is not None:
+            baseline_title = f"母本馆藏 {prow['entry_id']}: {prow['title']}"
+            baseline_text = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(prow["body_proof_or_code_md"] or ""))
+            cpath = str(prow["capsule_dir_abs_path"] or "").strip()
+            if cpath and Path(cpath).is_dir():
+                baseline_dir = Path(cpath)
+    elif revises_rid:
+        rrow = conn.execute(
+            "SELECT review_id, manuscript_title, column_a_snapshot_md, artifact_snapshot_abs_path FROM review_queue WHERE review_id = ?",
+            (revises_rid,),
+        ).fetchone()
+        if rrow is not None:
+            baseline_title = f"前序退修审稿单 {rrow['review_id']}: {rrow['manuscript_title']}"
+            baseline_text = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(rrow["column_a_snapshot_md"] or ""))
+            spath = str(rrow["artifact_snapshot_abs_path"] or "").strip()
+            if spath and Path(spath).is_dir():
+                baseline_dir = Path(spath)
+
+    if not baseline_title and not baseline_text:
+        return
+
+    parent_dst = submission_dir / "parent_baseline_readonly"
+    parent_dst.mkdir(parents=True, exist_ok=True)
+    if baseline_dir is not None:
+        _copy_sanitized_tree(baseline_dir, parent_dst, sandbox_root=sandbox_dir, staged_files=staged_files)
+    else:
+        bfp = parent_dst / "baseline_paper.md"
+        bfp.write_text(baseline_text, encoding="utf-8")
+        staged_files.append(bfp.relative_to(sandbox_dir).as_posix())
+
+    cur_text = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(rev["column_a_snapshot_md"] or ""))
+    diff_lines = list(
+        difflib.unified_diff(
+            baseline_text.splitlines(),
+            cur_text.splitlines(),
+            fromfile="parent_baseline/paper.md",
+            tofile="submission/paper.md",
+            lineterm="",
+            n=2,
+        )
+    )
+    diff_preview = "\n".join(diff_lines[:220])
+    if len(diff_lines) > 220:
+        diff_preview += f"\n... (共 {len(diff_lines)} 行差异，已截断前 220 行)"
+    code_diff = str(rev["sanitized_code_diff_md"] or "").strip() if "sanitized_code_diff_md" in rev.keys() else ""
+    inc_md = (
+        f"# 增量审稿对照摘要 (INCREMENTAL_DIFF)\n\n"
+        f"- **对照基线**: {baseline_title}\n"
+        f"- **声明挂载母本 (`parent_entry_id`)**: `{parent_eid or 'None'}`\n"
+        f"- **声明取代旧条目 (`supersedes`)**: `{sup_ids}`\n"
+        f"- **审稿指引**: 母本已在馆经过盲审固化，本次请重点核验下方增量修改段与新增实验声称，无需重复重审母本未改部分。\n\n"
+        f"## 论文正文 Unified Diff\n\n```diff\n{diff_preview or '(正文无行级差异)'}\n```\n"
+        + (f"\n## 代码快照增量 Diff\n\n{code_diff[:3000]}\n" if code_diff else "")
+    )
+    diff_fp = submission_dir / "INCREMENTAL_DIFF.md"
+    diff_fp.write_text(inc_md, encoding="utf-8")
+    staged_files.append(diff_fp.relative_to(sandbox_dir).as_posix())
+
+
 def stage_blind_review_sandbox(
     conn: sqlite3.Connection,
     *,
@@ -348,8 +436,12 @@ def stage_blind_review_sandbox(
     # 4. 【补齐 1】脱敏引用前提 cited_premises_blind.json
     _stage_cited_premises_blind(conn, rev, submission_dir, sandbox_dir, staged_files)
 
-    # 5. 【补齐 2】本题活跃公开仪器只读副本 instruments_readonly/
+    # 5. 【补齐 2】本题活跃公开仪器只读副本 instruments_readonly/（附带 usage_manual_md 使用手册）
     _stage_readonly_instruments(conn, workspace_root, str(rev["question_id"]), submission_dir, sandbox_dir, staged_files)
+
+    # 5b. 【v0.3.4 增量审稿提速】若存在母本 L3（declared_parent_entry_id / declared_supersedes）或退修前序审稿单（revises_review_id），
+    # 自动只读挂载母本至 submission/parent_baseline_readonly/ 并生成 INCREMENTAL_DIFF.md！
+    _stage_parent_baseline_and_diff(conn, rev, submission_dir, sandbox_dir, staged_files)
 
     # 6. 【补齐 3】COMPOSITE_FULL_GOAL 挂载全部子篇完整不可变胶囊
     if rev["source_type"] == "COMPOSITE_FULL_GOAL":

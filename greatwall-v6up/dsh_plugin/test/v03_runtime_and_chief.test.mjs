@@ -290,7 +290,7 @@ test('v0.3-6: WaveConferenceRunner 四拍圆桌（封存伴随零写权唤醒 Ro
   })
   assert.equal(resFu.nextExpectedStatus, 'CHAIR_MODERATION')
   assert.equal(trace.length, 1)
-  assert.equal(trace[0].sessionId, 'gw-comp-node_a')
+  assert.equal(trace[0].sessionId, 'gw-comp-node_a-wc_q1_1')
 
   // 第 4 拍：原地 resume 同一主席会话签发三段式《研讨会公报》并归档
   trace.length = 0

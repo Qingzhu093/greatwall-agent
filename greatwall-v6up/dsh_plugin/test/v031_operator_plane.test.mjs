@@ -82,7 +82,7 @@ test('Stage 1 waits for the instrument check without awaiting its model turn', a
   const snap = { stage: 'STAGE1_PARSE0', parse0_signed: true, external_literature_count: 0 }
   assert.equal((await dispatchStage1Step(port, snap, null)).handled, true)
   assert.equal((await dispatchStage1Step(port, snap, null)).waitMs, 300)
-  assert.deepEqual(seen, ['stage1:works_check'])
+  assert.deepEqual(seen, ['stage1:works_check', 'stage1:external_surveyor'])
 })
 
 test('chief transcript pagination keeps surrogate pairs and omits reasoning blocks', async () => {

@@ -851,9 +851,20 @@ def run_calibration_suite(
                     art_path = alt
         elif inline_has_artifact:
             tmp_art_dir = tempfile.TemporaryDirectory(prefix="gw_cal_art_")
-            art_path = Path(tmp_art_dir.name) / f"{cid}.json"
-            art_path.write_text(json.dumps(inline_val, ensure_ascii=False), encoding="utf-8")
-            case_schema = "json_file"
+            if (
+                str(artifact_schema).strip().lower() == "python_run"
+                and isinstance(inline_val, dict)
+                and set(inline_val.keys()) <= {"code", "filename"}
+                and isinstance(inline_val.get("code"), str)
+            ):
+                # 防阴阳两张皮：若校准用例提供 {"code": "def run..."} 源码封装，强制走真实 Stage A -> Stage B 全链路！
+                art_path = Path(tmp_art_dir.name) / str(inline_val.get("filename") or f"{cid}.py")
+                art_path.write_text(inline_val["code"], encoding="utf-8")
+                case_schema = "python_run"
+            else:
+                art_path = Path(tmp_art_dir.name) / f"{cid}.json"
+                art_path.write_text(json.dumps(inline_val, ensure_ascii=False), encoding="utf-8")
+                case_schema = "json_file"
         else:
             art_path = Path("")
 

@@ -64,6 +64,7 @@ from .tools_internal_survey import (
     tool_get_internal_survey_report, tool_get_internal_survey_task,
     tool_publish_internal_survey_report, tool_request_internal_survey,
 )
+from .academic_search_engine import tool_query_academic_sources  # noqa: E402
 from .tools_library_roles import (  # noqa: E402
     tool_export_stage3_final_delivery,
     tool_get_chronicler_snapshot,
@@ -94,7 +95,7 @@ from .tools_works import (  # noqa: E402
     tool_upgrade_instrument_with_calibration,
 )
 
-SERVER_INFO = {"name": "greatwall-v6up-core", "version": "0.3.3"}
+SERVER_INFO = {"name": "greatwall-v6up-core", "version": "0.3.4-alpha.1"}
 PROTOCOL_VERSION = "2024-11-05"
 
 # 纯只读且无任何写库副作用的窄工具集合（排除写 FACT_LOG 的 get_library_entry 与挂载沙箱的 get_blind_manuscript / get_unblinded_manuscript_and_peers）
@@ -109,6 +110,7 @@ _PURE_READONLY_TOOLS: frozenset[str] = frozenset(
         "read_lineage_graph",
         "get_companion_context",
         "get_survey_requests",
+        "query_academic_sources",
         "get_chronicler_snapshot",
         "get_internal_survey_report",
         "get_internal_survey_task",
@@ -152,8 +154,9 @@ _TOOL_HANDLERS: dict[str, Any] = {
     "record_reflection_and_unlock_pull": tool_record_reflection_and_unlock_pull,
     "submit_node_handoff": tool_submit_node_handoff,
     "submit_conference_statement": tool_submit_conference_statement,
-    # external_surveyor (2)
+    # external_surveyor (3)
     "get_survey_requests": tool_get_survey_requests,
+    "query_academic_sources": tool_query_academic_sources,
     "publish_external_literature_card": tool_publish_external_literature_card,
     # library_chronicler & internal survey (6)
     "get_chronicler_snapshot": tool_get_chronicler_snapshot,
@@ -255,7 +258,7 @@ def dispatch_tool_call(
     if not isinstance(meta, dict):
         meta = {}
 
-    for spoof_k in ("workspace_root", "caller_role", "role", "session_id", "human_rpc_id", "human_message", "session_epoch_id", "bound_node_id", "bound_review_id", "bound_conference_id"):
+    for spoof_k in ("workspace_root", "caller_role", "role", "session_id", "human_rpc_id", "human_message", "session_epoch_id", "bound_node_id", "bound_review_id", "bound_conference_id", "_enforce_manual"):
         raw_args.pop(spoof_k, None)
 
     if host_meta is not None:
@@ -272,6 +275,8 @@ def dispatch_tool_call(
             "session_id": eff_sid,
             **raw_args,
         }
+        if name in ("register_question_instrument", "upgrade_instrument_with_calibration"):
+            base_kwargs["_enforce_manual"] = True
         if name in ("chief_operate", "chief_send_branch_note", "chief_seed_branch", "handback_to_chief"):
             base_kwargs["human_rpc_id"] = str((host_meta or {}).get("human_rpc_id") or "")
         if name == "handback_to_chief":
@@ -294,6 +299,10 @@ def dispatch_tool_call(
             if probe_paths["db_path"].is_file():
                 if needs_ws:
                     base_kwargs["workspace_root"] = eff_ws or str(probe_paths["data_dir"])
+                try:
+                    inspect.signature(fn).bind(conn=None, **base_kwargs)
+                except TypeError as sig_exc:
+                    return FailClosedError(ERR_INVALID_INPUT, f"参数签名不匹配 ({name}): {sig_exc}").to_dict()
                 return run_readonly_query(probe_paths["db_path"], lambda ro_conn: fn(conn=ro_conn, **base_kwargs))
 
         paths = resolve_storage_paths(eff_ws)
@@ -306,13 +315,15 @@ def dispatch_tool_call(
                 raise FailClosedError(ERR_STALE_EPOCH, "此会话属于旧纪元，请打开当前纪元的会话")
         if needs_ws:
             base_kwargs["workspace_root"] = eff_ws or str(paths["data_dir"])
+        try:
+            inspect.signature(fn).bind(conn=conn, **base_kwargs)
+        except TypeError as sig_exc:
+            return FailClosedError(ERR_INVALID_INPUT, f"参数签名不匹配 ({name}): {sig_exc}").to_dict()
         return fn(conn=conn, **base_kwargs)
     except RequestCancelledError as exc:
         return FailClosedError(ERR_LOCKED, f"请求已取消 ({name}): {exc}").to_dict()
     except FailClosedError as exc:
         return exc.to_dict()
-    except TypeError as exc:
-        return FailClosedError(ERR_INVALID_INPUT, f"参数签名不匹配 ({name}): {exc}").to_dict()
     except Exception as exc:
         return FailClosedError(ERR_INVALID_INPUT, f"执行异常 ({name}): {type(exc).__name__}: {exc}").to_dict()
     finally:

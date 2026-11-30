@@ -1,11 +1,11 @@
 # GreatWall Agent 后勤与谱系工程架构说明（Logistics & Lineage Engineering）
 
-> **适用版本**：GreatWall Agent `v0.3.3`  
-> **文档定位**：本文从零前提视角完整拆解 GreatWall Agent 的**后勤与谱系工程（Logistics & Lineage Engineering）**。本子系统直接管辖一线科研生产的两大核心机制：**① 多游标学派谱系树（Multi-Cursor Lineage Tree）**——将作为知识容器的“只追加学派树（Append-Only DAG）”与作为算力游标的“并发铲子配额（`slot_quota`）”解耦，支撑从 3 槽位精耕到 64 槽位大规模并发无冲突运行；**② 单代认知节律与双角色接力**——`explorer`（探索者）与 `lineage_companion`（伴随助手）如何按 `0% → 37% → 52% → 70%` 推进、如何严格切分日常态与参会态权限防止群体趋同，以及如何靠“探索者科研遗嘱 + 本树待挖前沿池（含 `gw_chief` 人工点穴）”优雅完成树内顺延、回溯分叉、`0%` 树内融合与独立论文投稿。
+> **适用版本**：GreatWall Agent `v0.3.4`  
+> **文档定位**：本文从零前提视角完整拆解 GreatWall Agent 的**后勤与谱系工程（Logistics & Lineage Engineering）**。本子系统直接管辖一线科研生产的两大核心机制：**① 多游标学派谱系树（Multi-Cursor Lineage Tree）**——将作为知识容器的“只追加学派树（Append-Only DAG）”与作为算力游标的“并发铲子配额（`slot_quota`）”解耦，坚守唯一无债守恒律 $\sum_{\text{ACTIVE}} k_i \le M$，并以**可逆休耕 `SET_TREE_SLOTS(k_i=0)`** 替代不可逆误杀；**② 单代认知节律与双角色接力**——`explorer`（探索者）与 `lineage_companion`（伴随助手）如何按 `0% → 37% → 52% → 70%` 推进、如何以**三层渐进 Pull（L0 骨架 $\to$ L1 过滤漫游 $\to$ L2 单点精读）**替代全表倾倒、如何严格切分日常态与参会态权限防止群体趋同，以及如何靠“探索者科研遗嘱 + 本树 Top-$K$ 有界前沿池（含 `gw_chief` 人工点穴）”优雅完成树内顺延、回溯分叉、`0%` 树内融合、Pull 驱动跨树融合与独立论文投稿。
 
 ---
 
-## 1. 后勤与谱系工程要根治哪六个真实痛点？
+## 1. 后勤与谱系工程要根治哪七个真实痛点？
 
 1. **“单链竹竿”与“一树一铲子”的扩展性死结**：旧架构把研究分支写死为不能回头的单链竹竿，一旦想换子方向就得找虚设的后勤总管新开分支抢全局槽位；而若限制每棵学派树只能有 1 把铲子，当算力扩展到大规模并发时，树内明明涌现出多条高价值分叉却只能排队挖到天荒地老。
 2. **同一棵树多把铲子并发时的信息矛盾、抢活撞车与看板串台**：若多把铲子共享可变目录、同时进 `0%` 盲抢同一条前沿线索、按旧 `branch_id` 盲取最新看板，或在祖先假设已被兄弟铲子证伪时浑然不知，就会互相覆盖文件、重复挖坑或空烧算力。
@@ -13,14 +13,20 @@
 4. **预设“嫡长子主脉”与“六级分诊屎山”的僵化绕路**：真实科研中往往不起眼的侧枝突然破局成为新重心，根本不存在事先钦定的“主脉”；旧版 `LEVEL_1~4B` 六级分诊把树内延续、代码修补、学术投稿与跨树保护搅成一锅粥，还用脆弱的 Python 字数/状态判断替代科学直觉。
 5. **交班记忆与论文起草抢字数、微观双角色权责不清**：若让 `70%` 交班框同时充当谱系笔记与投稿正文，或混淆“唯一有写文件权的探索者”与“只读质检员伴随助手”的分工，就会产出几百字空壳论文与残缺交班。
 6. **死树复活与单枝连坐整树漏洞**：若拓扑查询漏判休眠态或已归档树，刚被淘汰的死树会被误当“缺编”复活；反之，在多铲子树下，若单把铲子卡在引理上就把整棵树连坐封死，又会冤杀同树正在健康推进的兄弟树杈。
+7. **查询泥石流与清洗结构失稳**：第五轮实测开局 `<system-reminder>` 平均 `14.9KB`、伴随把 44 条死胡同直接粘成 8,100 字流水账；全树死胡同膨胀至 **`228` 条**（含大量瞬时 `ENV_FAILURE`），`OPEN` 前沿堆积 **`63` 条**（伴随把补表/贴文字排 `p=300` 压死真科学前沿 `p=200`，还往空目录塞入 3 行烂稿），`37%` P2P 问诊实际发生 **`0 / 38` 次**。**根治手法不是让 LLM 手填 ID 数组做垃圾回收**（极易填错触发 `ERR_NOT_FOUND`），而是用**底层只追加备查 + 顶层固定容量滚动覆写/有界队列**从数据结构上保证永远干净有界、零 GC 报错。
 
 ---
 
 ## 2. 核心拓扑：只追加学派谱系树（DAG） × 动态并发铲子（`slot_quota`）
 
-### 2.1 树是不可变知识容器，铲子是弹性算力游标
+### 2.1 树是不可变知识容器，铲子是弹性算力游标（唯一无债守恒律 + 可逆休耕）
 
-GreatWall 将每个子题下的探索空间组织为若干棵数学思想正交的**学派谱系树（`method_families`）**，每棵树分配一个可由《研讨会公报》或人类授权 `gw_chief` 动态调整的**并发铲子配额 `slot_quota = k_i`**（默认 $1 \sim 3$ 把，所有活跃树满足 $\sum k_i \le M$，其中 $M$ 为子题最大并发活跃铲子上限 `max_active_branches`）：
+GreatWall 将每个子题下的探索空间组织为若干棵数学思想正交的**学派谱系树（`method_families`）**，每棵树分配一个可由《研讨会公报》或人类授权 `gw_chief` 动态调整的**并发铲子配额 `slot_quota = k_i`**（默认 $1 \sim 3$ 把），并坚守以下四条流转铁律：
+
+1. **全院唯一无债主线守恒律 $\sum_{\text{ACTIVE}} k_i \le M$（任何时刻账本 100% 闭合）**，其中 $M$ 为子题最大并发活跃铲子上限 `max_active_branches`。**绝不允许“三层槽位池 + 孵化期豁免”式借高利贷**——一旦保护期归零并入主线池，$\sum k_i > M$ 将使账本天然处于非法超载违例态，直接死锁下波研讨会 Pre-flight 门禁，且多池计数极易漏算错算。
+2. **Parse 0 默认留白**：当子题常规上限 $M \ge 4$ 时，开局种子树默认分配 $M-1$ 席（如 3 棵树各 1 席），**天然保留 1 个机动席位**供首轮合体或新正交树零阻力点火（`OPEN_NEW_TREE` / `SPAWN_SYNTHESIS` 不再永远拿不到槽位）。
+3. **彻底解耦「休耕让槽 `SET_TREE_SLOTS(k_i=0)`」与「死刑归档 `ARCHIVE_FAMILY`」**：保护期 `protection_waves_left` 与新 `L3` 免死金牌**仅拦截不可逆的 `ARCHIVE_FAMILY`，绝不拦截 `SET_TREE_SLOTS(k_i=0)`**！边际收益低的老树可随时被置为 `slot_quota = 0` 进入**可逆休耕态**（保留全部历史资产、`L3` 与前沿池，后续波次随时可调回 $\ge 1$），当场释放真实配额给新树或合体树，零借贷、零到期爆炸。
+4. **主线探索与盲审退修物理隔离**：主线 `slot_quota` 专跑科学探索（`EXTEND / BACKTRACK_BRANCH / INTRA_MERGE / CROSS_TREE_SYNTHESIS`）；每棵活跃树仅保留 `alpha.2` 已验证的**按需盲审退修短槽**（至多 `+1` 席，仅当存在 `OPEN` 态 `REVISE_MANUSCRIPT` 时拉起，修完即归零，全院总并发统一受宿主 `max_concurrent_workers` 硬约束）。
 
 ```mermaid
 flowchart TB
@@ -28,29 +34,30 @@ flowchart TB
         N0["node_0 (已完成 · 不可变只读快照)"]
         N1["node_1 (已完成 · 不可变只读快照)"]
         N2["node_2 (已完成 · 死胡同已探明)"]
-        C1["🔨 活跃铲子 1: node_3\n独立目录 worktrees/node_3/\n原子预认领占坑: 攻克奇异边界引理"]
-        C2["🔨 活跃铲子 2: node_4 (自 node_0 回溯分叉 + 吸收 node_2 局部经验)\n独立目录 worktrees/node_4/\n原子预认领占坑: 测试对偶紧界构造"]
+        C1["活跃铲子 1: node_3 / 独立目录 worktrees/node_3/ / 原子预认领占坑: 攻克奇异边界引理"]
+        C2["活跃铲子 2: node_4 (自 node_0 回溯分叉 + 吸收 node_2 局部经验) / 独立目录 worktrees/node_4/ / 原子预认领占坑: 测试对偶紧界构造"]
         N0 --> N1 --> N2
         N1 --> C1
         N0 -->|"parent_node_id 精确回溯底座"| C2
         N2 -.->|"0% 树内融合边 (INTRA_TREE_MERGE)"| C2
     end
-    FRONTIER["本树待挖前沿池 (tree_frontier_leads)\n• OPEN: 修补退修稿 rev_04 / gw_chief 人工点穴 (priority=300)\n• CLAIMED by node_3 / node_4"]
+    FRONTIER["本树待挖前沿池 (tree_frontier_leads · Top-K=5 有界滚动窗口) / OPEN: 修补退修稿 rev_04 / gw_chief 人工点穴 (priority=300) / CLAIMED by node_3 / node_4 / 超出转 SUPERSEDED 归档"]
     TREE_A <--> FRONTIER
 ```
 
-### 2.2 四项并发工程原语：让树内 $k_i$ 把铲子零冲突协同
+### 2.2 五项并发工程原语：让树内 $k_i$ 把铲子零冲突协同
 
 1. **物理磁盘按节点独立隔离（永不共享可变 Worktree）**：树上每个已完成节点都是冻结在 `$PLUGIN_DATA/.../snapshots/<node_id>/` 的**不可变只读快照**；每把正在运行的活跃铲子都在自己专属的 `worktrees/<node_id>/` 目录中从选定的结构父节点（`anchor_node_id`）快照检出开工，多把铲子物理零写冲突。
 2. **单写者“原子预认领”+ 在途占坑声明（`active_claim_md`）防撞车**：
    - **杜绝并发 `0%` 抢同一任务**：调度器在拉起新节点 `PRE_SPAWN` **之前**，先在 Python 单写者事务内按 `(priority DESC, created_at ASC)` 将本树最高优的一条 `OPEN` 前沿点原子置为 `CLAIMED`，并将其 `goal_md` 预填入新节点的 `active_claim_md`；伴随助手在 `0%` 写完行前看板时可进一步精炼该占坑声明。因此哪怕两把铲子同一毫秒启动，也绝不会挑中同一子任务！
 3. **只追加不覆写（Append-Only DAG）**：任何铲子跑满 `70%` 封存交班时，仅向本树追加新完成节点、全树共享死胡同（`lineage_dead_ends`）与新发现的待挖前沿点（`tree_frontier_leads`），永不回头覆写历史节点。
 4. **共同祖先证伪实时预警便签**：若铲子 1 在探索中严格证伪了本树某个历史节点 `node_0` 的根基假设（伴随在登记死胡同时填写 `invalidates_ancestor_node_id = "node_0"`），内核在同一事务自动向同树所有挂在 `node_0` 子树下的在途兄弟铲子发送 `DELIVER_BRANCH_NOTE` 实时预警，让兄弟铲子当场知情止损。
+5. **温和缩编退场律硬化（`v0.3.4`）**：凡 `FINISH_CURRENT_HANDOFF` 缩编（无论节点是否因全局暂停短暂离开运行槽），一律只置 `DRAIN_AFTER_HANDOFF`——恢复后跑完本代 `70%` 封存自然退场；**物理禁止未经显式休眠指令将在途节点静默打入永冻 `HIBERNATED`**（第五轮曾有 5 把烧了 `78.6 万` Token 的在途铲子因此永久冻死）。
 
 ### 2.3 初始树冷启动与前沿池饥饿兜底规则（退役 `logistics_coordinator` 后的确定性闭环）
 
 1. **Stage 1 与新子题解锁时的初始树建档**：
-   - 立项阶段由人类与 `gw_chief` 在 `Parse 0`（`seed_families`）直接声明首批正交学派树与初始 `tree_frontier_leads(parse0_seed)`；
+   - 立项阶段由人类与 `gw_chief` 在 `Parse 0`（`seed_families`）直接声明首批正交学派树与初始 `tree_frontier_leads(parse0_seed)`，并按 §2.1 第 2 条默认留出 1 个机动席位；
    - 若后续子题（如 `Q2`）在 `Q1` 收敛解锁（或被 `gw_chief` 手动提前解锁）时尚无任何活跃学派树，内核自动触发一场 **0 参会末端的冷启动研讨会直入 `ADJUDICATING`**，由 `conference_chair` 依据 `Q2` 题面与外藏 `[R###]` 调用 `OPEN_NEW_TREE` 开辟首批正交树（人类亦可随时通过 `chief_seed_branch` 直接种树）。
 2. **前沿池少于配额时“宁缺毋滥”，漏填前沿时“自动顺延防断代”**：
    - 若某树配额 `slot_quota = 2`，但当前 `tree_frontier_leads` 中仅有 `1` 条 `OPEN` 任务（如新树刚起步仅有 1 个种子方向），第 2 把铲子**保持空闲不盲目硬凑派发**，待第 1 把铲子交班分化出多条分叉（或人类通过 `gw_chief` 注入新前沿）后自然补满；
@@ -58,30 +65,51 @@ flowchart TB
 
 ---
 
-## 3. 树形两层上下文拼接与「日常态 vs 参会态」权限隔离律
+## 3. 三层渐进 Pull 协议、树形两层上下文与「日常态 vs 参会态」权限隔离律
 
-### 3.1 树形结构下的两层家传记忆（从 `0%` 起对本树全通，严格按 `parent_node_id` 继承）
+### 3.1 全院统一三层 Pull × 8 角色专属视图矩阵（上下文组装主权归伴随）
 
-- **第一层：表面视图（Surface View — 恒定有界直注 `0%` 伴随）**
-  1. **结构父节点精确底座**：严格按本次选定的 `parent_node_id`（`anchor_node_id`）精确读取结构父节点的行前看板、A/B 栏事实与代码模块树（**严禁按历史兼容列 `branch_id` 盲取最新行，杜绝同树左右分叉看板串台**；若本次为 `0%` 树内融合，同时挂载同树兄弟供体只读路径 `.greatwall_intra_donors/<bro_node_id>/`）；
-  2. **全树全局近期动态与死胡同账本**：本树按时间最新封存的 `1–2` 个节点摘要、**全树共享的最近 12 条 `lineage_dead_ends` 明细**，以及当前同树在途兄弟铲子的 `active_claim_md` 占坑位置；
-  3. **本树待办与公报/总控指引**：本树已预认领的前沿目标与其余 `OPEN` 列表、本树自产手稿已审账单与未消费退修信，以及最新发给**本树的战略委任状 `latest_tree_mandate_md` 与挂载父节点收到的点名排雷备忘 `node_takeaways`**。
+**协议全院统一（L0 $\to$ L1 $\to$ L2），视图严格按角色分治（Role-Scoped Views）**——全院 `CONTRACTS_SCHEMA_VERSION = "0.3.4"` 注册表共 **8 角色 × 45 内核窄工具**（新增 `query_academic_sources`），物理根除“9 个核心只读 MCP 工具默认倾倒 `51KB–68KB` 全表 JSON、探索者查 2 次目录 + 1 次家谱即吞掉 `15.2 万` 字符”的查询泥石流：
+
+1. **L0 导航骨架层（硬上限 $\le 4\text{ KB}$）**：仅返回 ID、拓扑边、一句话定位（$\le 120$ 字）、状态/层级标记与计数；**物理禁止**在 L0 夹带任何长篇正文（`column_a_facts_md`、`will_md`、`scope_md`、全量 `tools/` JSON、全量历史工单）。
+2. **L1 过滤与关系漫游层**：统一支持 `limit`（默认 `10`，上限 `20`）+ `offset` 翻页、结构化过滤（默认置顶 `CORE`、折叠 `ADDENDUM`、隐藏 `SUPERSEDED`、支持 FTS5 `keyword`）及 **`related_to_entry_id` 1-hop 图谱漫游**（`query_library_catalog` / `read_lineage_graph`）。
+3. **L2 单点精读与物理挂载层**：选定精确目标后完整拉取单点正文、仪器手册（`get_library_entry(entry_id="INST:<instrument_id>")`）、代码或只读挂载胶囊（`mount_to_worktree=True`），**绝不电报截断核心推导**。
+
+| 角色（含阶段态） | L0 骨架视图（默认入口，$\le 4\text{ KB}$） | L1 过滤 / 关系漫游视图 | L2 单点精读 / 物理挂载视图 | 物理隔离禁区（内核硬拦截） |
+| :--- | :--- | :--- | :--- | :--- |
+| **`explorer`（`0–37%` 独思态）** | 极薄任务卡（伴随蒸馏看板 + 仪器一句话名录 + 本树 L0 拓扑骨架；合体初代另附双亲 L0 供体目录索引 `DONOR_INDEX.md`） | 本树历史节点列表与历史死胡同备查；外藏 `[R###]` 目录（仅 `TIER_1`）；**合体初代特许只读 Pull 双亲祖先链与禁区** | 本树单节点正文/遗嘱、**单台仪器使用手册**、单篇外藏 `[R###]`；**合体初代按需读取/挂载双亲供体快照文件与胶囊** | **禁看**：非供体他树谱系、他树 `obs`、全院未特许 `L3`、知识导览图 |
+| **`explorer`（`37%+` 解锁态）** | 同上 + 子题状态盘精要（主干 `L3` 计数、新仪器提示、最新公报要点） | 馆藏目录（置顶 `CORE`、折叠附页与已取代）、1-hop `epistemic_edges`、知识导览/专题综述目录、外藏目录 | 单篇 `L3` 正文 + **`CAPSULE_API.md`** + 胶囊挂载（`.greatwall_library/`）、单条附页、仪器手册、外藏深化结果 | **禁看**：他树未封存活跃工作树代码、隐藏校准集 `_hidden_calibrations/` |
+| **`lineage_companion`（伴随）** | 本树运营骨架（树委任状、同树占坑地图、有界前沿窗口、未消费盲审摘要、本树 $\le 10$ 条结构性禁区） | 本树祖先链、历史死胡同备查；`TIER_2` 馆藏查重（写稿引证、附页/取代声明）；参会态可见本场看板帖流索引 | 指定父节点事实栏/遗嘱、单篇完整盲审意见、`CAPSULE_API.md`、仪器手册、单条研讨会完整帖文 | **禁看**：他树在途草稿与私密轨迹、隐藏校准集；`PRE_SPAWN` 禁读全院导览图或他树主观路标 |
+| **`library_verifier`（盲审官）** | **Stage 1**：极简盲审单（绑定 `[Obs]`、沙箱路径、是否附带母本 Diff）<br>**Stage 2**：解盲对比索引（同题活跃 `CORE` `L3` 一句话清单、活跃悬赏缺口、生效口径） | **Stage 1**：**禁用全馆检索**<br>**Stage 2**：按关键词/关系查同题现有 `L3`，核定 `ADDENDUM` 归属与 `supersedes` 覆盖 | **Stage 1**：只读沙箱 `submission/`（手稿、母本快照与 Diff、观测快照、公开仪器源码与手册）<br>**Stage 2**：对照 `L3` 原文与历史退修账本 | **Stage 1 禁看**：作者节点/学派名、谱系史、全馆未引论文、研讨会公报；**全程禁看**：隐藏校准集与活跃 Worktree |
+| **`conference_chair`（主席）** | **极简三卡账本**（①各树波次演进轨迹与机制签名、②`52%` `UNTESTED` 赌注与外藏种子池、③折叠式结题成熟度摘要）+ 看板帖流索引 | 按树/议题筛选看板帖流、各树 `CORE` vs `ADDENDUM` 分布、知识导览图、判别器直测回执与仪器使用率 | 单条深度发言全文、关键 `L3` 原文、单个 `UNTESTED` 赌注原话、指定节点遗嘱 | 零写码权、零改树档案权、禁看隐藏校准集；默认不倾倒原始长日志 |
+| **`works_engineer`（工造司）** | 精简工程队列骨架（仅 `OPEN/IN_PROGRESS` 工单 + `UNHEALTHY` 熔断仪器 + `PENDING` 重评计数 + 仪器调用计数） | 按状态/子题/类型分页查历史工单、仪器历史版本、`obs` 报错样例 | 单张工单完整描述与待测节点冻结快照、单台仪器源码与现行手册、重评 Stage A 产物 | 默认不拉取全院 `L3` 论文长正文与研讨会辩论流（除非工单显式指向） |
+| **`library_chronicler`（编年史官）** | 子题编目状态盘（活跃 `CORE` `L3` 与附页拓扑、`epistemic_edges` 骨架、外藏索引、待办专题请求） | 按主题/学派/层级过滤馆藏条目 | 单篇 `L3` 原文与 `CAPSULE_API.md`、单张外藏卡、专题原始查询与绑定 `[Obs]` | **绝对零外网**；**零馆藏生死修改权**；禁读未审工作树；严禁输出路线指令 |
+| **`external_surveyor`（采编）** | 脱敏外部查新队列（首轮泛查 + 定向深化 `deepen_ref_id`）+ 已有外藏 `[R###]` 一句话目录 | 按关键词/阅读深度（`abstract_only` vs `deepened`）过滤已有外藏防重复抓 | 单张待深化外藏卡原文与需求背景、外部文献全文解析 | **最严单向隔离**：物理零权读取任何院内学派树、`L3`/`L2` 成果、`obs` 或节点代码 |
+| **`gw_chief`（参谋长）** | 轻量全局总览（自主档位、各子题与槽位实时占满/休耕态、活跃研讨会、待确认提案/事后审阅备忘、异常告警） | `chief_trace_entity` 强外键链式下钻、`chief_preview_impact` 零副作用预演 | `chief_read` UTF-16 分页精读任意单对象（契约、公报、手稿、胶囊、仪器手册、回执、实时动态） | 默认不自动倾倒长文档；严守 Plan-First 与宪章门禁，绝不代改探索代码 |
+
+**上下文组装主权收归伴随（去静态堆砌 + 真蒸馏）**：
+
+- **第一层：L0 骨架视图（恒定有界 $\le 4\text{ KB}$ 直注 `0%` 伴随）**
+  1. **宿主只注极薄元数据指针（$\le 2\text{ KB}$）**：节点身份、契约核心、仪器一句话名录与目录入口——**严禁倾倒全量 `inputs/` 目录树与 `tools/` JSON**；
+  2. **结构父节点精确底座**：严格按本次选定的 `parent_node_id`（`anchor_node_id`）精确读取结构父节点的行前看板、A/B 栏事实与代码模块树（**严禁按历史兼容列 `branch_id` 盲取最新行，杜绝同树左右分叉看板串台**；若本次为 `0%` 树内融合，同时挂载同树兄弟供体只读路径 `.greatwall_intra_donors/<bro_node_id>/`）；
+  3. **全树近期动态与自适应二层禁区索引**：本树按时间最新封存的 `1–2` 个节点摘要，以及 **自适应二层结构性禁区索引**（见 §5.1）——而**不是**流水账式死胡同全量粘贴；
+  4. **本树待办与公报/总控指引**：本树已预认领的前沿目标与其余 `OPEN` 列表（**Top-$K=5$ 有界窗口**）、本树自产手稿已审账单与未消费退修信，以及最新发给**本树的战略委任状 `latest_tree_mandate_md` 与挂载父节点收到的点名排雷备忘 `node_takeaways`**。
 - **第二层：深层谱系图谱（Deep Tree DAG — `0%` 起按需 Pull）**
-  - `read_lineage_graph` 从 **`0%` 起向探索者与伴随助手全面开放**，直接返回本树完整的节点拓扑图（含分叉边、`INTRA_TREE_MERGE` 树内融合边、剪枝标记 `is_pruned` 与各节点摘要），支持按 `target_node_id` 调阅本树任意历史祖先或兄弟节点的完整记录——服务端以硬件级租户锁死 `family_id == node.family_id`（跨树偷读立报 `ERR_AUTH`）。
+  - `read_lineage_graph` 从 **`0%` 起向探索者与伴随助手全面开放**（`view='tree'|'nodes'|'dead_ends'`，支持 `cluster_tag` 展开二层禁区明细、`limit/offset` 分页与 `target_node_id` 单点精读），服务端以硬件级租户锁死 `family_id == node.family_id`（跨树偷读立报 `ERR_AUTH`）；**唯一例外是 `TIER_2_SYN` 合体初代，特许只读 Pull 双亲谱系（见 §3.2）**。
 
 ### 3.2 严格切分「伴随日常态」与「伴随封存参会态」的跨树隔离真值表
 
 服务端以 **`briefing_sealed_at` 不可逆封存时间戳** 为物理分水岭，彻底根除跨树早泄趋同与时间套利：
 
 1. **日常态铁律（`briefing_sealed_at IS NULL`）**：只要伴随仍握有修改本树看板或交班档案的写权限，其跨树馆藏访问权就**严格绑定本节点是否已完成 `37%` 独立破题**！哪怕节点在 `<37%` 因异常中断或人工提前交班进入 `CRASH_RECOVERY / HANDOFF_70`，伴随写交班档案时也**绝不解锁外树正向 `L3`**；上一代预约但跨代才出炉的跨树专题综述同样延迟至本代 `37%` 呈递。
-2. **跨树合体新树初代（`gen == 1`）双角色同步豁免**：由研讨会 `SPAWN_SYNTHESIS` 或 `gw_chief` 新建的合体树，在其**初代种子节点（`generation == 1`）**中，**`lineage_companion`（`PRE_SPAWN`）与 `explorer`（`0%–37%`）同步归入 `TIER_2_SYN`**——不仅开放 `.greatwall_donors/` 双亲快照，也允许初代探索者在 `0%–37%` 直接查阅和挂载双亲关联 `L3` 胶囊的精确前提边界与附录代码完成嫁接；从 **`generation >= 2`** 起自动回归与纯血树完全一致的 `0–37%` 隔离律。
+2. **跨树合体新树初代（`gen == 1`）双角色同步豁免**：由研讨会 `SPAWN_SYNTHESIS` 或 `gw_chief` 新建的合体树，在其**初代种子节点（`generation == 1`）**中，**`lineage_companion`（`PRE_SPAWN`）与 `explorer`（`0%–37%`）同步归入 `TIER_2_SYN`**——不仅开放 `.greatwall_donors/` 双亲快照与 **`DONOR_INDEX.md` L0 供体导览索引**，也允许初代探索者在 `0%–37%` 直接查阅和挂载双亲关联 `L3` 胶囊的精确前提边界、`CAPSULE_API.md` 与附录代码完成嫁接；从 **`generation >= 2`** 起自动回归与纯血树完全一致的 `0–37%` 隔离律。
 3. **封存参会态铁律（`CONFERENCE_PARTICIPANT`）**：仅限 `briefing_sealed_at IS NOT NULL`（触发器 `trg_nodes_lock_sealed_handoff` 已永久焊死本节点 A/B 栏与 `explorer_will_md`）的前沿末端伴随进入；宿主在唤醒瞬间**物理卸载其全部 4 个写档案与发起综述工具**，仅挂载会议态只读查卷与发言工具集，实现 **100% 零回流污染**。
 
 | 角色 × 运行态 × 节点条件 | 权限档位 | 本树全量 DAG (`read_lineage_graph` 锁本树) | 外藏 `[R###]` | 跨树死路避坑雷达 `AVOIDANCE_RADAR` | 本树自产条目 & 显式 `requires` 前置 `L3` | 外树正向 `L3`、确定性状态盘、公报公开全文、跨树专题综述 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`explorer` · 纯血树（或合体树 `gen>=2`）`0%–37%`** | **`TIER_0`** | **允许** | **允许** | 锁（由伴随 `0%` 看板与 `37%` 问诊排雷） | 允许只读本节点显式 `requires` 前置 | **物理硬锁 (`ERR_LOCKED`)** |
 | **`lineage_companion` · 日常态未过 `37%`**（纯血树或合体树 `gen>=2` 的 `PRE_SPAWN` 及 `<37%` 提前/抢救交班） | **`TIER_1`** | **允许** | **允许** | **允许**（只剪死枝，不诱导正向趋同） | **允许**（含本树退修意见与声明前置） | **物理硬锁 (`ERR_LOCKED`)**（仅收本树公报委任状与点名排雷） |
-| **`lineage_companion` (`PRE_SPAWN`) & `explorer` (`0%–37%`) · 合体新树初代**（`SYNTHESIS` 且 `gen==1`） | **`TIER_2_SYN`** | **允许** | **允许** | **允许** | **允许** | **允许**（配合 `.greatwall_donors/DONOR_MANIFEST.md` 查阅双亲 `L3` 胶囊完成嫁接） |
+| **`lineage_companion` (`PRE_SPAWN`) & `explorer` (`0%–37%`) · 合体新树初代**（`SYNTHESIS` 且 `gen==1`） | **`TIER_2_SYN`** | **允许** | **允许** | **允许** | **允许** | **允许**（配合 `.greatwall_donors/DONOR_INDEX.md` 按需 Pull 双亲 `L3` 胶囊与未入胶囊底座模块完成嫁接） |
 | **`lineage_companion` · 日常态 `37% REFLECT_37` 及过 `37%` 后的 `HANDOFF_70`** | **`TIER_2`** | **允许** | **允许** | **允许** | **允许** | **允许**（`37%` 首次全馆排雷对比并解锁探索者；`70%` 核对投稿引用） |
 | **`explorer` · `37%–70%`**（`first_reflection_unlocked=1`） | **`TIER_2`** | **允许** | **允许** | **允许** | **允许** | **全面开放**（支持胶囊只读挂载 `.greatwall_library/<L3-ID>/` 与专题综述） |
 | **`lineage_companion` · 封存参会态 (`CONFERENCE_PARTICIPANT`)**（写工具物理卸载） | **`TIER_CONF`** | **允许** | **允许** | **允许** | **允许** | **全馆只读开放**（强制先查外树卷再挂帖，档案已锁零串味） |
@@ -92,24 +120,34 @@ flowchart TB
 
 每把活跃铲子对应一个有效上下文窗口 `W = min(360,000, 模型物理窗口)` 的无状态短会话：
 
-1. **`0% PRE_SPAWN`（确认预认领前沿点、树内 `0%` 融合与定额看板）**：
+1. **`0% PRE_SPAWN`（确认预认领前沿点、树内 `0%` 融合与蒸馏看板）**：
    - 内核已为本节点原子预认领 `tree_frontier_leads` 最高优任务（若带 `INTRA_MERGE` 同树兄弟节点，自动将兄弟不可变快照只读挂入 `<worktree>/.greatwall_intra_donors/<bro_node_id>/` 并在 `epistemic_edges` 写入合法的 `INTRA_TREE_MERGE` 边）；
-   - 伴随整合表面视图与按需拉取的本树 DAG，调用 `save_lineage_briefing` 写入五段式行前看板（**`<= 8,000` 字**）并确认 `active_claim_md`。
+   - **伴随掌握上下文组装主权**：宿主仅注 $\le 2\text{ KB}$ 极薄元数据指针，伴随聚焦任务蒸馏、无关旁支一律留指针按需 Pull，调用 `save_lineage_briefing` 写入五段式行前看板（**`<= 8,000` 字，归纳结构性禁区而非粘贴流水账**）并确认 `active_claim_md`。
 2. **`0%–37%` 先立己见独思期（约 `0–133k` tokens）**：在接触外树正向解法前，完全依凭本学派机制签名与本树两层记忆独立推演第一版数学架构或原型并获取初步观测。
-3. **`37%` 结构化外部专家元反思（`REFLECT_37`）**：水位跨过 `37%` 准时暂挂（无评测次数门槛）；伴随升级至 `TIER_2` 巡检全馆，从 **11 类元反思诊断目录（`C01–C11`，含 `C11_RESEARCH_TASTE` 科研品味拷问）** 对症挑 `1–2` 类开展 `<=2` 轮精简拷问（单轮 **`<= 1,500` 字**），恪守“三不给红线”，调用 `record_reflection_and_unlock_pull` 解锁探索者全馆权限。
+3. **`37%` 硬性真 P2P 苏格拉底问诊（`REFLECT_37`，两步状态锁）**：水位跨过 `37%` 准时暂挂（无评测次数门槛）；伴随升级至 `TIER_2` 巡检全馆，从 **11 类元反思诊断目录（`C01–C11`，含 `C11_RESEARCH_TASTE` 科研品味拷问）** 对症挑 `1–2` 类开展 `<=2` 轮精简拷问（单轮 **`<= 1,500` 字**），恪守“三不给红线”：
+   - **第一拍（强制）**：伴随首回合**仅提核心盲点质询**——**内核物理拦截首回合调 `record_reflection_and_unlock_pull`**，逼迫真问诊发生（`v0.3.3` 实测问诊率仅 `0 / 38` 的根源正是缺少此锁）；
+   - **第二拍（强制）**：探索者真实应答交锋（`1–2` 轮）；
+   - **收束**：伴随汇总共识并附**馆藏精准 Pull 指针**（而非倾倒全文），结论直注探索者上下文后解锁全馆权限；宿主前置清洗 `\r` 进度条垃圾，杜绝黑匣子混入控制字符。
 4. **`52%` 夜科学停码反思绿洲（`HOLIDAY_52`，约 `187k` tokens）**：宿主短时切只读锁（`<=2` 回合），按树去重随机抽取跨领域启发卡；探索者调用 `submit_holiday_bet` 提交三元组科学赌注后解锁写码。**防半途而废原则**：`52%–70%` 优先完成原主线收尾与 `papers/<slug>/` 整理，顺手做轻量探针检验赌注；需推倒重来的大想法如实标 `UNTESTED` 留入本树前沿池供下一把铲子在 `0%–37%` 专门深挖。
 
 ---
 
 ## 5. `70%` 双角色收官、多铲子粒度规则与防重投溯源闭环
 
-### 5.1 探索者与伴随助手的清晰接力分工（含长代次防膨胀与自动引用溯源）
+### 5.1 探索者与伴随助手的清晰接力分工（含自适应二层禁区索引与 Top-$K$ 有界前沿池）
 
 | 阶段 | 执行角色 | 职责与确定性工程保障 |
 | :--- | :--- | :--- |
-| **收尾前准备**<br>（`52%–70%` 可写态） | **`explorer`（探索者）** | 1. 完成主线推导/代码收口与正式观测 `[Obs-###]`；<br>2. **亲笔在 `<worktree>/papers/<slug>/` 起草自包含微型论文包**（`paper.md <=60,000字`、`appendix/` 代码、`supporting/` 数据）。<br>*(防重投标记：祖先已过审入馆的旧目录在检出时自动附带只读 `PUBLISHED_AS_<L3-ID>.json`，一目了然区分已发旧稿与在写新稿！)* |
+| **收尾前准备**<br>（`52%–70%` 可写态） | **`explorer`（探索者）** | 1. 完成主线推导/代码收口与正式观测 `[Obs-###]`；<br>2. **亲笔在 `<worktree>/papers/<slug>/` 起草自包含微型论文包**（`paper.md <=60,000字`、含代码则必须写 `CAPSULE_API.md <=500字`、`appendix/` 代码、`supporting/` 数据）。<br>*(防重投标记：祖先已过审入馆的旧目录在检出时自动附带只读 `PUBLISHED_AS_<L3-ID>.json`，一目了然区分已发旧稿与在写新稿！)* |
 | **步骤 1：只读撰写科研遗嘱**<br>（达 `70%` 或提前交班） | **`explorer`（探索者）** | Worktree 切只读，探索者亲笔撰写高权重**科研遗嘱（`explorer_will_md`）**：总结得失、指明可送审的 `papers/<slug>/`、交代 `52%` 赌注实测情况，并明确提出下一步树内演化建议（顺延、回溯分叉、`0%` 树内融合、修退修稿、本树杈卡引理挂起或本树杈收兵）。落库后探索者退场。 |
-| **步骤 2：审计封存、前沿池更新与异步送审** | **`lineage_companion`（伴随助手）** | 只读核查磁盘源码与 `[Obs-###]`，调用 `submit_node_handoff` 原子完成：<br>1. **受控全保真快照归档**：保留入口文件、`tools/`、`papers/` 及文本类 `runs/` 摘要（单节点 `runs/` 总计 **`<= 5 MB`**，防十代快照膨胀）；<br>2. **真伪分栏与永久加锁**：实证入 A 栏、未测入 B 栏（总长 **`<= 8,000` 字**，`mechanism_summary <= 200` 字），激活 `trg_nodes_lock_sealed_handoff` 同步锁死 A/B 栏与 `explorer_will_md`；<br>3. **登记 `52%` 赌注结局**（`CONFIRMED / FALSIFIED / UNTESTED`）、全树死胡同（支持 `invalidates_ancestor_node_id` 预警兄弟铲子）、确认已处理退修单（`acknowledged_review_ids`）及可选题面歧义告警（`ambiguous_spec_alert_md`）；<br>4. **执行下方正交双决定**（见 5.2 节）。 |
+| **步骤 2：审计封存、有界清洗与异步送审** | **`lineage_companion`（伴随助手）** | 只读核查磁盘源码与 `[Obs-###]`，调用 `submit_node_handoff` 原子完成：<br>1. **受控全保真快照归档**：保留入口文件、`tools/`、`papers/` 及文本类 `runs/` 摘要（单节点 `runs/` 总计 **`<= 5 MB`**，防十代快照膨胀）；<br>2. **真伪分栏与永久加锁**：实证入 A 栏、未测入 B 栏（总长 **`<= 8,000` 字**，`mechanism_summary <= 200` 字），激活 `trg_nodes_lock_sealed_handoff` 同步锁死 A/B 栏与 `explorer_will_md`；<br>3. **有界清洗写入**：登记 `52%` 赌注结局（`CONFIRMED / FALSIFIED / UNTESTED`）、**带 `cluster_tag` 的结构性死胡同**（瞬时 `ENV_FAILURE` 与当场修好的低级语法错物理禁入，支持 `invalidates_ancestor_node_id` 预警兄弟铲子）、**Top-$K=5$ 有界前沿池**、确认已处理退修单（`acknowledged_review_ids`）及可选题面歧义告警（`ambiguous_spec_alert_md`）；<br>4. **堵死空目录裸投**：正式手稿必须指向完整实存的 `papers/<slug>/` 目录；<br>5. **执行下方正交双决定**（见 5.2 节）。 |
+
+**两条 O(1) 有界清洗结构（`v0.3.4`）**：
+
+1. **自适应二层结构性禁区索引（Two-Level Dynamic Taboo Index）**：
+   - **入口去噪**：瞬时 `ENV_FAILURE` 与当场修好的低级语法错**物理禁入全树死胡同表**；入库的真实结构性死胡同必须挂载主题簇标签 `cluster_tag`（优先复用本树既有簇，新机制维度可建新簇）与簇一句话总纲；
+   - **动态一转二**：当全树死胡同总数 $\le 8$ 条时 L0 直接平铺展示；一旦 $> 8$ 条，L0 自动切换为 **第一层《禁区主题簇目录》**（每簇仅展示 `cluster_tag` + 一句话总纲警示 + 条目数 + 最新代次，恒定 $< 1.5\text{ KB}$），伴随与探索者按当前子任务通过 L1 `read_lineage_graph(view="dead_ends", cluster_tag="...")` 按需展开**第二层簇内完整死胡同明细**——哪怕跑 100 代积累 80 条真教训也零遗忘、零悬空指针。
+2. **前沿池有界窗口（Top-$K$ Bounded Queue）**：伴随自拟主线前沿（仅限 `EXTEND / BACKTRACK_BRANCH / INTRA_MERGE`，**物理禁填文书补丁杂务**）实行**树级滚动窗口（每树仅保留最高优/最新 `K=5` 条 `OPEN`，超出自动转 `SUPERSEDED` 归档）**；人类/研讨会钦定前沿与盲审 `REVISE_MANUSCRIPT` 独立豁免保护。**禁止 LLM 手填 `retire_lead_ids` 数组做垃圾回收**——从数据结构上根除 `ERR_NOT_FOUND` 与陈年条目残留。
 
 ### 5.2 正交双决定与多铲子树下的「单树杈 vs 整棵树」精确粒度律
 
@@ -118,10 +156,10 @@ flowchart TB
    - **`WAIT_FOR_LEMMA`（当前树杈卡在定理级缺失引理）**：将剥离私有叙事的纯命题契约挂入 `open_lemma_gaps(LOAD_BEARING, blocked_node_id=当前节点)`，**仅挂起当前这条树杈**！释放出的这把铲子优先转去认领本树 `tree_frontier_leads` 中其他 `OPEN` 前沿点继续干活；**唯有当本树既无其他在途活跃铲子、也无其他 `OPEN` 前沿点时**，整棵树 `method_families.family_status` 才转为 `BLOCKED` 零算力等待（任一核心 `L3` 勾选 `fulfilled_gap_ids` 或 `gw_chief` 清理缺口即自动恢复 `ACTIVE` 并唤醒该树杈）。
    - **`CONCLUDE`（当前树杈收兵结案）**：当前子方向已证死（同步提交不可能证明/反例论文包）或挖尽，**仅终结当前树杈不再衍生子节点**；同样**唯有当本树已无其他在途活跃铲子且无剩余 `OPEN` 前沿点时**，整棵树 `family_status` 才体面归约为 `ARCHIVED` 并释放全部配额。
 2. **决定 B：独立异步学术投稿（`manuscript_submissions`，`0 ~ N` 篇）**
-   - 只要本节点准备好了够格的 `papers/<slug>/` 论文包，一律切出不可变快照异步投递 `review_queue`（拦截对内容 SHA-256 未改动的已审结旧 `paper_dir` 重复盲投）；
+   - 只要本节点准备好了够格的 `papers/<slug>/` 论文包，一律切出不可变快照异步投递 `review_queue`（拦截对内容 SHA-256 未改动的已审结旧 `paper_dir` 重复盲投）；若本稿是附页或升版，**可同步声明 `parent_entry_id`（附页归属）或 `supersedes_entry_ids`（旧版取代）**，由盲审官在 Stage 2 解盲终判时核实并同事务原子落库；
    - **挂载胶囊自动溯源防漏引**：凡本节点通过 `get_library_entry(mount_to_worktree=True)` 挂载过的馆藏胶囊（`MOUNTED_CAPSULE` 边），内核在打包送审时**自动将其 `<L3-ID>` 并入该稿件的待核查引用集**，确保引用的外部代码与定理前提在盲审 Stage 1/2 100% 接受核验；
    - 原树绝不因投稿而冻结；退修信按 `family_id` 挂回本树待办池供空闲铲子回跳修补或显式放弃。
 
 ### 5.3 防死树复活与宏观波次计数器联动
-- [`snapshot_queries.py`](../../greatwall-v6up/core_python/mcp_server/control_plane/snapshot_queries.py) 严格过滤 `control_state IN ('HIBERNATED', 'DRAIN_AFTER_TURN')`、`is_pruned = 1` 的剪除废枝与 `family_status = 'ARCHIVED'`（`slot_quota = 0`）的归档死树。
+- [`snapshot_queries.py`](../../greatwall-v6up/core_python/mcp_server/control_plane/snapshot_queries.py) 严格过滤 `control_state IN ('HIBERNATED', 'DRAIN_AFTER_HANDOFF')`、`is_pruned = 1` 的剪除废枝与 `family_status = 'ARCHIVED'`（`slot_quota = 0`）的归档死树；**注意 `slot_quota = 0` 但 `family_status = 'ACTIVE'` 的树属“可逆休耕态”，仍保有 `L3` 免死资格与前沿池，绝不按死树处理。**
 - 每次节点封存将 `completed_nodes_since_last_conference` 加 1；达到波次阈值 `max(2, 当前活跃总铲子数 * 2)` 即原子触发宏观脉冲研讨会，并在研讨会进行期间暂停本子题新 `SPAWN_PAIR` 派发以保持会议账本稳定。

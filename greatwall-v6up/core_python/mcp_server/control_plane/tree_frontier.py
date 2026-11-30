@@ -1,21 +1,13 @@
-"""控制面子域（v0.3.3）：多游标学派谱系树、前沿池原子预认领、五级查馆隔离与祖先证伪实时预警。
-
-核心职责：
-1. Parse 0 `seed_families_json` 幂等建树与首把铲子拉起（零依赖已退役的 logistics_coordinator）；
-2. 单写者事务内原子预认领 `tree_frontier_leads` 最高优 `OPEN` 前沿 -> `CLAIMED` -> 创建独占 `worktrees/<node_id>/`；
-3. 按节点创建独立工作树，挂载祖先快照、`PUBLISHED_AS_<L3-ID>.json` 防重投标记、`.greatwall_intra_donors/`（0% 树内融合）与 `.greatwall_donors/`（跨树合体）；
-4. 五级查馆隔离权限统一判定 `_resolve_library_access_tier`（TIER_0 / TIER_1 / TIER_2_SYN / TIER_2 / TIER_CONF / TIER_VERIFIER_STAGE2）；
-5. 祖先证伪实时预警传播（向同树所有在途后代铲子注入高优提醒）。
-"""
+"""控制面子域（v0.3.4）：多游标学派谱系树、Top-K 有界前沿池、前置条件硬校验、六级查馆隔离与祖先证伪实时预警。"""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
+import stat
 import uuid
 from pathlib import Path
 from typing import Any
@@ -29,17 +21,35 @@ from ..db_schema import (
     ERR_LOCKED,
     ERR_NOT_FOUND,
     FailClosedError,
-    resolve_storage_paths,
     rw_immediate_tx,
     utc_now_iso,
 )
-from ..mcp_core_helpers import record_fact_edge
+from ..mcp_core_helpers import load_runtime_config, record_fact_edge
 from .effects_outbox import enqueue_runtime_effect
 from .subproblem_locks import get_subproblem_active_spec_revision
-from .workspace_sync import (
-    sync_approved_public_inputs,
-    sync_public_instruments_and_skills_to_worktree,
+from .tree_worktree_prep import (
+    _copy_dir_clean,
+    _set_tree_readonly,
+    prepare_node_worktree as _prepare_node_worktree,
+    write_published_markers_to_worktree,
 )
+
+__all__ = [
+    "add_frontier_lead",
+    "count_active_chore_shovels_in_family",
+    "count_active_shovels_in_family",
+    "count_active_shovels_in_question",
+    "ensure_parse0_seed_trees",
+    "has_active_wave_conference",
+    "propagate_ancestor_invalidation_alerts",
+    "reconcile_tree_frontier_spawns",
+    "resolve_library_access_tier",
+    "spawn_node_for_frontier_lead",
+    "write_published_markers_to_worktree",
+]
+
+_COMPANION_OPEN_LEAD_WINDOW_CAP = 5
+_PURE_PACKAGING_RE = re.compile(r"^(?:仅|只)?(?:粘贴|补齐表\s*\d+|重打包|修改摘要措辞|不做新实验|别做新实验)")
 
 
 def _slugify_id(raw: str, prefix: str = "fam") -> str:
@@ -47,96 +57,6 @@ def _slugify_id(raw: str, prefix: str = "fam") -> str:
     if not cleaned:
         return f"{prefix}_{uuid.uuid4().hex[:8]}"
     return cleaned[:48]
-
-
-def _set_tree_readonly(root: Path) -> None:
-    if not root.exists():
-        return
-    for p in root.rglob("*"):
-        try:
-            if p.is_file():
-                os.chmod(p, 0o444)
-        except OSError:
-            pass
-
-
-def _copy_dir_clean(src: Path, dst: Path, *, skip_names: frozenset[str] = frozenset()) -> None:
-    if not src.is_dir():
-        return
-    dst.mkdir(parents=True, exist_ok=True)
-    for item in src.iterdir():
-        if item.name in skip_names or item.name in (".git", "__pycache__", ".venv", "venv", "node_modules"):
-            continue
-        target = dst / item.name
-        if item.is_dir():
-            shutil.copytree(
-                item,
-                target,
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"),
-                dirs_exist_ok=True,
-            )
-        elif item.is_file():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, target)
-
-
-def write_published_markers_to_worktree(
-    conn: sqlite3.Connection,
-    family_id: str,
-    worktree_path: Path,
-) -> list[str]:
-    """为本树历史上已录用 L3 的 `papers/<slug>/` 写入只读标记 `PUBLISHED_AS_<L3-ID>.json`，拦截未改动重投。"""
-    if not family_id or not worktree_path.is_dir():
-        return []
-    rows = conn.execute(
-        """
-        SELECT l.entry_id, l.verified_review_id, r.manuscript_dir_rel_path, r.manuscript_title
-        FROM internal_research_ledger l
-        JOIN review_queue r ON r.review_id = l.verified_review_id
-        WHERE l.ledger_type = 'L3_VERIFIED'
-          AND l.is_active = 1
-          AND l.author_family_id = ?
-          AND COALESCE(r.manuscript_dir_rel_path, '') != ''
-        """,
-        (family_id,),
-    ).fetchall()
-    written: list[str] = []
-    for r in rows:
-        rel_dir = str(r["manuscript_dir_rel_path"] or "").strip().strip("/").replace("\\", "/")
-        if not rel_dir:
-            continue
-        target_dir = worktree_path / rel_dir
-        if not target_dir.is_dir():
-            continue
-        paper_fp = target_dir / "paper.md"
-        paper_sha = ""
-        if paper_fp.is_file():
-            paper_sha = hashlib.sha256(paper_fp.read_bytes()).hexdigest()
-        marker_name = f"PUBLISHED_AS_{r['entry_id']}.json"
-        marker_fp = target_dir / marker_name
-        try:
-            if marker_fp.exists():
-                os.chmod(marker_fp, 0o644)
-            marker_fp.write_text(
-                json.dumps(
-                    {
-                        "entry_id": str(r["entry_id"]),
-                        "review_id": str(r["verified_review_id"] or ""),
-                        "title": str(r["manuscript_title"] or ""),
-                        "manuscript_dir_rel_path": rel_dir,
-                        "paper_md_sha256": paper_sha,
-                        "note": "该论文目录已通过盲审录用为 L3；严禁未实质修改即重复投稿，如需撰写新成果请新建 papers/<new_slug>/ 目录。",
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-            os.chmod(marker_fp, 0o444)
-            written.append(f"{rel_dir}/{marker_name}")
-        except OSError:
-            continue
-    return written
 
 
 def add_frontier_lead(
@@ -151,9 +71,10 @@ def add_frontier_lead(
     anchor_node_id: str | None = None,
     secondary_node_ids: list[str] | None = None,
     target_review_id: str | None = None,
+    requires: list[str] | None = None,
     priority: int = 100,
 ) -> dict[str, Any]:
-    """向学派树 `tree_frontier_leads` 写入一条标准化待挖前沿（要求调用方已在事务中或自行包装事务）。"""
+    """向学派树 `tree_frontier_leads` 写入待挖前沿；伴随自拟普通前沿实行每树 Top-5 有界滚动窗口。"""
     kind_u = str(lead_kind or "EXTEND").strip().upper()
     if kind_u not in ALLOWED_LEAD_KINDS:
         raise FailClosedError(ERR_INVALID_INPUT, f"非法 lead_kind={lead_kind!r}，允许值: {sorted(ALLOWED_LEAD_KINDS)}")
@@ -163,12 +84,17 @@ def add_frontier_lead(
     clean_goal = str(goal_md or "").strip()
     if not clean_goal:
         raise FailClosedError(ERR_INVALID_INPUT, "前沿目标 goal_md 不能为空")
+    if src_l == "companion" and kind_u != "REVISE_MANUSCRIPT" and _PURE_PACKAGING_RE.search(clean_goal):
+        raise FailClosedError(
+            ERR_INVALID_INPUT,
+            "主线探索前沿禁止提交纯文书粘贴/禁止实验类杂务（退修请显式使用 lead_kind='REVISE_MANUSCRIPT'）",
+        )
 
     sec_ids = [str(x).strip() for x in (secondary_node_ids or []) if str(x).strip()]
+    clean_reqs = [str(r).strip() for r in (requires or []) if str(r).strip()]
     if kind_u == "INTRA_MERGE":
         if not anchor_node_id or not sec_ids:
             raise FailClosedError(ERR_INVALID_INPUT, "INTRA_MERGE 必须同时指定 anchor_node_id 与非空 secondary_node_ids")
-        # 校验所有融合节点确属同一棵学派树（0% 树内融合严禁跨树偷渡）
         for nid in [anchor_node_id, *sec_ids]:
             nrow = conn.execute("SELECT family_id FROM lineage_nodes WHERE node_id = ?", (nid,)).fetchone()
             if nrow is None or str(nrow["family_id"] or "") != str(family_id):
@@ -180,9 +106,9 @@ def add_frontier_lead(
         """
         INSERT INTO tree_frontier_leads(
             lead_id, question_id, family_id, source_node_id, created_by_source,
-            lead_kind, anchor_node_id, secondary_node_ids_json, target_review_id,
+            lead_kind, anchor_node_id, secondary_node_ids_json, target_review_id, requires_json,
             goal_md, priority, status, claimed_by_node_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, ?)
         """,
         (
             lead_id,
@@ -194,12 +120,32 @@ def add_frontier_lead(
             anchor_node_id,
             json.dumps(sec_ids, ensure_ascii=False),
             target_review_id,
+            json.dumps(clean_reqs, ensure_ascii=False),
             clean_goal[:4000],
             int(priority),
             now,
             now,
         ),
     )
+
+    # CHG-04：伴随自拟主线前沿执行树级 Top-5 有界滚动窗口，超出自动转 SUPERSEDED（防陈年队列堆积）
+    if src_l == "companion" and kind_u != "REVISE_MANUSCRIPT":
+        overflow_rows = conn.execute(
+            """
+            SELECT lead_id FROM tree_frontier_leads
+            WHERE family_id = ? AND status = 'OPEN'
+              AND created_by_source = 'companion' AND lead_kind != 'REVISE_MANUSCRIPT'
+            ORDER BY priority DESC, created_at DESC
+            LIMIT -1 OFFSET ?
+            """,
+            (str(family_id), _COMPANION_OPEN_LEAD_WINDOW_CAP),
+        ).fetchall()
+        for orow in overflow_rows:
+            conn.execute(
+                "UPDATE tree_frontier_leads SET status = 'SUPERSEDED', updated_at = ? WHERE lead_id = ?",
+                (now, str(orow["lead_id"])),
+            )
+
     return {
         "lead_id": lead_id,
         "question_id": str(question_id),
@@ -208,116 +154,10 @@ def add_frontier_lead(
         "anchor_node_id": anchor_node_id,
         "secondary_node_ids": sec_ids,
         "target_review_id": target_review_id,
+        "requires": clean_reqs,
         "priority": int(priority),
         "status": "OPEN",
     }
-
-
-def _prepare_node_worktree(
-    conn: sqlite3.Connection,
-    *,
-    workspace_root: str,
-    node_id: str,
-    question_id: str,
-    family_row: sqlite3.Row,
-    anchor_node: sqlite3.Row | None,
-    secondary_intra_ids: list[str],
-    cross_donor_ids: list[str],
-    blueprint_md: str = "",
-) -> Path:
-    """为单个活跃节点创建物理独占工作树 `worktrees/<node_id>/` 并同步只读材料与供体。"""
-    ws = Path(os.path.realpath(workspace_root or os.getcwd()))
-    wt_dir = ws / "worktrees" / node_id
-    wt_dir.mkdir(parents=True, exist_ok=True)
-    (wt_dir / "tools").mkdir(parents=True, exist_ok=True)
-    (wt_dir / "papers").mkdir(parents=True, exist_ok=True)
-    (wt_dir / "runs").mkdir(parents=True, exist_ok=True)
-
-    # 1. 继承锚点父节点的代码底座（优先 retained_snapshot_abs_path，其次父工作树）
-    if anchor_node is not None:
-        snap_p = str(anchor_node["retained_snapshot_abs_path"] or "").strip()
-        parent_wt = str(anchor_node["worktree_abs_path"] or "").strip()
-        src_base = Path(snap_p) if (snap_p and Path(snap_p).is_dir()) else (Path(parent_wt) if (parent_wt and Path(parent_wt).is_dir()) else None)
-        if src_base is not None:
-            _copy_dir_clean(
-                src_base,
-                wt_dir,
-                skip_names=frozenset({"inputs", ".greatwall_donors", ".greatwall_intra_donors", ".greatwall_library"}),
-            )
-
-    # 2. 为本树已过审 L3 的旧论文目录写只读防重投标记
-    write_published_markers_to_worktree(conn, str(family_row["family_id"]), wt_dir)
-
-    # 3. 0% 树内融合：只读挂载同树兄弟节点快照至 .greatwall_intra_donors/<sibling_node_id>/
-    if secondary_intra_ids:
-        intra_root = wt_dir / ".greatwall_intra_donors"
-        intra_root.mkdir(parents=True, exist_ok=True)
-        for sid in secondary_intra_ids:
-            srow = conn.execute(
-                "SELECT node_id, retained_snapshot_abs_path, worktree_abs_path, mechanism_summary, column_a_facts_md FROM lineage_nodes WHERE node_id = ?",
-                (sid,),
-            ).fetchone()
-            if srow is None:
-                continue
-            src_s = str(srow["retained_snapshot_abs_path"] or "").strip()
-            if not src_s or not Path(src_s).is_dir():
-                src_s = str(srow["worktree_abs_path"] or "").strip()
-            dst_s = intra_root / sid
-            dst_s.mkdir(parents=True, exist_ok=True)
-            if src_s and Path(src_s).is_dir():
-                _copy_dir_clean(
-                    Path(src_s),
-                    dst_s,
-                    skip_names=frozenset({"inputs", ".greatwall_donors", ".greatwall_intra_donors", ".greatwall_library"}),
-                )
-            (dst_s / "SIBLING_SUMMARY.md").write_text(
-                f"# 同树兄弟供体 {sid}\n\n## 核心机制\n{srow['mechanism_summary'] or ''}\n\n## A栏事实\n{srow['column_a_facts_md'] or ''}\n",
-                encoding="utf-8",
-            )
-            _set_tree_readonly(dst_s)
-
-    # 4. 跨树合体（SYNTHESIS gen==1）：挂载双亲供体源码至 .greatwall_donors/
-    if cross_donor_ids:
-        donors_root = wt_dir / ".greatwall_donors"
-        donors_root.mkdir(parents=True, exist_ok=True)
-        manifest_lines = ["# Cross-Tree Synthesis Donor Manifest\n"]
-        for did in cross_donor_ids:
-            drow = conn.execute(
-                "SELECT node_id, family_id, retained_snapshot_abs_path, worktree_abs_path, mechanism_summary, column_a_facts_md FROM lineage_nodes WHERE node_id = ?",
-                (did,),
-            ).fetchone()
-            if drow is None:
-                continue
-            src_d = str(drow["retained_snapshot_abs_path"] or "").strip()
-            if not src_d or not Path(src_d).is_dir():
-                src_d = str(drow["worktree_abs_path"] or "").strip()
-            dst_d = donors_root / did
-            dst_d.mkdir(parents=True, exist_ok=True)
-            if src_d and Path(src_d).is_dir():
-                _copy_dir_clean(
-                    Path(src_d),
-                    dst_d,
-                    skip_names=frozenset({"inputs", ".greatwall_donors", ".greatwall_intra_donors", ".greatwall_library"}),
-                )
-            manifest_lines.append(
-                f"## Donor `{did}` (family `{drow['family_id']}`)\n- Mechanism: {drow['mechanism_summary'] or ''}\n"
-            )
-            _set_tree_readonly(dst_d)
-        (donors_root / "DONOR_MANIFEST.md").write_text("\n".join(manifest_lines), encoding="utf-8")
-
-    # 5. 同步公开题面/生效裁决与活跃科研仪器
-    p0 = conn.execute("SELECT shared_inputs_json FROM parse0_contract WHERE contract_id = 'active'").fetchone()
-    shared_rels = json.loads(p0["shared_inputs_json"] or "[]") if p0 else []
-    q_rev = get_subproblem_active_spec_revision(conn, question_id)
-    sync_approved_public_inputs(str(ws), wt_dir, shared_rels, spec_revision=q_rev, question_id=question_id)
-    sync_public_instruments_and_skills_to_worktree(conn, str(ws), wt_dir)
-
-    if blueprint_md.strip():
-        inputs_dir = wt_dir / "inputs"
-        inputs_dir.mkdir(parents=True, exist_ok=True)
-        (inputs_dir / "human_seed_blueprint.md").write_text(blueprint_md.strip(), encoding="utf-8")
-
-    return wt_dir
 
 
 def spawn_node_for_frontier_lead(
@@ -331,136 +171,140 @@ def spawn_node_for_frontier_lead(
 ) -> dict[str, Any]:
     """单写者事务内原子预认领指定 `OPEN` 前沿点 -> `CLAIMED`，创建独占节点工作树并入队 `SPAWN_PAIR`。"""
     now = utc_now_iso()
-    with rw_immediate_tx(conn):
-        lead = conn.execute(
-            "SELECT * FROM tree_frontier_leads WHERE lead_id = ? AND status = 'OPEN'",
-            (lead_id,),
-        ).fetchone()
-        if lead is None:
-            raise FailClosedError(ERR_CONFLICT, f"前沿任务 {lead_id!r} 不存在或已被其他铲子认领")
+    wt_dir: Path | None = None
+    try:
+        with rw_immediate_tx(conn):
+            lead = conn.execute(
+                "SELECT * FROM tree_frontier_leads WHERE lead_id = ? AND status = 'OPEN'",
+                (lead_id,),
+            ).fetchone()
+            if lead is None:
+                raise FailClosedError(ERR_CONFLICT, f"前沿任务 {lead_id!r} 不存在或已被其他铲子认领")
 
-        qid = str(lead["question_id"])
-        fid = str(lead["family_id"])
-        fam = conn.execute("SELECT * FROM method_families WHERE family_id = ?", (fid,)).fetchone()
-        if fam is None:
-            raise FailClosedError(ERR_NOT_FOUND, f"学派树 {fid!r} 不存在")
-        if str(fam["family_status"]) != "ACTIVE":
-            raise FailClosedError(ERR_LOCKED, f"学派树 {fid!r} 状态为 {fam['family_status']}，不可认领新铲子")
+            qid = str(lead["question_id"])
+            fid = str(lead["family_id"])
+            fam = conn.execute("SELECT * FROM method_families WHERE family_id = ?", (fid,)).fetchone()
+            if fam is None:
+                raise FailClosedError(ERR_NOT_FOUND, f"学派树 {fid!r} 不存在")
+            if str(fam["family_status"]) != "ACTIVE":
+                raise FailClosedError(ERR_LOCKED, f"学派树 {fid!r} 状态为 {fam['family_status']}，不可认领新铲子")
 
-        anchor_id = str(lead["anchor_node_id"] or "").strip() or None
-        anchor_row = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (anchor_id,)).fetchone() if anchor_id else None
-        secondary_intra = json.loads(lead["secondary_node_ids_json"] or "[]")
-        cross_donors = json.loads(fam["donor_node_ids_json"] or "[]") if "donor_node_ids_json" in fam.keys() else []
+            anchor_id = str(lead["anchor_node_id"] or "").strip() or None
+            anchor_row = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (anchor_id,)).fetchone() if anchor_id else None
+            secondary_intra = json.loads(lead["secondary_node_ids_json"] or "[]")
+            cross_donors = json.loads(fam["donor_node_ids_json"] or "[]") if "donor_node_ids_json" in fam.keys() else []
+            lead_reqs = json.loads(lead["requires_json"] or "[]") if "requires_json" in lead.keys() else []
 
-        next_gen = (int(anchor_row["generation"]) + 1) if anchor_row is not None else 1
-        eff_kind = branch_kind
-        if not eff_kind:
-            if str(lead["created_by_source"]) == "chief_human" and next_gen == 1:
-                eff_kind = "HUMAN_SEEDED"
-            elif cross_donors and next_gen == 1:
-                eff_kind = "SYNTHESIS"
-            elif anchor_row is not None and str(anchor_row["branch_kind"] or "") == "SYNTHESIS":
-                eff_kind = "SYNTHESIS"
+            next_gen = (int(anchor_row["generation"]) + 1) if anchor_row is not None else 1
+            eff_kind = branch_kind
+            if not eff_kind:
+                if str(lead["created_by_source"]) == "chief_human" and next_gen == 1:
+                    eff_kind = "HUMAN_SEEDED"
+                elif cross_donors and next_gen == 1:
+                    eff_kind = "SYNTHESIS"
+                elif anchor_row is not None and str(anchor_row["branch_kind"] or "") == "SYNTHESIS":
+                    eff_kind = "SYNTHESIS"
+                else:
+                    eff_kind = "PURE"
+
+            node_id = f"node_{qid.lower()}_{uuid.uuid4().hex[:8]}"
+            if anchor_row is not None and str(lead["lead_kind"]) == "EXTEND":
+                branch_id = str(anchor_row["branch_id"])
             else:
-                eff_kind = "PURE"
+                branch_id = f"{fid}:{node_id[-6:]}"
 
-        node_id = f"node_{qid.lower()}_{uuid.uuid4().hex[:8]}"
-        # 展示用谱系标签：顺延沿用父 branch_id，分叉/初代生新路径标签
-        if anchor_row is not None and str(lead["lead_kind"]) == "EXTEND":
-            branch_id = str(anchor_row["branch_id"])
-        else:
-            branch_id = f"{fid}:{node_id[-6:]}"
+            q_rev = get_subproblem_active_spec_revision(conn, qid)
+            comp_sid = f"gw-comp-{node_id}"
+            sec_donor_col = cross_donors[1] if len(cross_donors) > 1 else (cross_donors[0] if cross_donors else None)
 
-        q_rev = get_subproblem_active_spec_revision(conn, qid)
-        comp_sid = f"gw-comp-{node_id}"
-        sec_donor_col = cross_donors[1] if len(cross_donors) > 1 else (cross_donors[0] if cross_donors else None)
+            rev_reqs_json = "[]"
+            target_rev_id = str(lead["target_review_id"] or "").strip()
+            if target_rev_id:
+                rrow = conn.execute("SELECT revision_requests_json FROM review_queue WHERE review_id = ?", (target_rev_id,)).fetchone()
+                if rrow and rrow["revision_requests_json"]:
+                    rev_reqs_json = str(rrow["revision_requests_json"])
 
-        # 读取退修单的修改意见（若 lead_kind == REVISE_MANUSCRIPT）
-        rev_reqs_json = "[]"
-        target_rev_id = str(lead["target_review_id"] or "").strip()
-        if target_rev_id:
-            rrow = conn.execute("SELECT revision_requests_json FROM review_queue WHERE review_id = ?", (target_rev_id,)).fetchone()
-            if rrow and rrow["revision_requests_json"]:
-                rev_reqs_json = str(rrow["revision_requests_json"])
-
-        wt_dir = _prepare_node_worktree(
-            conn,
-            workspace_root=workspace_root,
-            node_id=node_id,
-            question_id=qid,
-            family_row=fam,
-            anchor_node=anchor_row,
-            secondary_intra_ids=secondary_intra,
-            cross_donor_ids=cross_donors if next_gen == 1 else [],
-            blueprint_md=blueprint_md,
-        )
-
-        # 原子将 lead 置为 CLAIMED 并创建 lineage_nodes
-        conn.execute(
-            """
-            INSERT INTO lineage_nodes(
-                node_id, question_id, branch_id, family_id, parent_node_id, generation,
-                branch_kind, protection_generations_left, companion_session_id,
-                secondary_donor_node_id, node_status, control_state, control_generation,
-                worktree_abs_path, mechanism_summary, evidence_grade,
-                active_claim_md, intra_merge_node_ids_json, is_pruned,
-                spec_revision, last_revision_requests_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXPLORING', 'AUTO_RUNNING', 1, ?, ?, 'NONE', ?, ?, 0, ?, ?, ?, ?)
-            """,
-            (
-                node_id,
-                qid,
-                branch_id,
-                fid,
-                anchor_id,
-                next_gen,
-                eff_kind,
-                int(fam["protection_waves_left"] or 1) if "protection_waves_left" in fam.keys() else 1,
-                comp_sid,
-                sec_donor_col,
-                str(wt_dir),
-                str(fam["mechanism_signature"] or "")[:200],
-                str(lead["goal_md"] or "")[:2000],
-                json.dumps(secondary_intra, ensure_ascii=False),
-                q_rev,
-                rev_reqs_json,
-                now,
-                now,
-            ),
-        )
-        conn.execute(
-            """
-            UPDATE tree_frontier_leads
-            SET status = 'CLAIMED', claimed_by_node_id = ?, updated_at = ?
-            WHERE lead_id = ?
-            """,
-            (node_id, now, lead_id),
-        )
-        for sid in secondary_intra:
-            record_fact_edge(
+            wt_dir = _prepare_node_worktree(
                 conn,
-                source_id=node_id,
-                target_id=sid,
-                edge_type="INTRA_TREE_MERGE",
-                edge_track="CLAIM_DECLARED",
-                metadata={"family_id": fid, "lead_id": lead_id},
+                workspace_root=workspace_root,
+                node_id=node_id,
+                question_id=qid,
+                family_row=fam,
+                anchor_node=anchor_row,
+                secondary_intra_ids=secondary_intra,
+                cross_donor_ids=cross_donors if next_gen == 1 else [],
+                blueprint_md=blueprint_md,
             )
-        enqueue_runtime_effect(
-            conn,
-            effect_key=f"spawn:{node_id}",
-            kind="SPAWN_PAIR",
-            target_type="NODE",
-            target_id=node_id,
-            target_generation=1,
-            payload={
-                "node_id": node_id,
-                "question_id": qid,
-                "family_id": fid,
-                "branch_id": branch_id,
-                "lead_id": lead_id,
-                "operator_named": bool(operator_named),
-            },
-        )
+
+            conn.execute(
+                """
+                INSERT INTO lineage_nodes(
+                    node_id, question_id, branch_id, family_id, parent_node_id, generation,
+                    branch_kind, protection_generations_left, companion_session_id,
+                    secondary_donor_node_id, node_status, control_state, control_generation,
+                    worktree_abs_path, mechanism_summary, evidence_grade,
+                    active_claim_md, intra_merge_node_ids_json, requires_json, is_pruned,
+                    spec_revision, last_revision_requests_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXPLORING', 'AUTO_RUNNING', 1, ?, ?, 'NONE', ?, ?, ?, 0, ?, ?, ?, ?)
+                """,
+                (
+                    node_id,
+                    qid,
+                    branch_id,
+                    fid,
+                    anchor_id,
+                    next_gen,
+                    eff_kind,
+                    int(fam["protection_waves_left"] or 1) if "protection_waves_left" in fam.keys() else 1,
+                    comp_sid,
+                    sec_donor_col,
+                    str(wt_dir),
+                    str(fam["mechanism_signature"] or "")[:200],
+                    str(lead["goal_md"] or "")[:2000],
+                    json.dumps(secondary_intra, ensure_ascii=False),
+                    json.dumps(lead_reqs, ensure_ascii=False),
+                    q_rev,
+                    rev_reqs_json,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE tree_frontier_leads SET status = 'CLAIMED', claimed_by_node_id = ?, updated_at = ? WHERE lead_id = ?",
+                (node_id, now, lead_id),
+            )
+            for sid in secondary_intra:
+                record_fact_edge(
+                    conn,
+                    source_id=node_id,
+                    target_id=sid,
+                    edge_type="INTRA_TREE_MERGE",
+                    edge_track="CLAIM_DECLARED",
+                    metadata={"family_id": fid, "lead_id": lead_id},
+                )
+            enqueue_runtime_effect(
+                conn,
+                effect_key=f"spawn:{node_id}",
+                kind="SPAWN_PAIR",
+                target_type="NODE",
+                target_id=node_id,
+                target_generation=1,
+                payload={
+                    "node_id": node_id,
+                    "question_id": qid,
+                    "family_id": fid,
+                    "branch_id": branch_id,
+                    "lead_id": lead_id,
+                    "operator_named": bool(operator_named),
+                },
+            )
+    except BaseException:
+        if wt_dir is not None and wt_dir.exists():
+            shutil.rmtree(
+                wt_dir,
+                onexc=lambda fn, p, _exc: (os.chmod(p, stat.S_IWRITE), fn(p)),
+            )
+        raise
 
     return {
         "node_id": node_id,
@@ -476,7 +320,6 @@ def spawn_node_for_frontier_lead(
 
 
 def has_active_wave_conference(conn: sqlite3.Connection, question_id: str) -> bool:
-    """检查指定子题是否存在活跃脉冲研讨会（开会期暂停该子题新 SPAWN_PAIR 保槽位账本稳定）。"""
     row = conn.execute(
         """
         SELECT 1 FROM wave_conferences
@@ -489,11 +332,7 @@ def has_active_wave_conference(conn: sqlite3.Connection, question_id: str) -> bo
     return row is not None
 
 
-_CHORE_LEAD_KINDS = ("REVISE_MANUSCRIPT",)
-
-
 def count_active_chore_shovels_in_family(conn: sqlite3.Connection, family_id: str) -> int:
-    """统计指定学派树当前正在运行的按需退修/杂务临时铲数（每树最多 1 席，无单休眠）。"""
     row = conn.execute(
         """
         SELECT COUNT(*) AS cnt FROM lineage_nodes n
@@ -547,13 +386,43 @@ def count_active_shovels_in_question(conn: sqlite3.Connection, question_id: str)
     return int(row["cnt"] or 0) if row else 0
 
 
+def _pick_ready_open_lead(
+    conn: sqlite3.Connection,
+    family_id: str,
+    *,
+    revise_only: bool,
+) -> str | None:
+    """在指定学派树中选择优先级最高且 `requires_json` 前置条件已满足的 `OPEN` 前沿。"""
+    from .scheduler_rules import check_branch_requires_satisfied
+
+    op = "=" if revise_only else "!="
+    rows = conn.execute(
+        f"""
+        SELECT lead_id, COALESCE(requires_json, '[]') AS requires_json
+        FROM tree_frontier_leads
+        WHERE family_id = ? AND status = 'OPEN' AND lead_kind {op} 'REVISE_MANUSCRIPT'
+        ORDER BY priority DESC, created_at ASC
+        """,
+        (str(family_id),),
+    ).fetchall()
+    for r in rows:
+        try:
+            reqs = json.loads(r["requires_json"] or "[]")
+        except Exception:
+            reqs = []
+        ok, _ = check_branch_requires_satisfied(conn, reqs)
+        if ok:
+            return str(r["lead_id"])
+    return None
+
+
 def reconcile_tree_frontier_spawns(
     conn: sqlite3.Connection,
     *,
     workspace_root: str,
     question_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """巡检活跃学派树并发铲子配额：在未开会、未停工且前沿池非空时，原子预认领最高优 `OPEN` 前沿拉起新节点。"""
+    """巡检活跃学派树并发配额：校验 requires_json 后原子预认领最高优就绪 `OPEN` 前沿拉起新节点。"""
     p0 = conn.execute("SELECT stage FROM parse0_contract WHERE contract_id = 'active'").fetchone()
     if p0 is None or str(p0["stage"] or "") not in ("STAGE1_PARSE0", "STAGE2_EVOLVE"):
         return []
@@ -569,8 +438,8 @@ def reconcile_tree_frontier_spawns(
             "SELECT * FROM subproblem_runtime_state ORDER BY priority_weight DESC, question_id ASC"
         ).fetchall()
 
-    from .scheduler_rules import get_question_order_status
     from .operator_policy import active_arrangements, effective_policy
+    from .scheduler_rules import get_question_order_status
 
     arrs = active_arrangements(conn)
     order_status = get_question_order_status(conn)
@@ -585,7 +454,6 @@ def reconcile_tree_frontier_spawns(
         q_pol = effective_policy(arrs, question_id=qid, base=dict(qrow))
         if str(q_pol.get("dispatch_policy", "NORMAL")) != "NORMAL":
             continue
-        # 研讨会活跃期暂停本子题新 SPAWN_PAIR（保障主持人槽位账本稳定）
         if has_active_wave_conference(conn, qid):
             continue
 
@@ -593,39 +461,23 @@ def reconcile_tree_frontier_spawns(
         cur_q_shovels = count_active_shovels_in_question(conn, qid)
 
         active_fams = conn.execute(
-            """
-            SELECT * FROM method_families
-            WHERE question_id = ? AND family_status = 'ACTIVE'
-            ORDER BY created_at ASC
-            """,
+            "SELECT * FROM method_families WHERE question_id = ? AND family_status = 'ACTIVE' ORDER BY created_at ASC",
             (qid,),
         ).fetchall()
 
-        # 1) 每棵活跃树按需 +1 退修/杂务临时槽（仅在存在 OPEN REVISE_MANUSCRIPT 时拉起，用完即退，不常态化占常规编制）
+        # 1) 每棵活跃树按需 +1 退修短槽
         for fam in active_fams:
             fid = str(fam["family_id"])
             if count_active_chore_shovels_in_family(conn, fid) >= 1:
                 continue
-            revise_lead = conn.execute(
-                """
-                SELECT lead_id FROM tree_frontier_leads
-                WHERE family_id = ? AND status = 'OPEN' AND lead_kind = 'REVISE_MANUSCRIPT'
-                ORDER BY priority DESC, created_at ASC LIMIT 1
-                """,
-                (fid,),
-            ).fetchone()
-            if revise_lead is not None:
-                created = spawn_node_for_frontier_lead(
-                    conn,
-                    workspace_root=workspace_root,
-                    lead_id=str(revise_lead["lead_id"]),
-                )
-                spawned.append(created)
+            rev_lead_id = _pick_ready_open_lead(conn, fid, revise_only=True)
+            if rev_lead_id is not None:
+                spawned.append(spawn_node_for_frontier_lead(conn, workspace_root=workspace_root, lead_id=rev_lead_id))
 
         if cur_q_shovels >= max_q_shovels:
             continue
 
-        # 2) 常规主线研究槽位补齐（按各树 slot_quota 与子题 max_active_branches 配额）
+        # 2) 主线研究槽位补齐（严格遵循 sum(k_i) <= M，slot_quota == 0 为可逆休耕不拉新主线铲子）
         for fam in active_fams:
             if cur_q_shovels >= max_q_shovels:
                 break
@@ -635,23 +487,10 @@ def reconcile_tree_frontier_spawns(
                 continue
             in_fam = count_active_shovels_in_family(conn, fid)
             while in_fam < quota and cur_q_shovels < max_q_shovels:
-                next_lead = conn.execute(
-                    """
-                    SELECT lead_id FROM tree_frontier_leads
-                    WHERE family_id = ? AND status = 'OPEN' AND lead_kind != 'REVISE_MANUSCRIPT'
-                    ORDER BY priority DESC, created_at ASC LIMIT 1
-                    """,
-                    (fid,),
-                ).fetchone()
-                if next_lead is None:
-                    # 空前沿池宁缺毋滥，绝不凭空生成垃圾铲子
+                next_lead_id = _pick_ready_open_lead(conn, fid, revise_only=False)
+                if next_lead_id is None:
                     break
-                created = spawn_node_for_frontier_lead(
-                    conn,
-                    workspace_root=workspace_root,
-                    lead_id=str(next_lead["lead_id"]),
-                )
-                spawned.append(created)
+                spawned.append(spawn_node_for_frontier_lead(conn, workspace_root=workspace_root, lead_id=next_lead_id))
                 in_fam += 1
                 cur_q_shovels += 1
 
@@ -663,7 +502,7 @@ def ensure_parse0_seed_trees(
     *,
     workspace_root: str,
 ) -> dict[str, Any]:
-    """根据 `parse0_contract.seed_families_json` 幂等建立首批正交学派树并原子点火（取代已退役的后勤开局建枝）。"""
+    """根据 `parse0_contract.seed_families_json` 幂等建立首批正交学派树；当子题上限 M>=4 且未显式指定满配时默认留 1 机动席。"""
     p0 = conn.execute(
         "SELECT subquestions_json, seed_families_json, goal_and_completion_md FROM parse0_contract WHERE contract_id = 'active'"
     ).fetchone()
@@ -687,34 +526,70 @@ def ensure_parse0_seed_trees(
     if not raw_seeds:
         return {"created_families": [], "spawned_nodes": []}
 
+    from .operator_policy import active_arrangements, effective_policy
+
+    cfg = load_runtime_config()
+    arrs = active_arrangements(conn)
+    parsed_by_q: dict[str, list[dict[str, Any]]] = {}
+    for idx, item in enumerate(raw_seeds):
+        if isinstance(item, str):
+            sig = item.strip()
+            if not sig:
+                continue
+            qid = default_q
+            parsed_by_q.setdefault(qid, []).append(
+                {
+                    "fid": _slugify_id(f"fam_{qid.lower()}_seed{idx + 1}", "fam"),
+                    "sig": sig,
+                    "contrast": f"Parse 0 种子正交方向 #{idx + 1}",
+                    "explicit_quota": None,
+                    "goal_md": f"围绕 Parse 0 种子方向 `{sig}` 开展首代探索与实证验证。",
+                }
+            )
+        elif isinstance(item, dict):
+            qid = str(item.get("question_id") or default_q).strip() or default_q
+            sig = str(item.get("mechanism_signature") or item.get("signature") or item.get("name") or "").strip()
+            if not sig:
+                continue
+            raw_fid = str(item.get("family_id") or "").strip()
+            fid = _slugify_id(raw_fid, "fam") if raw_fid else _slugify_id(f"fam_{qid.lower()}_seed{idx + 1}", "fam")
+            contrast = str(item.get("orthogonal_contrast") or item.get("contrast") or f"Parse 0 种子正交方向 #{idx + 1}").strip()
+            exp_q = int(item["slot_quota"]) if "slot_quota" in item and item["slot_quota"] is not None else None
+            goal_md = str(item.get("seed_goal_md") or item.get("goal_md") or f"围绕学派 `{sig}` 开展首代探索与实证。").strip()
+            parsed_by_q.setdefault(qid, []).append(
+                {
+                    "fid": fid,
+                    "sig": sig,
+                    "contrast": contrast,
+                    "explicit_quota": exp_q,
+                    "goal_md": goal_md,
+                }
+            )
+
     now = utc_now_iso()
     created_families: list[str] = []
     with rw_immediate_tx(conn):
-        for idx, item in enumerate(raw_seeds):
-            if isinstance(item, str):
-                sig = item.strip()
-                if not sig:
+        for qid, seeds in parsed_by_q.items():
+            qrow = conn.execute("SELECT * FROM subproblem_runtime_state WHERE question_id = ?", (qid,)).fetchone()
+            q_pol = effective_policy(arrs, question_id=qid, base=dict(qrow) if qrow else None)
+            max_m = max(1, int(q_pol.get("max_active_branches") or (qrow["max_active_branches"] if qrow else 0) or cfg.get("max_active_branches_per_question", 4)))
+            # CHG-01：当 M >= 4 且未显式传入 slot_quota 时，开局最多激活 M-1 席，天然保留 1 个机动席位供首轮合体/新树零阻力点火
+            all_implicit = all(s["explicit_quota"] is None for s in seeds)
+            budget = (max_m - 1) if (max_m >= 4 and all_implicit and len(seeds) >= max_m) else max_m
+            used = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(slot_quota), 0) AS s FROM method_families WHERE question_id = ? AND family_status = 'ACTIVE'",
+                    (qid,),
+                ).fetchone()["s"]
+                or 0
+            )
+            for s in seeds:
+                fid = s["fid"]
+                if conn.execute("SELECT 1 FROM method_families WHERE family_id = ?", (fid,)).fetchone() is not None:
                     continue
-                qid = default_q
-                fid = _slugify_id(f"fam_{qid.lower()}_seed{idx + 1}", "fam")
-                contrast = f"Parse 0 种子正交方向 #{idx + 1}"
-                quota = 1
-                goal_md = f"围绕 Parse 0 种子方向 `{sig}` 开展首代探索与实证验证。"
-            elif isinstance(item, dict):
-                qid = str(item.get("question_id") or default_q).strip() or default_q
-                sig = str(item.get("mechanism_signature") or item.get("signature") or item.get("name") or "").strip()
-                if not sig:
-                    continue
-                raw_fid = str(item.get("family_id") or "").strip()
-                fid = _slugify_id(raw_fid, "fam") if raw_fid else _slugify_id(f"fam_{qid.lower()}_seed{idx + 1}", "fam")
-                contrast = str(item.get("orthogonal_contrast") or item.get("contrast") or f"Parse 0 种子正交方向 #{idx + 1}").strip()
-                quota = max(1, int(item.get("slot_quota", 1) or 1))
-                goal_md = str(item.get("seed_goal_md") or item.get("goal_md") or f"围绕学派 `{sig}` 开展首代探索与实证。").strip()
-            else:
-                continue
-
-            existing = conn.execute("SELECT family_id FROM method_families WHERE family_id = ?", (fid,)).fetchone()
-            if existing is None:
+                wanted = max(0, int(s["explicit_quota"])) if s["explicit_quota"] is not None else 1
+                quota = min(wanted, max(0, budget - used))
+                used += quota
                 conn.execute(
                     """
                     INSERT INTO method_families(
@@ -723,14 +598,14 @@ def ensure_parse0_seed_trees(
                         donor_node_ids_json, created_at
                     ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, 1, '', '[]', ?)
                     """,
-                    (fid, qid, sig[:200], contrast[:500], quota, now),
+                    (fid, qid, s["sig"][:200], s["contrast"][:500], quota, now),
                 )
                 created_families.append(fid)
                 add_frontier_lead(
                     conn,
                     question_id=qid,
                     family_id=fid,
-                    goal_md=goal_md,
+                    goal_md=s["goal_md"],
                     lead_kind="EXTEND",
                     created_by_source="parse0_seed",
                     priority=150,
@@ -748,7 +623,7 @@ def propagate_ancestor_invalidation_alerts(
     source_node_id: str,
     reason_md: str,
 ) -> list[str]:
-    """当某节点证伪了共同祖先时，实时向同树所有以该祖先为先辈的在途后代铲子注入高优预警。"""
+    """当某节点证伪共同祖先时，实时向同树所有在途后代铲子注入高优预警。"""
     anc = str(invalidated_ancestor_node_id or "").strip()
     if not anc or not family_id:
         return []
@@ -771,7 +646,7 @@ def propagate_ancestor_invalidation_alerts(
     notified: list[str] = []
     alert_text = (
         f"⚠️【同树共同祖先证伪实时预警】兄弟节点 `{source_node_id}` 在交班死胡同中实证证伪了祖先节点 `{anc}`："
-        f"{reason_md[:400]}。请立即核查你的当前推导是否依赖该祖先假设，避免继续在失效前提上空耗算力！"
+        f"{reason_md[:400]}。请立即核查你的当前推导是否依赖该祖先假设！"
     )
     for row in descendants:
         nid = str(row["node_id"])
@@ -818,18 +693,9 @@ def resolve_library_access_tier(
     conference_id: str = "",
     review_id: str = "",
 ) -> dict[str, Any]:
-    """统一计算 v0.3.3 六级查馆隔离权限矩阵（严格落实日常态 vs 参会态 vs 合体初代 vs Stage 2 盲审隔离）。
-
-    返回字典：
-    - `tier`: 'TIER_CONF' | 'TIER_VERIFIER_STAGE2' | 'TIER_2' | 'TIER_2_SYN' | 'TIER_1' | 'TIER_0'
-    - `allow_living_survey`: bool
-    - `allow_l2`: bool
-    - `allow_all_l3`: bool
-    - `allowed_l3_family_ids`: set[str] | None（None 表示不限学派树；空集合表示禁止所有 L3）
-    """
+    """统一计算 v0.3.4 六级查馆隔离权限矩阵（额外返回 allowed_donor_family_ids 支撑 TIER_2_SYN 双亲谱系 Pull）。"""
     role = str(caller_role or "").strip()
 
-    # 1. conference_chair（免 node_id，全馆只读查卷）
     if role == "conference_chair":
         return {
             "tier": "TIER_CONF",
@@ -837,9 +703,9 @@ def resolve_library_access_tier(
             "allow_l2": True,
             "allow_all_l3": True,
             "allowed_l3_family_ids": None,
+            "allowed_donor_family_ids": set(),
         }
 
-    # 2. library_verifier（仅 Stage 2 锁盘后凭绑定 review_id 解锁深度查重）
     if role == "library_verifier":
         rid = str(review_id or "").strip()
         if not rid:
@@ -861,6 +727,7 @@ def resolve_library_access_tier(
             "allow_l2": True,
             "allow_all_l3": True,
             "allowed_l3_family_ids": None,
+            "allowed_donor_family_ids": set(),
         }
 
     if node_row is None:
@@ -872,7 +739,25 @@ def resolve_library_access_tier(
     unlocked = int(node_row["first_reflection_unlocked"] or 0) == 1
     is_sealed = bool(str(node_row["briefing_sealed_at"] or "").strip())
 
-    # 3. 封存伴随处于活跃脉冲研讨会参会席 -> TIER_CONF（全馆只读）
+    # 计算合体树绑定的双亲供体学派集合（供 read_lineage_graph 与 TIER_2_SYN 使用）
+    donor_fams: set[str] = set()
+    if fid and branch_kind == "SYNTHESIS":
+        frow = conn.execute("SELECT donor_node_ids_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
+        donor_ids: list[str] = []
+        if frow and "donor_node_ids_json" in frow.keys():
+            try:
+                donor_ids.extend(json.loads(frow["donor_node_ids_json"] or "[]"))
+            except Exception:
+                pass
+        if node_row["parent_node_id"]:
+            donor_ids.append(str(node_row["parent_node_id"]))
+        if node_row["secondary_donor_node_id"]:
+            donor_ids.append(str(node_row["secondary_donor_node_id"]))
+        for did in donor_ids:
+            drow = conn.execute("SELECT family_id FROM lineage_nodes WHERE node_id = ?", (str(did),)).fetchone()
+            if drow and drow["family_id"]:
+                donor_fams.add(str(drow["family_id"]))
+
     if role == "lineage_companion" and is_sealed:
         conf_id = str(conference_id or "").strip()
         if conf_id:
@@ -902,9 +787,9 @@ def resolve_library_access_tier(
                     "allow_l2": True,
                     "allow_all_l3": True,
                     "allowed_l3_family_ids": None,
+                    "allowed_donor_family_ids": donor_fams,
                 }
 
-    # 4. 已过 37% 元反思 -> TIER_2（全馆开放）
     if unlocked:
         return {
             "tier": "TIER_2",
@@ -912,37 +797,22 @@ def resolve_library_access_tier(
             "allow_l2": True,
             "allow_all_l3": True,
             "allowed_l3_family_ids": None,
+            "allowed_donor_family_ids": donor_fams,
         }
 
-    # 5. 合体新树 gen == 1：探索者与伴随同步归入 TIER_2_SYN（放行双亲供体树 + 本树 L3 及全院 L2）
     if branch_kind == "SYNTHESIS" and gen == 1:
-        allowed_fams: set[str] = set()
+        allowed_fams = set(donor_fams)
         if fid:
             allowed_fams.add(fid)
-            frow = conn.execute("SELECT donor_node_ids_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
-            donor_ids: list[str] = []
-            if frow and "donor_node_ids_json" in frow.keys():
-                try:
-                    donor_ids.extend(json.loads(frow["donor_node_ids_json"] or "[]"))
-                except Exception:
-                    pass
-            if node_row["parent_node_id"]:
-                donor_ids.append(str(node_row["parent_node_id"]))
-            if node_row["secondary_donor_node_id"]:
-                donor_ids.append(str(node_row["secondary_donor_node_id"]))
-            for did in donor_ids:
-                drow = conn.execute("SELECT family_id FROM lineage_nodes WHERE node_id = ?", (str(did),)).fetchone()
-                if drow and drow["family_id"]:
-                    allowed_fams.add(str(drow["family_id"]))
         return {
             "tier": "TIER_2_SYN",
             "allow_living_survey": False,
             "allow_l2": True,
             "allow_all_l3": False,
             "allowed_l3_family_ids": allowed_fams,
+            "allowed_donor_family_ids": donor_fams,
         }
 
-    # 6. 未过 37% 的伴随日常态 -> TIER_1（仅放行本树 L3 + 全院 L2 避坑，硬锁外树正向 L3 与状态盘）
     if role == "lineage_companion":
         return {
             "tier": "TIER_1",
@@ -950,13 +820,105 @@ def resolve_library_access_tier(
             "allow_l2": True,
             "allow_all_l3": False,
             "allowed_l3_family_ids": {fid} if fid else set(),
+            "allowed_donor_family_ids": donor_fams,
         }
 
-    # 7. 未过 37% 的纯血探索者 -> TIER_0（仅外藏 [R###] + 本树 read_lineage_graph）
     return {
         "tier": "TIER_0",
         "allow_living_survey": False,
         "allow_l2": False,
         "allow_all_l3": False,
         "allowed_l3_family_ids": set(),
+        "allowed_donor_family_ids": donor_fams,
+    }
+
+
+def build_adaptive_taboo_view(
+    conn: sqlite3.Connection,
+    *,
+    family_id: str,
+    branch_id: str = "",
+    flat_threshold: int = 8,
+) -> dict[str, Any]:
+    """自适应二层禁区索引（零容量遗忘）：
+    - 当全树结构性死胡同总数 <= flat_threshold (默认 8) 时，单层直展 items；
+    - 当 > flat_threshold 时，自动按 cluster_tag 折叠为 <1.5KB 的主题簇目录 clusters，
+      二层明细通过 read_lineage_graph(view='dead_ends', cluster_tag=...) 按需展开。
+    """
+    fid = str(family_id or "").strip()
+    bid = str(branch_id or "").strip()
+    if fid:
+        rows = conn.execute(
+            """
+            SELECT dead_end_id, node_id, COALESCE(NULLIF(TRIM(cluster_tag), ''), 'general') AS ctag,
+                   category, scope_condition_md, failure_mechanism_md, bound_obs_id, created_at
+            FROM lineage_dead_ends
+            WHERE family_id = ? OR (COALESCE(family_id, '') = '' AND branch_id = ?)
+            ORDER BY created_at DESC
+            """,
+            (fid, bid),
+        ).fetchall()
+        fam_row = conn.execute("SELECT taboo_clusters_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
+    else:
+        rows = conn.execute(
+            """
+            SELECT dead_end_id, node_id, COALESCE(NULLIF(TRIM(cluster_tag), ''), 'general') AS ctag,
+                   category, scope_condition_md, failure_mechanism_md, bound_obs_id, created_at
+            FROM lineage_dead_ends
+            WHERE branch_id = ?
+            ORDER BY created_at DESC
+            """,
+            (bid,),
+        ).fetchall()
+        fam_row = None
+
+    total = len(rows)
+    if total <= flat_threshold:
+        return {
+            "mode": "FLAT",
+            "total_count": total,
+            "items": [
+                {
+                    "dead_end_id": str(r["dead_end_id"]),
+                    "cluster_tag": str(r["ctag"]),
+                    "category": str(r["category"]),
+                    "scope_condition_md": str(r["scope_condition_md"] or "")[:90],
+                    "failure_mechanism_md": str(r["failure_mechanism_md"] or "")[:100],
+                    "bound_obs_id": r["bound_obs_id"],
+                }
+                for r in rows
+            ],
+        }
+
+    custom_summaries: dict[str, str] = {}
+    if fam_row is not None and fam_row["taboo_clusters_json"]:
+        try:
+            parsed = json.loads(fam_row["taboo_clusters_json"] or "{}")
+            if isinstance(parsed, dict):
+                custom_summaries = {str(k): str(v) for k, v in parsed.items()}
+        except Exception:
+            custom_summaries = {}
+
+    grouped: dict[str, list[sqlite3.Row]] = {}
+    for r in rows:
+        grouped.setdefault(str(r["ctag"]), []).append(r)
+
+    clusters: list[dict[str, Any]] = []
+    for ctag, items in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        latest = items[0]
+        summary = custom_summaries.get(ctag) or f"{str(latest['scope_condition_md'] or '')[:80]} → {str(latest['failure_mechanism_md'] or '')[:95]}"
+        clusters.append(
+            {
+                "cluster_tag": ctag,
+                "count": len(items),
+                "summary": summary[:200],
+                "latest_created_at": str(latest["created_at"]),
+            }
+        )
+
+    return {
+        "mode": "CLUSTERED",
+        "total_count": total,
+        "clusters": clusters,
+        "drilldown_hint": "传 view='dead_ends', cluster_tag='<tag>' 展开指定主题簇下的全部历史死胡同明细。",
     }

@@ -61,7 +61,8 @@ export class WaveConferenceRunner {
       const results = await Promise.all(pending.map((p) => {
         const nid = p.node_id
         const bid = p.branch_id
-        const compSid = p.companion_session_id || `gw-comp-${nid}`
+        // 物理隔离每场研讨会的参会会话 ID（避免继承探索期数十 KB PRE_SPAWN/HANDOFF 历史包袱，彻底杜绝 Wave 3+ 打满 360k 窗口）
+        const compSid = `gw-comp-${nid}-${cid}`
         return this.port.resumeOrSpawnAgent({
           role: 'lineage_companion',
           sessionId: compSid,
@@ -77,9 +78,9 @@ export class WaveConferenceRunner {
           prompt: [
             `【脉冲研讨会 Wave ${waveNo} · 第 1 轮自由挂帖（ROUND_1_OPEN_POSTS）】`,
             agendaText,
-            `你以封存前线末端 ${nid}（学派树 ${p.family_id || 'unknown'}）代表参会。`,
-            `1) 先调 get_companion_context(branch_id="${bid}", node_id="${nid}", mode="CONFERENCE_PARTICIPANT") 与 query_library_catalog(question_id="${qid}", node_id="${nid}")；若本子题存在他树 L3/L2 馆藏，必须先调用 get_library_entry 查阅至少 1 篇他树馆藏（跨树查卷门禁）；`,
-            `2) 随后调用 submit_conference_statement(conference_id="${cid}", node_id="${nid}", round_no=1, speech_act="PROPOSE_AND_SELF_AUDIT", statement_md="...", unverified_ideas=[...]) 发布首帖（<=6000 字）：交代实证底座、核心瓶颈、自查失效边界，并把未经验证的构想放入 unverified_ideas。`,
+            `你以封存前线末端 ${nid}（学派树 ${p.family_id || 'unknown'}）代表参会（本场全部参会末端席位：${JSON.stringify(participants.map((x) => x.node_id))}）。`,
+            `1) 先调 get_companion_context(branch_id="${bid}", node_id="${nid}", mode="CONFERENCE_PARTICIPANT") 与 query_library_catalog(question_id="${qid}", node_id="${nid}")；若本子题存在他树 L3/L2 馆藏，必须先调用 get_library_entry 查阅至少 1 篇他树馆藏（注意：正文已直接包含在 get_library_entry 返回体中，如需读胶囊附件仅传 capsule_files 中列出的真实文件路径，勿传 SQL 列名）；`,
+            `2) 随后调用 submit_conference_statement(conference_id="${cid}", node_id="${nid}", round_no=1, speech_act="PROPOSE_AND_SELF_AUDIT", target_node_ids=[仅限本场其他参会末端ID], statement_md="...", unverified_ideas=[...]) 发布首帖（<=6000 字）：交代实证底座、核心瓶颈、自查失效边界，并把未经验证的构想放入 unverified_ideas。`,
           ].join('\n'),
         })
       }))
@@ -96,7 +97,8 @@ export class WaveConferenceRunner {
       const results = await Promise.all(pending.map((p) => {
         const nid = p.node_id
         const bid = p.branch_id
-        const compSid = p.companion_session_id || `gw-comp-${nid}`
+        // 物理隔离每场研讨会的参会会话 ID（避免继承探索期数十 KB PRE_SPAWN/HANDOFF 历史包袱，彻底杜绝 Wave 3+ 打满 360k 窗口）
+        const compSid = `gw-comp-${nid}-${cid}`
         return this.port.resumeOrSpawnAgent({
           role: 'lineage_companion',
           sessionId: compSid,
@@ -113,7 +115,7 @@ export class WaveConferenceRunner {
             `【脉冲研讨会 Wave ${waveNo} · 第 2 轮同行自由跟帖（ROUND_2_PEER_REPLIES）】`,
             agendaText,
             `请调用 get_companion_context(branch_id="${bid}", node_id="${nid}", mode="CONFERENCE_PARTICIPANT") 阅读全部第 1 轮挂帖（含帖号 #post_no），并按需查馆交叉核对。`,
-            `随后调用 submit_conference_statement(conference_id="${cid}", node_id="${nid}", round_no=2, reply_to_post_nos=[...], target_node_ids=[...], speech_act="CRITIQUE_SEAM|ENDORSE_AND_OFFER|WARN_STREETLIGHT|CONFIRM_TAKEAWAY", statement_md="...") 提交 <=6000 字跟帖，直击接口缝隙、跨树嫁接机会或反路灯警示。`,
+            `随后调用 submit_conference_statement(conference_id="${cid}", node_id="${nid}", round_no=2, reply_to_post_nos=[...], target_node_ids=[仅填本场其他参会末端ID：${participants.filter((x) => x.node_id !== nid).map((x) => x.node_id).join(', ')}], speech_act="CRITIQUE_SEAM|ENDORSE_AND_OFFER|WARN_STREETLIGHT|CONFIRM_TAKEAWAY", statement_md="...") 提交 <=6000 字跟帖，直击接口缝隙、跨树嫁接机会或反路灯警示。`,
           ].join('\n'),
         })
       }))
@@ -158,7 +160,7 @@ export class WaveConferenceRunner {
       const results = await Promise.all(todo.map((nid) => {
         const p = partByNode.get(nid)
         const bid = p.branch_id
-        const compSid = p.companion_session_id || `gw-comp-${nid}`
+        const compSid = `gw-comp-${nid}-${cid}`
         return this.port.resumeOrSpawnAgent({
           role: 'lineage_companion',
           sessionId: compSid,

@@ -12,7 +12,7 @@ import { runContextHoliday } from './host/context_holiday.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { sampleAgentContextPressure, syncLivePressureToDb } from './clock_and_turn_gap.js'
-import { formatNodeSessionTitle } from './prompts.js'
+import { COMPANION_REFLECT_ASK_TOOLS, formatNodeSessionTitle } from './prompts.js'
 
 const ACTIVE_EXPLORE_STATUSES = new Set(['EXPLORING', 'ACTIVE_REVISING'])
 
@@ -98,84 +98,140 @@ export async function runPreSpawnBriefingWithCompanion(port, node, { signal = nu
     keepAliveAfterIdle: false,
     archiveOnComplete: false,
     signal,
-    prompt: `阶段 PRE_SPAWN：请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="PRE_SPAWN")。消化本树战略委任状、同树兄弟在途占坑图、未消费审稿反馈和本树专题综述。融合节点先读 .greatwall_donors/ 或 .greatwall_intra_donors/。自主重写五段看板，合计不超过 8000 字，调用 save_lineage_briefing 确认 active_claim_md 占坑声明。`,
+    prompt: `阶段 PRE_SPAWN（当前处于 TIER_1 防过早锚定保护期，切勿调用 get_living_survey）：请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="PRE_SPAWN")，消化本树战略委任状、同树兄弟在途占坑图与未消费审稿反馈，并按需读取 inputs/instruments/manuals/ 下的仪器手册；跨树融合节点请先读 .greatwall_donors/DONOR_INDEX.md。自主重写五段看板（合计 <= 8000 字），调用 save_lineage_briefing 确认 active_claim_md 占坑声明。`,
   })
   return compRes
 }
 
-/** REFLECT_37：按确定性 `gw-comp-<node_id>` 原生 resume 执行 <=2 轮诊断并当场解锁内藏。 */
+/** REFLECT_37：强制两阶段真实 P2P 苏格拉底对抗问诊（首拍卸解锁工具防自问自答 + 探索者只读锁死防写码跑偏 + 诊断结果直注探索者）。 */
 export async function runReflect37SocraticDialogue(orchestrator, node, expSessionId, latestBlackbox, signal) {
   const compSid = resolveCompanionSessionId(node)
-  const r37Prompt = `阶段 REFLECT_37（已到达 37% 回合间隙，无论 eval_count 是否为 0 均准时触发）！
-### Explorer 黑匣子外部轨迹摘要 (去思维链)
-${latestBlackbox}
-
-请先调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="REFLECT_37") 获取本脉死胡同、同题目录卡与 C01–C11 元反思目录。对症选择 1–2 类、给出至多 2 条证据编号，并提出最多两轮诊断问题。每轮应答不超过 500 字。完成后用 record_reflection_and_unlock_pull 解锁内藏、总览与专题综述。`
-
   const runner = typeof orchestrator.resumeOrSpawnAgent === 'function'
     ? orchestrator.resumeOrSpawnAgent
     : orchestrator.spawnAndRunAgent
-  const compHandle = await runner({
+
+  // 第 1 拍：伴随仅挂载查卷与提问工具（物理卸载 record_reflection_and_unlock_pull），必须先向探索者抛出真实诊断问题
+  const askPrompt = `阶段 REFLECT_37 · 第 1 拍（真实 P2P 苏格拉底发问，严禁自问自答）！
+### Explorer 黑匣子外部轨迹摘要 (去思维链)
+${latestBlackbox}
+
+请先调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="REFLECT_37") 获取本树禁区、同题核心馆藏预览与 C01–C11 元反思目录。
+本拍请勿调用解锁工具，请直接面向探索者输出 1–2 个直击其隐含假设、边界盲区或机制漏洞的尖锐苏格拉底问题（不超过 450 字），等待探索者本人真实作答！`
+
+  let askRes = await runner({
     role: 'lineage_companion',
     sessionId: compSid,
     nodeId: node.node_id,
     branchId: node.branch_id,
     questionId: node.question_id,
     cwd: node.worktree_abs_path,
-    uiLabel: formatNodeSessionTitle('lineage_companion', { questionId: node.question_id, nodeId: node.node_id, suffix: '37%反思' }),
+    uiLabel: formatNodeSessionTitle('lineage_companion', { questionId: node.question_id, nodeId: node.node_id, suffix: '37%发问' }),
     shortTransaction: true,
-    keepAliveAfterIdle: true,
+    keepAliveAfterIdle: false,
     archiveOnComplete: false,
+    allowedMcpOverride: COMPANION_REFLECT_ASK_TOOLS,
     signal,
-    prompt: r37Prompt,
+    prompt: askPrompt,
   })
-  orchestrator.setLiveCompanion?.(node.node_id, compHandle)
 
-  let lastCompText = compHandle.lastAssistantText || ''
-  const hasUnlockedSignal = () =>
-    (compHandle.turnSignals || []).some(
-      (s) => s.toolName === 'record_reflection_and_unlock_pull' && s.receipt?.ok !== false,
-    )
+  let questionText = String(askRes?.lastAssistantText || '').trim()
+  if (!questionText) {
+    // 若第 1 拍只调用了查询工具而未输出文本，补推一拍索要发问文本
+    const retryAsk = await runner({
+      role: 'lineage_companion',
+      sessionId: compSid,
+      nodeId: node.node_id,
+      branchId: node.branch_id,
+      questionId: node.question_id,
+      cwd: node.worktree_abs_path,
+      uiLabel: formatNodeSessionTitle('lineage_companion', { questionId: node.question_id, nodeId: node.node_id, suffix: '37%发问' }),
+      shortTransaction: true,
+      keepAliveAfterIdle: false,
+      archiveOnComplete: false,
+      allowedMcpOverride: COMPANION_REFLECT_ASK_TOOLS,
+      signal,
+      prompt: '你已查阅上下文但尚未输出提问文本。请立即用 <=400 字纯文本向探索者提出 1–2 个尖锐诊断问题！',
+    })
+    questionText = String(retryAsk?.lastAssistantText || '').trim()
+  }
 
-  try {
-    for (let round = 1; round <= 2; round++) {
-      if (hasUnlockedSignal()) break
-      if (!lastCompText.trim()) break
-      const questionText = lastCompText
+  let answerText = ''
+  if (questionText) {
+    // 物理只读锁定探索者会话（禁止 pwsh / write / edit / run_isolated_eval），防止探索者在问诊应答回合动手改码跑爆水位！
+    if (typeof orchestrator.setSessionReadonly === 'function') {
+      orchestrator.setSessionReadonly(expSessionId, true, 'REFLECT_37')
+    }
+    try {
       const expReply = await orchestrator.continueAliveAgent(
         expSessionId,
-        `[伴随助手 37% 专家诊断 Round ${round}]（请用不超过 500 字的纯文本回答）：\n${questionText}`,
+        `【37% 苏格拉底专家问诊 · 只读纯文本应答】伴随诊断专家针对你前 37% 的探索提出了以下质询（当前已临时锁定只读态，请勿写码或调终端，直接用不超过 450 字纯文本正面作答，答毕自动解锁内藏与全部研究工具）：\n\n${questionText}`,
         { signal },
       )
-      const answerText = expReply.lastAssistantText
-      if (!answerText?.trim()) break
-      const compNext = await orchestrator.continueAliveAgent(
-        compHandle.sessionId,
-        `[探索者 Round ${round} 回答]：\n${answerText}\n\n若诊断已明请立刻调用 record_reflection_and_unlock_pull 写入反思并置位解锁内藏！`,
-        { signal },
-      )
-      lastCompText = compNext.lastAssistantText || ''
-      if (compNext.turnSignals && compNext.turnSignals !== compHandle.turnSignals) {
-        compHandle.turnSignals = compNext.turnSignals
+      answerText = String(expReply?.lastAssistantText || '').trim()
+    } finally {
+      if (typeof orchestrator.setSessionReadonly === 'function') {
+        orchestrator.setSessionReadonly(expSessionId, false)
       }
     }
+  }
+
+  // 第 2 拍：恢复完整伴随工具集（含 record_reflection_and_unlock_pull），基于真实问答判定并解锁 TIER_2
+  const unlockPrompt = answerText
+    ? `阶段 REFLECT_37 · 第 2 拍（审阅探索者真实回答并解锁 TIER_2）：
+### 你提出的诊断问题
+${questionText.slice(0, 480)}
+
+### 探索者真实回答
+${answerText.slice(0, 480)}
+
+请据此从 C01–C11 选定 1–2 个类别，立即调用 record_reflection_and_unlock_pull(node_id="${node.node_id}", selected_categories=[...], turns=[{"question": ..., "answer": ...}], verdict_3state="SUFFICIENT_EVIDENCE|MINIMAL_EXPERIMENT_NEXT|NEED_CONTROL_GROUP", diagnosis_summary_md="...", recommended_entry_ids=[最多2条馆藏ID]) 完成落库解锁！`
+    : `探索者在只读问诊回合未返回有效文本。请根据其前序黑匣子轨迹（问题：${(questionText || '前 37% 核心假设核验').slice(0, 200)}；回答记录为"(探索者未返回文本，按已有轨迹客观诊断)"），调用 record_reflection_and_unlock_pull 完成诊断并解锁内藏。`
+
+  let unlockSignalReceipt = null
+  try {
+    const compUnlockRes = await runner({
+      role: 'lineage_companion',
+      sessionId: compSid,
+      nodeId: node.node_id,
+      branchId: node.branch_id,
+      questionId: node.question_id,
+      cwd: node.worktree_abs_path,
+      uiLabel: formatNodeSessionTitle('lineage_companion', { questionId: node.question_id, nodeId: node.node_id, suffix: '37%解锁' }),
+      shortTransaction: true,
+      keepAliveAfterIdle: false,
+      archiveOnComplete: false,
+      signal,
+      prompt: unlockPrompt,
+    })
+    const hit = (compUnlockRes?.turnSignals || []).find(
+      (s) => s.toolName === 'record_reflection_and_unlock_pull' && s.receipt?.ok !== false,
+    )
+    if (hit?.receipt) unlockSignalReceipt = hit.receipt
   } finally {
     await disposeNodeCompanion(orchestrator, node.node_id, 'completed')
   }
 
-  let unlocked = hasUnlockedSignal()
-  if (!unlocked && typeof orchestrator.control === 'function') {
-    try {
-      const checkRes = await orchestrator.control('control_plane/schedule_snapshot', { workspace_root: orchestrator.workspaceRoot })
-      const allNodes = [
-        ...(checkRes?.data?.explorers_ready_to_run || []),
-        ...(checkRes?.data?.explorers_needing_briefing || []),
-      ]
-      const matched = allNodes.find((n) => n?.node_id === node.node_id)
-      if (matched && Boolean(matched.first_reflection_unlocked)) unlocked = true
-    } catch {}
+  let unlocked = Boolean(unlockSignalReceipt)
+  const recData = unlockSignalReceipt?.data || {}
+  if (!unlocked) {
+    const controlBridge = orchestrator.bridge || (typeof orchestrator.control === 'function' ? { control: orchestrator.control } : null)
+    if (controlBridge) {
+      try {
+        const syncRes = await controlBridge.control('control_plane/sync_pressure', {
+          workspace_root: orchestrator.workspaceRoot,
+          node_id: node.node_id,
+          pressure_tokens: Math.max(1, Number(node.pressure_tokens || 1)),
+        })
+        if (syncRes?.data?.first_reflection_unlocked) unlocked = true
+      } catch {}
+    }
   }
-  return { unlocked }
+  return {
+    unlocked,
+    verdict3State: String(recData.verdict_3state || ''),
+    diagnosisSummaryMd: String(recData.diagnosis_summary_md || ''),
+    recommendedEntryIds: Array.isArray(recData.recommended_entry_ids) ? recData.recommended_entry_ids : [],
+  }
 }
 
 /** HANDOFF_70 / CRASH_RECOVERY：按确定性 `gw-comp-<node_id>` 原生 resume 提交封存交班并支持确定性直落。 */
@@ -261,33 +317,25 @@ export async function driveExplorerCompanionPair(
         .map((inst) => {
           let hint = ''
           try {
-            const spec = typeof inst.default_spec_json === 'string'
-              ? JSON.parse(inst.default_spec_json || '{}')
-              : (inst.default_spec_json || {})
-            if (spec && typeof spec.interface_hint === 'string' && spec.interface_hint.trim()) {
-              hint = ` | 接口约定: ${spec.interface_hint.trim()}`
-            }
+            const specObj = typeof inst.default_spec_json === 'string' ? JSON.parse(inst.default_spec_json || '{}') : (inst.default_spec_json || {})
+            hint = String(specObj?.interface_hint || '').trim()
           } catch {}
-          return `- \`${inst.instrument_id}\` (v${inst.version}, role=${inst.instrument_role}, schema=${inst.artifact_schema || 'python_run'}, q=${inst.question_id})${hint}`
+          const oneLiner = String(inst.purpose_one_liner || '').trim() || (hint ? `接口约定: ${hint}` : '')
+          return `- \`${inst.instrument_id}\` (v${inst.version}, ${inst.instrument_role}, schema=${inst.artifact_schema || 'python_run'})${oneLiner ? `: ${oneLiner}` : ''} — 完整使用手册调 \`get_library_entry(entry_id="INST:${inst.instrument_id}")\``
         })
         .join('\n')
     : ''
 
+  // L0 开局任务头瘦身（严控 <= 2KB）：不再全量灌入 30 个公开文件列表与 tools/ JSON，按需用 glob/read 或 Pull 工具查阅
   const taskContextParts = [
     '## 当前分配工作区与任务契约',
-    `- node_id: \`${node.node_id}\``,
-    `- branch_id: \`${node.branch_id}\``,
-    `- question_id: \`${qid}\``,
-    `- branch_kind: \`${node.branch_kind || 'PURE'}\``,
-    `- spec_revision: \`v${specRev}\``,
-    `- effective_context_window: \`${effWindow}\` tokens (37% 反思解锁 / 70% 清醒交班)`,
-    `- worktree_abs_path: \`${node.worktree_abs_path}\``,
+    `- node_id: \`${node.node_id}\` | branch_id: \`${node.branch_id}\` | family_id: \`${node.family_id || ''}\` | question_id: \`${qid}\` (口径 v${specRev})`,
+    `- branch_kind: \`${node.branch_kind || 'PURE'}\` | effective_context_window: \`${effWindow}\` tokens (37% 问诊解锁 / 52% 赌注 / 70% 清醒交班)`,
+    `- worktree_abs_path: \`${node.worktree_abs_path}\`（公开题面与仪器镜像位于 \`inputs/\`，共有 ${publicInputsList.length} 个公开文件，已有本地 \`tools/\` 模块 ${toolsManifest.length} 个，请按需 \`glob/read\`）`,
     '- 越界退回守则：若人类在聊天窗提出改题/停他枝/结题等全局诉求，立即调用 `handback_to_chief` 原样退回总控，绝不越权执行。',
-    goalMd ? `### Parse 0 课题目标与完成判据\n${goalMd}` : '',
-    instrumentsMd ? `### 本子题已激活科研仪器清单\n${instrumentsMd}` : '',
-    publicInputsList.length ? `### 只读公开题面与裁决文档目录 (inputs/)\n${publicInputsList.map((p) => `- \`${p}\``).join('\n')}` : '',
-    donorMounts.length ? `### 只读次供体源码挂载目录（严禁修改，仅供借鉴融合）\n${donorMounts.map((d) => `- \`${d}\``).join('\n')}` : '',
-    toolsManifest.length ? `### 本工作树 tools/ 已有模块清单\n${JSON.stringify(toolsManifest, null, 2)}` : '',
+    goalMd ? `### Parse 0 课题目标与完成判据\n${goalMd.slice(0, 1200)}` : '',
+    instrumentsMd ? `### 本子题活跃科研仪器目录（调跑前请先查 INST 手册）\n${instrumentsMd}` : '',
+    donorMounts.length ? `### 只读供体/胶囊挂载目录（跨树融合可先读 .greatwall_donors/DONOR_INDEX.md）\n${donorMounts.map((d) => `- \`${d}\``).join('\n')}` : '',
     node.branch_kind === 'HUMAN_SEEDED' ? '### 人类研究蓝图\n请先完整读取 inputs/human_seed_blueprint.md，再按当前任务验证其中的推导。' : '',
     node.briefing_snapshot_md ? `### Lineage Briefing 五段看板\n${node.briefing_snapshot_md}` : '',
   ].filter(Boolean)
@@ -295,6 +343,16 @@ export async function driveExplorerCompanionPair(
   const runner = typeof orchestrator.resumeOrSpawnAgent === 'function'
     ? orchestrator.resumeOrSpawnAgent
     : orchestrator.spawnAndRunAgent
+
+  const initControlBridge = orchestrator.bridge || (typeof orchestrator.control === 'function' ? { control: orchestrator.control } : null)
+  if (initControlBridge) {
+    await initControlBridge.control('control_plane/sync_pressure', {
+      workspace_root: orchestrator.workspaceRoot,
+      node_id: node.node_id,
+      pressure_tokens: Math.max(0, Number(node.pressure_tokens || 0)),
+      effective_context_window: effWindow,
+    }).catch(() => {})
+  }
 
   const expRes = await runner({
     role: 'explorer',
@@ -447,8 +505,14 @@ export async function driveExplorerCompanionPair(
         if (earlyHandoffAuthorized) break
         if (holidayDue) continue
 
+        const diagParts = [
+          refRes?.verdict3State ? `- 专家诊断判定：\`${refRes.verdict3State}\`` : '',
+          refRes?.diagnosisSummaryMd ? `- 核心诊断意见：${refRes.diagnosisSummaryMd}` : '',
+          refRes?.recommendedEntryIds?.length ? `- 优先推荐查阅馆藏：${refRes.recommendedEntryIds.map((id) => `\`${id}\``).join(', ')}（可直接调 \`get_library_entry\` 精读）` : '',
+        ].filter(Boolean).join('\n')
+
         const postReflectPrompt = reflectedDone
-          ? '伴随助手已完成 37% 专家诊断并解锁内藏 L3/L2、《子题全局总览》与本脉 DAG！请按需调 get_living_survey / query_library_catalog 推进 37–70% 深度攻坚。'
+          ? `伴随助手已完成 37% 专家问诊并为你解锁 TIER_2（全馆 L3/L2 胶囊与《子题全局状态盘》）！\n${diagParts ? `${diagParts}\n` : ''}请按需调用 get_living_survey / query_library_catalog / get_library_entry 推进 37–70% 深度攻坚。`
           : '37% 反思对话暂未完成服务端内藏解锁，请先基于当前工作区与外藏继续推进实质研究。'
         const cont = await orchestrator.continueAliveAgent(expSessionId, postReflectPrompt, { signal })
         turnsUsed += 1
@@ -508,10 +572,13 @@ export async function driveExplorerCompanionPair(
             : '【70% 清醒收官 · 只读文本回合】已锁定只读态（严禁改码/跑脚本/调写工具），请亲笔总结：(1) 客观进展与工件路径；(2) 已证实死胡同；(3) 留给下代的《科研遗嘱》。',
           { signal },
         )
-        explorerWillText = willTurn.lastAssistantText || ''
+        explorerWillText = String(willTurn.lastAssistantText || '').trim()
         latestBlackbox = willTurn.blackboxSummary || latestBlackbox
         lastTurnEndReason = willTurn.turnEndReason ?? lastTurnEndReason
       } catch {}
+      if (!explorerWillText) {
+        explorerWillText = '（已达 70% 水位正常收官，请伴随助手直接依据工作树最新工件与正式观测封存交班）'
+      }
       if (callControl) {
         await callControl('control_plane/record_pending_handoff', {
           workspace_root: orchestrator.workspaceRoot,

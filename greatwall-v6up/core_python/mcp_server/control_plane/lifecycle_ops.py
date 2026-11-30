@@ -72,9 +72,9 @@ def compute_missing_initial_instruments(conn: sqlite3.Connection) -> list[dict[s
                 if not _is_registered(iid):
                     missing.append(raw)
             else:
-                # 未指定 ID 时，要求该子题至少存在 1 台活跃仪器
+                # 未指定 ID 时，要求该子题至少存在 1 台活跃仪器（兼容 instrument_role 与 instrument_type 两种键名）
                 qid = str(raw.get("question_id") or "Q1").strip()
-                role = str(raw.get("instrument_role") or "").strip().upper()
+                role = str(raw.get("instrument_role") or raw.get("instrument_type") or "").strip().upper()
                 matched = any(
                     str(r["question_id"]) in (qid, "ALL") and (not role or str(r["instrument_role"]) == role)
                     for r in active_rows
@@ -414,6 +414,7 @@ def submit_works_ticket(
     description: str = "",
     source: str = "main_controller",
     reporter_session_id: str = "",
+    target_node_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """向科研仪器科（works_engineering_queue）签发正式 OPEN 工单，内置三道防洪阀：
 
@@ -434,14 +435,15 @@ def submit_works_ticket(
     iid = str(instrument_id).strip() if instrument_id else None
     src = str(source or "main_controller").strip() or "main_controller"
     sid = str(reporter_session_id or "").strip()
-    is_privileged = src in ("main_controller", "human_ui", "gw_chief_human", "branch_handback", "chief_direct")
+    clean_targets = list(dict.fromkeys(str(n).strip() for n in (target_node_ids or []) if str(n).strip()))
+    is_privileged = src in ("main_controller", "human_ui", "gw_chief_human", "branch_handback", "chief_direct", "wave_conference_verdict")
     now = utc_now_iso()
 
     with rw_immediate_tx(conn):
         # 防洪阀 1：同键 OPEN 幂等合并（防多分支对同一仪器重复刷单）
         existing = conn.execute(
             """
-            SELECT ticket_id, payload_json, created_at
+            SELECT ticket_id, payload_json, target_node_ids_json, created_at
             FROM works_engineering_queue
             WHERE status = 'OPEN'
               AND question_id = ?
@@ -456,21 +458,31 @@ def submit_works_ticket(
                 old_payload = json.loads(existing["payload_json"] or "{}")
             except Exception:
                 old_payload = {}
+            try:
+                old_targets = json.loads(existing["target_node_ids_json"] or "[]")
+                if not isinstance(old_targets, list):
+                    old_targets = []
+            except Exception:
+                old_targets = []
+            merged_targets = list(dict.fromkeys([*(str(x) for x in old_targets if str(x)), *clean_targets]))
             extras = list(old_payload.get("additional_reports") or [])
             # 完整保留每一条补充报修正文（绝不截断），前端/展示层再按需折叠，确保工造司可按原描述完整复现
             if len(extras) < 20:
                 extras.append({"source": src, "session_id": sid, "description": desc, "at": now})
             old_payload["additional_reports"] = extras
             old_payload["report_count"] = int(old_payload.get("report_count") or 1) + 1
+            if merged_targets:
+                old_payload["target_node_ids"] = merged_targets
             conn.execute(
-                "UPDATE works_engineering_queue SET payload_json = ?, updated_at = ? WHERE ticket_id = ?",
-                (json.dumps(old_payload, ensure_ascii=False), now, existing["ticket_id"]),
+                "UPDATE works_engineering_queue SET payload_json = ?, target_node_ids_json = ?, updated_at = ? WHERE ticket_id = ?",
+                (json.dumps(old_payload, ensure_ascii=False), json.dumps(merged_targets, ensure_ascii=False), now, existing["ticket_id"]),
             )
             return {
                 "ticket_id": str(existing["ticket_id"]),
                 "question_id": qid,
                 "ticket_type": ttype,
                 "instrument_id": iid,
+                "target_node_ids": merged_targets,
                 "status": "OPEN",
                 "source": src,
                 "description": desc,
@@ -503,7 +515,7 @@ def submit_works_ticket(
             open_cnt = conn.execute(
                 "SELECT COUNT(*) FROM works_engineering_queue WHERE status = 'OPEN'"
             ).fetchone()[0]
-            if int(open_cnt or 0) >= 8 and ttype not in ("EXPLOIT", "INSTRUMENT_ERROR"):
+            if int(open_cnt or 0) >= 8 and ttype not in ("EXPLOIT", "INSTRUMENT_ERROR", "DISCRIMINATOR"):
                 raise FailClosedError(
                     ERR_INVALID_INPUT,
                     f"工造司当前队列较忙（待处理 {open_cnt} 张），请耐心等待现有工单消化后再提低优 {ttype} 工单；紧急缺陷请标 INSTRUMENT_ERROR 或上报 gw_chief。",
@@ -515,6 +527,7 @@ def submit_works_ticket(
             "reporter_session_id": sid,
             "description": desc,
             "instrument_id": iid,
+            "target_node_ids": clean_targets,
             "report_count": 1,
             "submitted_at": now,
         }
@@ -522,16 +535,26 @@ def submit_works_ticket(
             """
             INSERT INTO works_engineering_queue(
                 ticket_id, question_id, ticket_type, instrument_id,
-                payload_json, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?)
+                target_node_ids_json, payload_json, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
             """,
-            (tid, qid, ttype, iid, json.dumps(payload, ensure_ascii=False), now, now),
+            (
+                tid,
+                qid,
+                ttype,
+                iid,
+                json.dumps(clean_targets, ensure_ascii=False),
+                json.dumps(payload, ensure_ascii=False),
+                now,
+                now,
+            ),
         )
     return {
         "ticket_id": tid,
         "question_id": qid,
         "ticket_type": ttype,
         "instrument_id": iid,
+        "target_node_ids": clean_targets,
         "status": "OPEN",
         "source": src,
         "description": desc,

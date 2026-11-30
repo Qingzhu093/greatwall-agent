@@ -15,12 +15,20 @@ export async function dispatchStage1Step(port, snap, sig) {
     return { handled: true, waitMs: 500 }
   }
 
-  if (['stage1:works_check', 'stage1:external_surveyor', 'stage1:logistics_init']
-    .some((key) => port.isGovTaskRunning?.(key))) return { handled: true, waitMs: 300 }
+  const worksRunning = Boolean(port.isGovTaskRunning?.('stage1:works_check'))
+  const surveyorRunning = Boolean(port.isGovTaskRunning?.('stage1:external_surveyor'))
+  let launchedInThisTick = false
 
-  // 1.1 科研仪器科初始仪器就绪核查
-  if (!snap.stage1_works_checked) {
+  // 1.1 科研仪器科初始仪器就绪核查（与 1.2 外藏学术建卡完全正交，支持并行启动！）
+  if (!snap.stage1_works_checked && !worksRunning) {
     const missingInsts = snap.missing_initial_instruments || []
+    if (missingInsts.length === 0 && typeof port.control === 'function') {
+      const quickRes = await port.control('control_plane/mark_stage1_works_checked', { workspace_root: port.workspaceRoot }).catch(() => null)
+      if (quickRes?.data?.stage1_works_checked) {
+        port.recordEvent('stage1_works_fast_checked', { missingCount: 0 })
+        return { handled: true }
+      }
+    }
     const stage1WorksItems = missingInsts.length > 0
       ? missingInsts.map((m, idx) => ({
           key: `works:stage1:${m.instrument_id || m.id || idx}`,
@@ -38,8 +46,8 @@ export async function dispatchStage1Step(port, snap, sig) {
           signal: sig,
           taskContextText: `### Parse 0 课题目标\n${snap.goal_and_completion_md || ''}\n### 待就绪初始仪器清单\n${JSON.stringify(missingInsts, null, 2)}`,
           prompt: missingInsts.length > 0
-            ? `Stage 1 初始仪器核查：请调 get_works_engineering_queue(question_id="ALL")，为声明的初始仪器 ${JSON.stringify(missingInsts)} 逐一编写脚本与校准集并调 register_question_instrument 完成激活。`
-            : 'Stage 1 初始仪器核查：Parse 0 未声明初始仪器。请调一次 get_works_engineering_queue(question_id="ALL") 确认后返回，控制面将自动标记 stage1_works_checked=1。',
+            ? `Stage 1 初始仪器锻造：请调 get_works_engineering_queue(question_id="ALL")，为声明的初始仪器 ${JSON.stringify(missingInsts)} 逐一编写脚本、校准集以及结构化《仪器使用手册》（purpose_one_liner + usage_manual_md 含接口契约、最小可跑样例与 tracks 指标词典），调用 register_question_instrument 完成激活。`
+            : 'Stage 1 初始仪器核查：请调 get_works_engineering_queue(question_id="ALL") 确认后返回。',
         })
         const checkRes = await port.control('control_plane/mark_stage1_works_checked', { workspace_root: port.workspaceRoot })
         if (!checkRes?.data?.stage1_works_checked) {
@@ -60,23 +68,23 @@ export async function dispatchStage1Step(port, snap, sig) {
           })
         }
       })
-      return { handled: true }
+      launchedInThisTick = true
     }
   }
 
-  // 1.2 对外采编员 external_surveyor 预建外藏参考卡 [R001]（仅限外部公开知识）
-  if (Number(snap.external_literature_count || 0) === 0) {
+  // 1.2 对外采编员 external_surveyor 开局多流派学术文献预建卡（与 1.1 并行推进，物理零院内泄露）
+  if (Number(snap.external_literature_count || 0) === 0 && !surveyorRunning) {
     const s1Key = 'stage1:external_surveyor'
     const s1Fp = 'ext_count=0'
     if (!port.isBreakerOpen(s1Key, s1Fp)) {
       port.launchGovTask('stage1:external_surveyor', async () => {
         await port.spawnAndRunAgent({
           role: 'external_surveyor',
-          uiLabel: '[对外采编] 开局外藏文献建卡',
+          uiLabel: '[对外采编] 开局多流派学术建卡',
           shortTransaction: false,
           signal: sig,
           taskContextText: `### 公开研究课题背景\n${snap.goal_and_completion_md || ''}`,
-          prompt: `Stage 1 开局外藏建设：请围绕子题 ${JSON.stringify(snap.required_questions || [])} 的公开背景与标准定理，联网调研并调 publish_external_literature_card(outcome="CARD_PUBLISHED", ...) 发布至少 1 张带诚实阅读深度标注的外藏参考卡 [R001]。`,
+          prompt: `Stage 1 开局外藏多流派建设：请围绕子题 ${JSON.stringify(snap.required_questions || [])} 的公开学术背景，优先调用受控学术检索工具 query_academic_sources（检索 OpenAlex / arXiv / Crossref / Wikipedia 并用 arxiv_id 提取开放全文公式），覆盖「经典基础界/不可能定理 + 至少 3 条互不正交的现代方法流派代表作」。严守『单卡对应单一权威文献、忠实摘录原文前提与算子公式、严禁自编未验证公式』，调用 publish_external_literature_card 逐张发布外藏参考卡（[R001], [R002], ...）。`,
         })
         await port.evaluateBreakerAfterTask('external_surveyor', [{ key: s1Key, beforeFp: s1Fp }], (nextSnap) => {
           const m = new Map()
@@ -84,8 +92,12 @@ export async function dispatchStage1Step(port, snap, sig) {
           return m
         })
       })
-      return { handled: true }
+      launchedInThisTick = true
     }
+  }
+
+  if (launchedInThisTick || worksRunning || surveyorRunning || port.isGovTaskRunning?.('stage1:logistics_init')) {
+    return { handled: true, waitMs: 300 }
   }
 
   // 1.3 v0.3.3：按 Parse 0 seed_families 幂等建首批正交学派树并拉起首把铲子（彻底退役 logistics_coordinator）

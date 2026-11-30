@@ -68,7 +68,7 @@ export function apply(ctx, rawConfig = {}) {
   })
 
   const serviceApi = {
-    version: '0.3.3',
+    version: '0.3.4-alpha.1',
     pluginRoot: PLUGIN_ROOT,
     corePythonRoot: coreRoot,
     config,

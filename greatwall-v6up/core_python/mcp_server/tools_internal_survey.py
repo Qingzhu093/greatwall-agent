@@ -169,6 +169,7 @@ def tool_get_internal_survey_task(
     row = _survey_request(conn, survey_req_id)
     question_id = row["question_id"]
     scope = question_id if row["focus_scope"] == "QUESTION_ONLY" else "ALL"
+    p0 = conn.execute("SELECT goal_and_completion_md FROM parse0_contract WHERE contract_id = 'active'").fetchone()
     catalogs = {
         "catalog_cards": "SELECT * FROM v_library_mini_papers_catalog",
         "avoidance_radar": "SELECT * FROM v_library_avoidance_radar",
@@ -176,8 +177,13 @@ def tool_get_internal_survey_task(
             "SELECT obs_id, question_id, instrument_id, instrument_version, tier, obs_status, tracks_json, details_text "
             "FROM observations"
         ),
+        "external_cards": (
+            "SELECT ref_id, question_id, title, abstract_md, exact_preconditions_md, read_depth, support_scope, source_citation "
+            "FROM external_literature_cards"
+        ),
     }
     data = {key: row[key] for key in ("survey_req_id", "question_id", "query_md", "focus_scope", "status")}
+    data["goal_and_completion_md"] = str(p0["goal_and_completion_md"])[:2000] if p0 else ""
     for key, query in catalogs.items():
         valid = "AND obs_status IN ('VALID_PASS','MEASURED_REJECTION','VALID_UNDECIDED')" if key == "observations" else ""
         data[key] = [dict(item) for item in conn.execute(
@@ -185,7 +191,7 @@ def tool_get_internal_survey_task(
         )]
     return build_tool_receipt(
         conn=conn, tool_name="get_internal_survey_task", question_id=question_id,
-        next_step_guidance="可从 get_chronicler_snapshot 查阅原文。逐条引用事实，客观陈述证据与前提缝隙。", data=data,
+        next_step_guidance="可从 get_chronicler_snapshot 查阅原文（无内藏 L3 时可合法引用 external_cards 中的 [R###]）。逐条引用事实，客观陈述证据与前提缝隙。", data=data,
     )
 
 

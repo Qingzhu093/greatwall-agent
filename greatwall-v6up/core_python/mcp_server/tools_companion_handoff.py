@@ -211,11 +211,14 @@ def _prepare_manuscripts(
 
             paper_dir_rel = str(entry.get("paper_dir") or "").strip()
             supporting_rels: list[str] = []
+            capsule_api_md = str(entry.get("capsule_api_md") or "").strip()
             if paper_dir_rel:
                 pkg = collect_paper_dir_submission(str(node["worktree_abs_path"]), paper_dir_rel)
                 paper_dir_rel = pkg["manuscript_dir_rel_path"]
                 supporting_rels = pkg["supporting_rel_paths"]
                 proof = pkg["paper_md"]
+                if pkg.get("capsule_api_md"):
+                    capsule_api_md = str(pkg["capsule_api_md"])
                 abstract = str(entry.get("abstract_md") or "").strip() or proof[:400]
                 scope = str(entry.get("exact_scope_md") or "").strip() or "（详见论文正文 paper.md 适用边界章节）"
             else:
@@ -224,10 +227,10 @@ def _prepare_manuscripts(
                 proof = str(entry.get(proof_key) or "").strip()
                 scope = str(entry.get(scope_key) or "").strip()
                 abstract = "" if legacy else str(entry.get("abstract_md") or "").strip()
-                if (legacy and len(proof) < 20) or (not legacy and not (abstract and proof and scope)):
+                if (legacy and len(proof) < 20) or (not legacy and (not (abstract and proof and scope) or len(proof) < 40)):
                     raise FailClosedError(
                         ERR_INVALID_INPUT,
-                        "未使用 paper_dir 时，投稿须提供完整摘要、自包含证明正文与精确成立域（或直接传入 papers/<slug>/ 作为 paper_dir）",
+                        "未使用 paper_dir 时，投稿须提供 >=40 字完整自包含证明正文、摘要与精确成立域（推荐直接打包至 papers/<slug>/ 作为 paper_dir 投稿）",
                     )
 
             norm_title = " ".join(title.lower().split())
@@ -242,8 +245,11 @@ def _prepare_manuscripts(
 
             artifact = entry.get("artifact_rel_path", candidate_rel_path) if legacy else (entry.get("artifact_rel_path") or candidate_rel_path)
             raw_citations = [str(c).strip() for c in (entry.get("declared_citations") or []) if str(c).strip()]
-            # 自动并入本节点挂载过的 L3 胶囊至引用审计集（防偷用不报）
-            merged_citations = list(dict.fromkeys([*raw_citations, *mounted_caps]))
+            declared_parent = str(entry.get("parent_entry_id") or "").strip() or None
+            declared_supersedes = list(dict.fromkeys(str(s).strip() for s in (entry.get("supersedes_entry_ids") or []) if str(s).strip()))
+            # 自动并入本节点挂载过的 L3 胶囊及声明挂载/取代的母本至引用审计集（防偷用不报）
+            extra_refs = [x for x in ([declared_parent] if declared_parent else []) + declared_supersedes if x]
+            merged_citations = list(dict.fromkeys([*raw_citations, *mounted_caps, *extra_refs]))
             tags = [str(t).strip() for t in (entry.get("tags") or []) if str(t).strip()]
             revises_id, lineage_key = _resolve_lineage_key_for_submission(
                 conn,
@@ -260,12 +266,15 @@ def _prepare_manuscripts(
                     "scope": background,
                     "bound_obs_ids": obs_ids,
                     "declared_citations": merged_citations,
+                    "declared_parent_entry_id": declared_parent,
+                    "declared_supersedes": declared_supersedes,
+                    "capsule_api_md": capsule_api_md[:4000],
                     "artifact_rel_path": artifact,
                     "manuscript_dir_rel_path": paper_dir_rel,
                     "supporting_rel_paths": supporting_rels,
                     "revises_review_id": revises_id,
                     "manuscript_lineage_key": lineage_key,
-                    "non_blocking": True,  # v0.3.3 一律异步非阻塞投稿，绝不锁死原树继续探索！
+                    "non_blocking": True,
                     "source_type": "LOCAL_LEMMA_SUBMISSION" if legacy else "SNAPSHOT_MANUSCRIPT",
                 }
             )
@@ -308,6 +317,7 @@ def tool_submit_node_handoff(
     holiday_bet_outcome: dict[str, Any] | None = None,
     acknowledged_review_ids: list[str] | None = None,
     ambiguous_spec_alert_md: str = "",
+    taboo_clusters: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """v0.3.3 70% 两步清醒交班独占写 DAG 页、落封存锁、维护本树前沿池与异步微型论文胶囊投稿。"""
     enforce_role_tool_permission(conn, caller_role, "submit_node_handoff", session_id=session_id, node_id=node_id)
@@ -425,6 +435,7 @@ def tool_submit_node_handoff(
                 raise FailClosedError(ERR_LOCKED, "人工修改后的候选尚无对应实测，旧观测仍可作为历史证据绑定")
 
     clean_dead_ends: list[dict[str, Any]] = []
+    transient_env_logs: list[dict[str, Any]] = []
     for idx, de in enumerate(dead_ends or []):
         if not isinstance(de, dict):
             raise FailClosedError(ERR_INVALID_INPUT, f"dead_ends[{idx}] 必须为对象")
@@ -435,10 +446,16 @@ def tool_submit_node_handoff(
         fail_md = str(de.get("failure_mechanism_md") or "").strip()
         if not scope_md or not fail_md:
             raise FailClosedError(ERR_INVALID_INPUT, f"dead_ends[{idx}] 必须包含非空 scope_condition_md 与 failure_mechanism_md")
+        # v0.3.4 禁区净化铁律：瞬时环境故障/超时（ENV_FAILURE）仅归档至节点自身 scratch_log，绝不污染全树结构性禁区表！
+        if cat == "ENV_FAILURE":
+            transient_env_logs.append({"at": now, "kind": "TRANSIENT_ENV_FAILURE", "scope": scope_md[:240], "detail": fail_md[:300]})
+            continue
         inv_anc = str(de.get("invalidates_ancestor_node_id") or "").strip() or None
+        ctag = str(de.get("cluster_tag") or "general").strip()[:60] or "general"
         clean_dead_ends.append(
             {
                 "category": cat,
+                "cluster_tag": ctag,
                 "scope_condition_md": scope_md,
                 "failure_mechanism_md": fail_md,
                 "bound_obs_id": str(de["bound_obs_id"]).strip() if de.get("bound_obs_id") else None,
@@ -460,6 +477,7 @@ def tool_submit_node_handoff(
             clean_dead_ends.append(
                 {
                     "category": "SCIENTIFIC_REFUTATION",
+                    "cluster_tag": "holiday_bet",
                     "scope_condition_md": bet["testable_hypothesis_md"],
                     "failure_mechanism_md": note,
                     "bound_obs_id": tested["obs_id"] if tested else None,
@@ -467,7 +485,9 @@ def tool_submit_node_handoff(
                 }
             )
     elif holiday_bet_outcome is not None:
-        raise FailClosedError(ERR_INVALID_INPUT, "本节点没有待核销的夜科学赌注")
+        raw_out = str(holiday_bet_outcome.get("outcome") or "").strip().upper() if isinstance(holiday_bet_outcome, dict) else ""
+        if raw_out not in ("", "UNTESTED"):
+            raise FailClosedError(ERR_INVALID_INPUT, "本节点没有待核销的夜科学赌注")
 
     clean_lemmas = _prepare_manuscripts(
         conn, node, workspace_root, candidate_rel_path, manuscript_submissions or [], local_lemma_submissions or [],
@@ -562,6 +582,33 @@ def tool_submit_node_handoff(
             """,
             (now, question_id),
         )
+        if transient_env_logs:
+            try:
+                cur_sc = json.loads(node["scratch_log_json"] or "[]")
+                if not isinstance(cur_sc, list):
+                    cur_sc = []
+            except Exception:
+                cur_sc = []
+            cur_sc.extend(transient_env_logs)
+            conn.execute(
+                "UPDATE lineage_nodes SET scratch_log_json = ? WHERE node_id = ?",
+                (json.dumps(cur_sc, ensure_ascii=False), node_id),
+            )
+        if fid and isinstance(taboo_clusters, dict) and taboo_clusters:
+            frow = conn.execute("SELECT taboo_clusters_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
+            try:
+                cur_tc = json.loads(frow["taboo_clusters_json"] or "{}") if frow else {}
+                if not isinstance(cur_tc, dict):
+                    cur_tc = {}
+            except Exception:
+                cur_tc = {}
+            for k, v in taboo_clusters.items():
+                if str(k).strip() and str(v).strip():
+                    cur_tc[str(k).strip()[:60]] = str(v).strip()[:240]
+            conn.execute(
+                "UPDATE method_families SET taboo_clusters_json = ? WHERE family_id = ?",
+                (json.dumps(cur_tc, ensure_ascii=False), fid),
+            )
         # 写入死胡同并触发祖先证伪实时预警
         for de in clean_dead_ends:
             de_id = f"de_{uuid.uuid4().hex[:10]}"
@@ -569,8 +616,8 @@ def tool_submit_node_handoff(
                 """
                 INSERT INTO lineage_dead_ends(
                     dead_end_id, question_id, branch_id, family_id, node_id, invalidates_ancestor_node_id,
-                    category, scope_condition_md, failure_mechanism_md, bound_obs_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    category, cluster_tag, scope_condition_md, failure_mechanism_md, bound_obs_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     de_id,
@@ -580,6 +627,7 @@ def tool_submit_node_handoff(
                     node_id,
                     de["invalidates_ancestor_node_id"],
                     de["category"],
+                    de.get("cluster_tag", "general"),
                     de["scope_condition_md"],
                     de["failure_mechanism_md"],
                     de["bound_obs_id"],
@@ -619,8 +667,9 @@ def tool_submit_node_handoff(
                     review_status, manuscript_title, spec_revision, column_a_snapshot_md, column_b_snapshot_md,
                     bound_obs_ids_json, artifact_rel_path, artifact_snapshot_abs_path,
                     manuscript_dir_rel_path, supporting_rel_paths_json, revises_review_id, manuscript_lineage_key,
+                    declared_parent_entry_id, declared_supersedes_json, capsule_api_md,
                     sanitized_code_diff_md, non_blocking, declared_citations_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'STAGE1_BLIND', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, 'STAGE1_BLIND', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     lrev_id,
@@ -639,6 +688,9 @@ def tool_submit_node_handoff(
                     json.dumps(lm["supporting_rel_paths"], ensure_ascii=False),
                     lm["revises_review_id"],
                     lin_key,
+                    lm["declared_parent_entry_id"],
+                    json.dumps(lm["declared_supersedes"], ensure_ascii=False),
+                    lm["capsule_api_md"],
                     sanitized_diff,
                     int(lm["non_blocking"]),
                     json.dumps(lm["declared_citations"], ensure_ascii=False),

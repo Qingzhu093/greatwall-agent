@@ -282,7 +282,8 @@ def sync_public_instruments_and_skills_to_worktree(
         active_rows = conn.execute(
             """
             SELECT instrument_id, version, question_id, instrument_role, instrument_rel_path,
-                   frozen_snapshot_path, artifact_schema, health_status, default_spec_json, updated_at
+                   frozen_snapshot_path, artifact_schema, health_status, default_spec_json,
+                   purpose_one_liner, usage_manual_md, updated_at
             FROM instruments
             WHERE is_active = 1
             ORDER BY question_id, instrument_id, version DESC
@@ -291,12 +292,15 @@ def sync_public_instruments_and_skills_to_worktree(
     except Exception:
         active_rows = []
 
+    manuals_dir = inst_out_dir / "manuals"
     catalog_entries: list[dict[str, Any]] = []
     for r in active_rows:
         iid = str(r["instrument_id"])
         role_u = str(r["instrument_role"]).upper()
         rel_p = str(r["instrument_rel_path"] or "").strip()
         frozen_p = str(r["frozen_snapshot_path"] or "").strip() if "frozen_snapshot_path" in r.keys() else ""
+        one_liner = str(r["purpose_one_liner"] or "").strip() if "purpose_one_liner" in r.keys() else ""
+        manual_md = str(r["usage_manual_md"] or "").strip() if "usage_manual_md" in r.keys() else ""
         try:
             spec_obj = json.loads(r["default_spec_json"] or "{}")
             if not isinstance(spec_obj, dict):
@@ -305,6 +309,18 @@ def sync_public_instruments_and_skills_to_worktree(
             spec_obj = {}
 
         local_mirror_rel: str | None = None
+        manual_rel: str | None = None
+        if manual_md:
+            safe_manual_id = re.sub(r"[^a-zA-Z0-9_.-]+", "_", iid)
+            manuals_dir.mkdir(parents=True, exist_ok=True)
+            man_fp = manuals_dir / f"{safe_manual_id}.md"
+            try:
+                man_fp.write_text(manual_md, encoding="utf-8")
+                manual_rel = man_fp.relative_to(tgt_base).as_posix()
+                synced.append(manual_rel)
+            except OSError:
+                pass
+
         if role_u in ("PROBE", "ENV"):
             src_fp: Path | None = None
             if ws.is_dir() and rel_p:
@@ -343,9 +359,11 @@ def sync_public_instruments_and_skills_to_worktree(
                 "instrument_role": role_u,
                 "artifact_schema": str(r["artifact_schema"] or "python_run"),
                 "health_status": str(r["health_status"] or "HEALTHY"),
+                "purpose_one_liner": one_liner or str(spec_obj.get("interface_hint") or "")[:160],
                 "interface_hint": str(spec_obj.get("interface_hint") or ""),
                 "default_spec": spec_obj,
                 "worktree_local_path": local_mirror_rel,
+                "manual_local_path": manual_rel,
             }
         )
 

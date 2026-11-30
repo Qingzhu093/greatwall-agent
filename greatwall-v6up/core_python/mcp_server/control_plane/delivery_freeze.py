@@ -110,13 +110,27 @@ def export_stage3_deliverables_v03(
             raise FailClosedError(ERR_INVALID_INPUT, f"FULL 交付包漏交当前生效口径 FULL_GOAL 核心成果：{missing}")
 
     repro_nodes_rows: list[sqlite3.Row] = []
-    for nid in reproduction_candidate_nodes or []:
+    seen_repro_nids: set[str] = set()
+    for raw_nid in reproduction_candidate_nodes or []:
+        nid_s = str(raw_nid or "").strip()
+        if not nid_s:
+            continue
+        if nid_s.upper().startswith("L3-"):
+            l3_author = conn.execute(
+                "SELECT author_node_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED'",
+                (nid_s,),
+            ).fetchone()
+            if l3_author and str(l3_author["author_node_id"] or "").strip():
+                nid_s = str(l3_author["author_node_id"]).strip()
+        if nid_s in seen_repro_nids:
+            continue
         node = conn.execute(
-            "SELECT node_id, question_id, branch_id, branch_kind, human_modified, worktree_abs_path, retained_snapshot_abs_path, candidate_rel_path FROM lineage_nodes WHERE node_id = ?",
-            (str(nid),),
+            "SELECT node_id, question_id, branch_id, branch_kind, human_modified, worktree_abs_path, retained_snapshot_abs_path, candidate_rel_path, bound_obs_ids_json FROM lineage_nodes WHERE node_id = ?",
+            (nid_s,),
         ).fetchone()
         if node is None:
-            raise FailClosedError(ERR_NOT_FOUND, f"复现节点 {nid!r} 不存在")
+            raise FailClosedError(ERR_NOT_FOUND, f"复现节点 {raw_nid!r} 不存在（请传入有效 node_id 如 L3 条目的 author_node_id）")
+        seen_repro_nids.add(nid_s)
         repro_nodes_rows.append(node)
 
     if mode_u == "FULL" and not repro_nodes_rows:
@@ -148,14 +162,35 @@ def export_stage3_deliverables_v03(
             node_bundle_dir = repro_dir / f"{node['question_id']}_{node['node_id']}"
             copied_rel = ""
             copied_tools: list[str] = []
-            if src_base is not None and src_base.is_dir() and art_rel:
-                src_f = src_base / art_rel
-                if not src_f.is_file():
-                    raise FailClosedError(ERR_NOT_FOUND, f"复现节点 {node['node_id']!r} 入口工件 {art_rel!r} 缺失")
+            if art_rel:
+                cand_sources: list[Path] = []
+                if src_base is not None and src_base.is_dir():
+                    cand_sources.append(src_base / art_rel)
+                obs_rows = conn.execute(
+                    "SELECT frozen_code_snapshot_path FROM observations WHERE node_id = ? ORDER BY created_at DESC",
+                    (str(node["node_id"]),),
+                ).fetchall()
+                for orow in obs_rows:
+                    fsp = str(orow["frozen_code_snapshot_path"] or "").strip()
+                    if fsp and Path(fsp).is_dir():
+                        cand_sources.append(Path(fsp) / art_rel)
+                cap_rows = conn.execute(
+                    "SELECT capsule_dir_abs_path FROM internal_research_ledger WHERE author_node_id = ? AND ledger_type = 'L3_VERIFIED'",
+                    (str(node["node_id"]),),
+                ).fetchall()
+                for crow in cap_rows:
+                    cdir = str(crow["capsule_dir_abs_path"] or "").strip()
+                    if cdir and Path(cdir).is_dir():
+                        cand_sources.append(Path(cdir) / art_rel)
+                        cand_sources.append(Path(cdir) / "appendix" / Path(art_rel).name)
+                src_f = next((p for p in cand_sources if p.is_file()), None)
+                if src_f is None:
+                    raise FailClosedError(ERR_NOT_FOUND, f"复现节点 {node['node_id']!r} 入口工件 {art_rel!r} 缺失（已核查节点快照、观测快照与胶囊附录）")
                 dst_f = node_bundle_dir / Path(art_rel)
                 dst_f.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_f, dst_f)
                 copied_rel = dst_f.relative_to(staging_dir).as_posix()
+            if src_base is not None and src_base.is_dir():
                 tools_src = src_base / "tools"
                 if tools_src.is_dir():
                     for tf in sorted(tools_src.rglob("*")):
@@ -166,8 +201,6 @@ def export_stage3_deliverables_v03(
                         dst_t.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(tf, dst_t)
                         copied_tools.append(dst_t.relative_to(staging_dir).as_posix())
-            elif art_rel:
-                raise FailClosedError(ERR_NOT_FOUND, f"复现节点 {node['node_id']!r} 找不到快照或工作树目录")
 
             # 复用分支/盲审的已批准公开材料装配逻辑：自动发现默认 inputs/，绝不带入未批准的 rulings/ 草稿
             node_bundle_dir.mkdir(parents=True, exist_ok=True)

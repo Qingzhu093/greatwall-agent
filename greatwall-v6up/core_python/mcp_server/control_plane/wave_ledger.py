@@ -25,7 +25,8 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         dict(r)
         for r in conn.execute(
             """
-            SELECT entry_id, l3_entry_kind, goal_coverage, publish_tier, verified_spec_revision, title, created_at,
+            SELECT entry_id, l3_entry_kind, goal_coverage, publish_tier, entry_tier, parent_entry_id,
+                   superseded_by_entry_id, verified_spec_revision, title, created_at,
                    author_family_id, author_node_id, exact_verified_scope_md, rigor_score, novelty_score,
                    significance_score, overall_score, capsule_dir_abs_path
             FROM internal_research_ledger
@@ -35,8 +36,16 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
             (qid,),
         ).fetchall()
     ]
-    core_l3_rows = [r for r in l3_rows if str(r.get("publish_tier") or "") != "MARGINAL_NOTE"]
-    marginal_l3_rows = [r for r in l3_rows if str(r.get("publish_tier") or "") == "MARGINAL_NOTE"]
+    core_l3_rows = [
+        r
+        for r in l3_rows
+        if str(r.get("entry_tier") or "CORE") == "CORE"
+        and not str(r.get("superseded_by_entry_id") or "").strip()
+        and str(r.get("publish_tier") or "") != "MARGINAL_NOTE"
+    ]
+    marginal_l3_rows = [
+        r for r in l3_rows if str(r.get("entry_tier") or "") == "ADDENDUM" or str(r.get("publish_tier") or "") == "MARGINAL_NOTE"
+    ]
 
     l2_rows = [
         dict(r)
@@ -110,11 +119,25 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         )
         prot = int(f["protection_waves_left"] or 0)
         is_initial_unsealed = fstatus == "ACTIVE" and sealed_cnt == 0
+        is_fallow = fstatus == "ACTIVE" and sq == 0
+        latest_node = conn.execute(
+            """
+            SELECT node_id, generation, mechanism_summary, evidence_grade
+            FROM lineage_nodes
+            WHERE question_id = ? AND family_id = ?
+            ORDER BY generation DESC, created_at DESC LIMIT 1
+            """,
+            (qid, fid),
+        ).fetchone()
         family_matrix.append(
             {
                 "family_id": fid,
                 "family_status": fstatus,
+                "is_fallow": is_fallow,
                 "mechanism_signature": str(f["mechanism_signature"] or ""),
+                "declared_mechanism_signature_md": str(f["declared_mechanism_signature_md"] or f["mechanism_signature"] or ""),
+                "latest_observed_mechanism_summary": str(latest_node["mechanism_summary"] or "") if latest_node else "",
+                "latest_generation": int(latest_node["generation"] or 0) if latest_node else 0,
                 "orthogonal_contrast": str(f["orthogonal_contrast"] or ""),
                 "slot_quota": sq,
                 "in_flight_shovels": in_flight,
@@ -122,8 +145,9 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
                 "sealed_nodes_count": sealed_cnt,
                 "protection_waves_left": prot,
                 "is_initial_unsealed_protected": is_initial_unsealed,
-                "status_label": "初代在研（保护期）" if is_initial_unsealed else ("保护期活跃" if prot > 0 and fstatus == "ACTIVE" else fstatus),
+                "status_label": "休耕待命(slot=0)" if is_fallow else ("初代在研（保护期）" if is_initial_unsealed else ("保护期活跃" if prot > 0 and fstatus == "ACTIVE" else fstatus)),
                 "core_l3_count": sum(1 for r in core_l3_rows if str(r.get("author_family_id") or "") == fid),
+                "addendum_l3_count": sum(1 for r in marginal_l3_rows if str(r.get("author_family_id") or "") == fid),
                 "l2_count": sum(1 for r in l2_rows if str(r.get("author_family_id") or "") == fid),
                 "donor_node_ids": json.loads(f["donor_node_ids_json"] or "[]"),
                 "latest_tree_mandate_md": str(f["latest_tree_mandate_md"] or ""),
@@ -177,6 +201,62 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         saturation_candidate = recent_2_waves_core_l3_delta == 0
     streetlight_flag = "STREETLIGHT_WARNING" if qid in fetch_streetlight_warning_questions(conn) else None
 
+    # v0.3.4 极简三卡补充：Card 1 判别器直测报告 + Card 2 52% UNTESTED 科学赌注与未引用外藏 [R###] 种子池
+    disc_reports = [
+        {
+            "ticket_id": str(dr["ticket_id"]),
+            "instrument_id": dr["instrument_id"],
+            "report": json.loads(dr["discriminator_eval_report_json"] or "{}"),
+            "updated_at": str(dr["updated_at"]),
+        }
+        for dr in conn.execute(
+            """
+            SELECT ticket_id, instrument_id, discriminator_eval_report_json, updated_at
+            FROM works_engineering_queue
+            WHERE question_id = ? AND ticket_type = 'DISCRIMINATOR' AND discriminator_eval_report_json IS NOT NULL
+            ORDER BY updated_at DESC LIMIT 4
+            """,
+            (qid,),
+        ).fetchall()
+    ]
+
+    untested_bets: list[dict[str, Any]] = []
+    for brow in conn.execute(
+        "SELECT node_id, family_id, holiday_bet_json FROM lineage_nodes WHERE question_id = ? AND holiday_bet_json != '{}' ORDER BY created_at DESC LIMIT 30",
+        (qid,),
+    ).fetchall():
+        try:
+            bobj = json.loads(brow["holiday_bet_json"] or "{}")
+        except Exception:
+            bobj = {}
+        if isinstance(bobj, dict) and bobj.get("testable_hypothesis_md") and str(bobj.get("outcome") or "UNTESTED") == "UNTESTED":
+            untested_bets.append(
+                {
+                    "node_id": str(brow["node_id"]),
+                    "family_id": brow["family_id"],
+                    "hypothesis_preview": str(bobj.get("testable_hypothesis_md") or "")[:200],
+                }
+            )
+
+    cited_ext_set = {
+        str(er["target_id"])
+        for er in conn.execute(
+            "SELECT DISTINCT target_id FROM epistemic_edges WHERE target_id LIKE 'R%'"
+        ).fetchall()
+    }
+    unused_external_refs = [
+        {
+            "ref_id": str(xr["ref_id"]),
+            "title": str(xr["title"])[:100],
+            "support_scope": str(xr["support_scope"]),
+        }
+        for xr in conn.execute(
+            "SELECT ref_id, title, support_scope FROM external_literature_cards WHERE question_id = ? OR question_id = 'ALL' ORDER BY ref_id ASC",
+            (qid,),
+        ).fetchall()
+        if str(xr["ref_id"]) not in cited_ext_set
+    ][:8]
+
     return {
         "question_id": qid,
         "active_spec_revision": active_rev,
@@ -187,6 +267,29 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         "question_token_budget": int(qrow["question_token_budget"] or 0) if qrow else 0,
         "max_active_branches": max_slots,
         "total_allocated_slots": total_allocated_slots,
+        "free_maneuver_slots": max(0, max_slots - total_allocated_slots),
+        # v0.3.4 极简三卡结构（供研讨会主席做路线演化、机制签名核查与算力重配）
+        "three_cards": {
+            "card1_tree_evolution_and_signatures": {
+                "max_slots": max_slots,
+                "allocated_slots": total_allocated_slots,
+                "free_slots": max(0, max_slots - total_allocated_slots),
+                "families": family_matrix,
+                "discriminator_direct_evals": disc_reports,
+            },
+            "card2_untested_seeds_and_external_priors": {
+                "untested_holiday_bets": untested_bets[:8],
+                "unexplored_external_cards": unused_external_refs,
+            },
+            "card3_convergence_maturity_summary": {
+                "active_spec_revision": active_rev,
+                "core_l3_count": len(core_l3_rows),
+                "folded_addendum_count": len(marginal_l3_rows),
+                "open_load_bearing_gaps_count": len(open_gaps),
+                "saturation_candidate": saturation_candidate,
+                "streetlight_warning": streetlight_flag,
+            },
+        },
         "original_completion_card": {
             "goal_and_completion_md": str(p0["goal_and_completion_md"] or "") if p0 else "",
             "active_spec_revision": active_rev,

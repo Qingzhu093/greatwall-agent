@@ -652,6 +652,7 @@ export class GreatwallOrchestrator {
       .catch((err) => {
         if (err?.code !== 'GREATWALL_RUN_ABORTED') {
           failed = true
+          this._lastError = `[${taskKey}] ${String(err?.message || err)}`
           this._govCooldownUntil.set(taskKey, Date.now() + 3000)
           this.telemetry.recordEvent('gov_task_error', { taskKey, error: String(err?.message || err) })
         }
@@ -716,6 +717,7 @@ export class GreatwallOrchestrator {
       .catch((err) => {
         if (err?.code !== 'GREATWALL_RUN_ABORTED') {
           failed = true
+          this._lastError = `[explorer:${nid}] ${String(err?.message || err)}`
           this._explorerCooldownUntil?.set(nid, Date.now() + 3000)
           this.telemetry.recordEvent('explorer_worker_error', { nodeId: nid, error: String(err?.message || err) })
         }

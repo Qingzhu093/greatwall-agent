@@ -1,6 +1,6 @@
 {
-  "schema_version": "0.3.3",
-  "tool_count": 44,
+  "schema_version": "0.3.4",
+  "tool_count": 45,
   "canonical_roles": [
     "gw_chief",
     "works_engineer",
@@ -49,6 +49,7 @@
       "get_living_survey",
       "query_library_catalog",
       "get_library_entry",
+      "request_literature_survey",
       "read_lineage_graph",
       "get_companion_context",
       "save_lineage_briefing",
@@ -61,6 +62,7 @@
     ],
     "external_surveyor": [
       "get_survey_requests",
+      "query_academic_sources",
       "publish_external_literature_card",
       "submit_works_ticket"
     ],
@@ -84,6 +86,8 @@
       "get_living_survey",
       "query_library_catalog",
       "get_library_entry",
+      "request_literature_survey",
+      "get_internal_survey_report",
       "get_conference_dossier",
       "moderate_conference_round",
       "submit_conference_verdict",
@@ -121,8 +125,10 @@
   ],
   "long_running_mcp_tools": [
     "export_stage3_final_delivery",
+    "query_academic_sources",
     "recompute_stage_b_only",
     "register_question_instrument",
+    "resolve_works_ticket",
     "run_isolated_eval",
     "upgrade_instrument_with_calibration"
   ],

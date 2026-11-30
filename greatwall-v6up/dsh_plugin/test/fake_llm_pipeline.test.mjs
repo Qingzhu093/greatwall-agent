@@ -414,13 +414,7 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           assert.equal(sb.ok, true, JSON.stringify(sb))
           return '行前看板已落库。'
         }
-        if (api.promptText.includes('阶段 REFLECT_37')) {
-          const r37 = await api.callTool('get_companion_context', { branch_id: createdBranchId, node_id: createdNodeId, mode: 'REFLECT_37' })
-          assert.equal(r37.ok, true, JSON.stringify(r37))
-          assert.equal(r37.state_snapshot.effective_context_window, 272_000, 'Python 与 JS 必须共享 272k 有效窗口')
-          return '诊断：请核验锐角三角形支撑边界是否无遗漏（<=300字）？'
-        }
-        if (api.promptText.includes('探索者 Round 1')) {
+        if (api.promptText.includes('第 2 拍')) {
           const unl = await api.callTool('record_reflection_and_unlock_pull', {
             node_id: createdNodeId,
             selected_categories: ['C08_ATTRACTOR_TRAP'],
@@ -429,6 +423,12 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           })
           assert.equal(unl.ok, true, JSON.stringify(unl))
           return '37% 元反思完成并已解锁内藏。'
+        }
+        if (api.promptText.includes('阶段 REFLECT_37')) {
+          const r37 = await api.callTool('get_companion_context', { branch_id: createdBranchId, node_id: createdNodeId, mode: 'REFLECT_37' })
+          assert.equal(r37.ok, true, JSON.stringify(r37))
+          assert.equal(r37.state_snapshot.effective_context_window, 272_000, 'Python 与 JS 必须共享 272k 有效窗口')
+          return '诊断：请核验锐角三角形支撑边界是否无遗漏（<=300字）？'
         }
         if (api.promptText.includes('阶段 HANDOFF_70')) {
           await api.callTool('get_companion_context', { branch_id: createdBranchId, node_id: createdNodeId, mode: 'HANDOFF_70' })
@@ -490,7 +490,7 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           }
           return '亲笔遗嘱：proof_check.py 与完整分情况证明已完成，请交伴随核验落库。READY_FOR_HANDOFF'
         }
-        if (api.promptText.includes('伴随助手 37% 专家诊断')) {
+        if (api.promptText.includes('苏格拉底') || api.promptText.includes('伴随助手 37% 专家诊断')) {
           return '钝角三角形外接圆直接以最长边为直径，锐角情形正弦定理给出紧上界 d/sqrt(3)。'
         }
         expStep += 1
@@ -630,7 +630,10 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
     assert.equal(runRes.snapshot.stage, 'CLOSED_VERIFIED')
     assert.equal(runRes.snapshot.closure_state.status, 'CLOSED_VERIFIED')
     assert.equal(runRes.snapshot.stage1_works_checked, true, 'Stage 1 必须完成工造司统一核查')
-    assert.equal(auditTrail.worksStage1Called, 1, 'Stage 1 工造司应恰好拉起核查 1 次')
+    assert.ok(
+      auditTrail.worksStage1Called === 1 || orch.telemetry.state.recentEvents.some((e) => e.kind === 'stage1_works_fast_checked'),
+      'Stage 1 工造司应完成核查（新铸造拉起 1 次或存量就绪零 Token 快检通过）',
+    )
     assert.equal(auditTrail.companionSessionIds.size, 1, '单节点伴随 PRE_SPAWN->37%->70% 必须复用同 1 个 sessionId')
     assert.equal(auditTrail.explorerSawPublicInput, true, '探索者必须开箱只读 worktree/inputs/ 公开题面')
     assert.equal(auditTrail.verifierSawPublicInput, true, '盲审官必须开箱只读 blind_sandbox/inputs/ 公开题面')
@@ -756,7 +759,7 @@ test('L2 剧本 2：第五轮全故障回归（缺绑定拒启、无解查新不
           if (resumedAfterAbort) worksRunsAfterResume += 1
           const q = await api.callTool('get_works_engineering_queue', { question_id: 'ALL' })
           for (const t of q.data.engineering_tickets || []) {
-            if (t.status === 'OPEN' && String(t.payload_json || '').includes('HEALTHY_TICKET_CAN_RESOLVE')) {
+            if (t.status === 'OPEN' && String(t.description || t.payload_json || '').includes('HEALTHY_TICKET_CAN_RESOLVE')) {
               await api.callTool('resolve_works_ticket', {
                 ticket_id: t.ticket_id,
                 resolution: 'RESOLVED',
