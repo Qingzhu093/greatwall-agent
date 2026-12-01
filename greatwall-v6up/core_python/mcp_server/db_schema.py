@@ -1,7 +1,6 @@
-"""GreatWall Agent v0.3 SQLite WAL 持久化底座薄门面与公共辅助。
+"""GreatWall Agent v0.4 SQLite WAL 持久化底座薄门面与公共辅助。
 
-底层枚举、基础表、v0.3 增量表与无损迁移已拆至 `mcp_server/db/`，连接与单写者锁位于 `db_runtime.py`。
-本文件保留所有历史导入兼容，并提供工作区隔离路径、FTS5 净化与依赖重审传播。
+底层枚举、纯净 v0.4 表结构与净室迁移位于 `mcp_server/db/`，连接与单写者锁位于 `db_runtime.py`。
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from .db import (  # noqa: F401
     ALLOWED_COMPLIANCE_STATUSES,
     ALLOWED_DEAD_END_CATEGORIES,
     ALLOWED_DELIVERY_MODES,
+    ALLOWED_ENTRY_TIERS,
     ALLOWED_EVIDENCE_GRADES,
     ALLOWED_FACT_EDGE_TYPES,
     ALLOWED_FINAL_VERDICTS,
@@ -41,6 +41,7 @@ from .db import (  # noqa: F401
     ALLOWED_LEAD_STATUSES,
     ALLOWED_LEMMA_GAP_SOURCES,
     ALLOWED_LEMMA_GAP_STATUSES,
+    ALLOWED_LIBRARY_DETAIL_LEVELS,
     ALLOWED_METRIC_DIRECTIONS,
     ALLOWED_MODERATE_DECISIONS,
     ALLOWED_NODE_CONTROL_STATES,
@@ -48,9 +49,10 @@ from .db import (  # noqa: F401
     ALLOWED_OBS_STATUSES,
     ALLOWED_PROPOSAL_ACTIONS,
     ALLOWED_PROPOSAL_STATUSES,
-    ALLOWED_PUBLISH_TIERS,
+    ALLOWED_PULL_LINEAGE_MODES,
     ALLOWED_READ_DEPTHS,
     ALLOWED_REVIEW_SOURCE_TYPES,
+    ALLOWED_REVIEW_STATUSES,
     ALLOWED_RUNTIME_EFFECT_KINDS,
     ALLOWED_RUNTIME_EFFECT_STATUSES,
     ALLOWED_RUNTIME_EFFECT_TARGETS,
@@ -80,6 +82,7 @@ from .db import (  # noqa: F401
     ERR_LOCKED,
     ERR_MISSING_MODEL_BINDING,
     ERR_NOT_FOUND,
+    ERR_STALE_EPOCH,
     ERR_STORAGE,
     SCHEMA_SQL,
     SEALED_HANDOFF_TRIGGER_SQL,

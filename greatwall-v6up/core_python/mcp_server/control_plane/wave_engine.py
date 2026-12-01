@@ -145,7 +145,6 @@ def check_and_open_wave_conference(
         "discussion_rounds": max_rounds,
         "streetlight_warning": hard_ledger["streetlight_warning"],
         "saturation_signal": hard_ledger["increment_and_saturation_signals"]["saturation_signal"],
-        "hard_ledger": hard_ledger,
     }
     board_state = {
         "current_round_no": 1,

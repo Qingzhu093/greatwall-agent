@@ -106,7 +106,7 @@ test('DSH RC5 流式拒答：首次回合与续跑均保留错误码并写入遥
 })
 
 test('1. 8套Preset、8角色路由与平台感知原生工具白名单', () => {
-  assert.equal(ALL_31_MCP_TOOLS.size, 45)
+  assert.equal(ALL_31_MCP_TOOLS.size, 46)
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('register_question_instrument'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('upgrade_instrument_with_calibration'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('resolve_works_ticket'))
@@ -289,11 +289,11 @@ test('同一会话的压力采样按采样顺序落库', async () => {
 })
 
 test('4. 360k 物理时钟（无 eval_count 门槛）与 Stage 1 REVISE/REFUTED 回合收尾', () => {
-  // 零观测纯推导节点在 37% 照常触发 REFLECT_37
+  // 零观测纯推导节点在 37% 照常触发 REFLECT_37，85% 触发 HANDOFF_SEAL
   assert.equal(evaluateContextClockTrigger({ pressureTokens: 133_199, firstReflectionUnlocked: false }).trigger, null)
   assert.equal(evaluateContextClockTrigger({ pressureTokens: 133_200, firstReflectionUnlocked: false }).trigger, 'REFLECT_37')
   assert.equal(evaluateContextClockTrigger({ pressureTokens: 200_000, firstReflectionUnlocked: true }).trigger, null)
-  assert.equal(evaluateContextClockTrigger({ pressureTokens: 252_000, firstReflectionUnlocked: true }).trigger, 'HANDOFF_70')
+  assert.equal(evaluateContextClockTrigger({ pressureTokens: 306_000, firstReflectionUnlocked: true }).trigger, 'HANDOFF_SEAL')
 
   // 采样器优先 sessionProjections，降级 tokenMeter
   const fakeCtx = {
@@ -333,7 +333,7 @@ test('5. GreatwallMcpBridge 分级超时与 Python 31 窄工具实时握手冒�
     assert.equal(bridge.resolveControlTimeoutMs('control_plane/recover_heavy_jobs'), 300_000)
 
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 45)
+    assert.equal(tools.length, 46)
     const snap = await bridge.control('control_plane/schedule_snapshot', {})
     assert.equal(snap?.ok, true)
     assert.equal(snap?.data?.stage, 'STAGE1_PARSE0')
@@ -407,8 +407,8 @@ test('6. pair_lifecycle 单节点同会话伴随暂停续传与 70% 两步清醒
       async continueAliveAgent(sid, promptText) {
         const sess = liveSessions.get(sid)
         events.push({ type: 'continue', role: sess?.role, sid, promptHead: promptText.slice(0, 28) })
-        if (sess?.role === 'explorer' && !promptText.includes('苏格拉底') && !promptText.includes('70% 清醒收官')) {
-          sess.turnSignals.push({ trigger: 'HANDOFF_70' })
+        if (sess?.role === 'explorer' && !promptText.includes('苏格拉底') && !promptText.includes('85% HANDOFF_SEAL')) {
+          sess.turnSignals.push({ trigger: 'HANDOFF_SEAL' })
         }
         return {
           lastAssistantText: sess?.role === 'explorer' ? '亲笔遗嘱：边界已收紧，建议下代检验极值点。' : '已诊断并解锁',
@@ -472,7 +472,7 @@ test('8. 无阈值绝不跳过 37% 提前交接 + 70% 只读禁写/评测 MCP + 
       branch_id: 'b_q1_9',
       question_id: 'Q1',
       worktree_abs_path: wt,
-      briefing_snapshot_md: '#### 1. 核心机制\nBRIEF_BODY_MARKER',
+      spawn_guidance_md: '#### 1. 核心机制\nBRIEF_BODY_MARKER',
       lane_assignment: 'EXPLORATION: 测试五车道透传',
     }
 
@@ -549,7 +549,7 @@ test('8. 无阈值绝不跳过 37% 提前交接 + 70% 只读禁写/评测 MCP + 
       async continueAliveAgent(sid, promptText) {
         const sess = liveSessions.get(sid)
         if (sess?.role === 'explorer') {
-          if (promptText.includes('70% 清醒收官')) {
+          if (promptText.includes('85% HANDOFF_SEAL')) {
             sequence.push('explorer:will_turn')
             return { lastAssistantText: '亲笔遗嘱正文_PERSISTED', blackboxSummary: 'bb_final', turnSignals: sess.turnSignals, nativeThresholds: [], isAbnormalEnd: false }
           }
@@ -562,7 +562,7 @@ test('8. 无阈值绝不跳过 37% 提前交接 + 70% 只读禁写/评测 MCP + 
             sess.turnSignals.push({ trigger: 'REFLECT_37' })
           } else if (expTurn === 3) {
             sequence.push('explorer:turn3:hit_70')
-            sess.turnSignals.push({ trigger: 'HANDOFF_70' })
+            sess.turnSignals.push({ trigger: 'HANDOFF_SEAL' })
           }
         } else if (sess?.role === 'lineage_companion') {
           if (promptText.includes('探索者 Round 1')) {
@@ -581,7 +581,7 @@ test('8. 无阈值绝不跳过 37% 提前交接 + 70% 只读禁写/评测 MCP + 
     assert.ok(sequence.lastIndexOf('setReadonly:true') > sequence.indexOf('explorer:turn3:hit_70'), '必须触达 70% 后才切只读收官')
     const persistWill = persistedCalls.find((c) => c.method === 'control_plane/record_pending_handoff')
     assert.ok(persistWill, '探索者写完遗嘱销毁前必须持久化 pending_handoff 至 SQLite')
-    assert.equal(persistWill.params.explorer_will_md, '亲笔遗嘱正文_PERSISTED')
+    assert.equal(persistWill.params.explorer_summary_md, '亲笔遗嘱正文_PERSISTED')
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
@@ -615,7 +615,7 @@ test('10. 不跑到 70% 不停工（>8 轮续推不强切）+ 37% 未真解锁�
       branch_id: 'b_long',
       question_id: 'Q1',
       worktree_abs_path: wt,
-      briefing_snapshot_md: '五段看板',
+      spawn_guidance_md: '战略寄语',
       lane_assignment: '',
     }
     let expTurn = 0
@@ -670,7 +670,7 @@ test('10. 不跑到 70% 不停工（>8 轮续推不强切）+ 37% 未真解锁�
         const sess = liveSessions.get(sid)
         if (sess?.role === 'explorer') {
           explorerPrompts.push(promptText)
-          if (promptText.includes('70% 清醒收官')) {
+          if (promptText.includes('85% HANDOFF_SEAL')) {
             return { lastAssistantText: '11轮后亲笔遗嘱', blackboxSummary: 'bb', turnSignals: sess.turnSignals, nativeThresholds: [], isAbnormalEnd: false }
           }
           if (promptText.includes('苏格拉底')) {
@@ -680,7 +680,7 @@ test('10. 不跑到 70% 不停工（>8 轮续推不强切）+ 37% 未真解锁�
           if (expTurn === 2) {
             sess.turnSignals.push({ trigger: 'REFLECT_37' })
           } else if (expTurn === 11) {
-            sess.turnSignals.push({ trigger: 'HANDOFF_70' })
+            sess.turnSignals.push({ trigger: 'HANDOFF_SEAL' })
           }
         }
         // 故意让伴随在 37% 问答中不调用 record_reflection_and_unlock_pull
@@ -1460,7 +1460,7 @@ test('26. GreatwallMcpBridge.describeContracts 实时握手与 Node 静态契约
   try {
     const snap1 = await bridge.describeContracts()
     const pyAll = [...new Set(Object.values(snap1.role_mcp_tools || {}).flat())].sort()
-    assert.equal(snap1.tool_count, 45)
+    assert.equal(snap1.tool_count, 46)
     assert.deepEqual(pyAll, [...ALL_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.readonly_blocked_mcp_tools].sort(), [...READONLY_BLOCKED_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.long_running_mcp_tools].sort(), [...LONG_RUNNING_MCP_TOOLS].sort())
@@ -1739,7 +1739,7 @@ test('31. Phase 2B RC5 严格 JSON Schema 适配：遍历全量 47 工具 100% �
 
   try {
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 45)
+    assert.equal(tools.length, 46)
     for (const t of tools) {
       const adapted = normalizeSchemaForDsh(t.inputSchema, { toolName: t.name })
       assertRc5StrictSchema(adapted, t.name)

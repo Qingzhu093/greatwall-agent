@@ -1,4 +1,4 @@
-"""GreatWall Agent v0.3.4 治理、外藏学术引擎、编年史与工造司窄工具契约。"""
+"""GreatWall Agent v0.4 治理、外藏学术采编、生态测绘与科研仪器科窄工具契约。"""
 
 from __future__ import annotations
 
@@ -14,14 +14,14 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="chief_get_overview_snapshot",
         roles="gw_chief",
         access="read",
-        description="[gw_chief] L0 轻量全局总览：返回自主档位、各子题状态、多游标树森林（含可逆休耕 k=0 与按需退修槽）、待确认提案/事后审阅备忘与活跃研讨会。",
+        description="[gw_chief] 轻量全局总览：返回自主档位、各子题状态、学派演化森林（含可逆休耕 k=0 与按需退修短槽）、待确认提案与活跃研讨会。",
         input_schema=_schema({"question_id": {"type": "string", "default": "ALL"}}, []),
     ),
     _spec(
         name="chief_trace_entity",
         roles="gw_chief",
         access="read",
-        description="[gw_chief] L1 强外键 Chain of Recall 下钻查账（question / family / node / review / entry / conference / proposal / gap / obs）。",
+        description="[gw_chief] 强外键 Chain of Recall 下钻查账（question / family / node / review / entry / conference / proposal / gap / obs）。",
         input_schema=_schema(
             {
                 "entity_type": {"type": "string"},
@@ -34,7 +34,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="chief_read",
         roles="gw_chief",
         access="read",
-        description="[gw_chief] L2 按 UTF-16 游标分页只读任意单对象（契约、状态盘、手稿、胶囊、仪器手册 instrument/<id>、公报、回执等）。",
+        description="[gw_chief] 按 UTF-16 游标分页只读任意单对象（契约、生态地图 archive_map/<Q>、节点微仓库 node/<id>/(readme|summary|transcript)、胶囊、仪器手册、公报、回执等）。",
         input_schema=_schema(
             {
                 "resource": {"type": "string"},
@@ -80,6 +80,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                         "lead_kind": {"type": "string"},
                         "anchor_node_id": {"type": ["string", "null"]},
                         "secondary_node_ids": {"type": "array", "items": {"type": "string"}},
+                        "clean_slate": {"type": "boolean"},
                         "goal_md": {"type": "string"},
                         "spawn_immediately": {"type": "boolean"},
                         "primary_node_id": {"type": "string"},
@@ -100,6 +101,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                             },
                         },
                         "question_id": {"type": "string"},
+                        "question_goals_by_id": {"type": "object"},
                         "sub_op": {"type": "string"},
                         "composite_entry_ids": {"type": "array", "items": {"type": "string"}},
                         "gap_action": {"type": "string"},
@@ -201,7 +203,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     # ========================================================================
-    # 2. external_surveyor（3 个：配备专用结构化学术检索/全文提取引擎，物理零院内泄露）
+    # 2. external_surveyor（3 个：专用结构化学术检索引擎，物理零院内泄露）
     # ========================================================================
     _spec(
         name="get_survey_requests",
@@ -215,7 +217,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="external_surveyor",
         access="read",
         long_running=True,
-        description="[external_surveyor] 受控内核级学术文献检索与正文提取引擎：直连 OpenAlex / arXiv / Crossref / Wikipedia MediaWiki REST API，并支持按 arxiv_id 或 oa_url 服务端流式解析 HTML/ar5iv/TeX 中的精确公式与定理段落（物理零本地文件访问）。",
+        description="[external_surveyor] 受控内核级学术文献检索与正文提取引擎：直连 OpenAlex / arXiv / Crossref / Wikipedia MediaWiki REST API，物理零本地文件访问。",
         input_schema=_schema(
             {
                 "query": {"type": "string", "default": ""},
@@ -236,7 +238,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="publish_external_literature_card",
         roles="external_surveyor",
         access="write",
-        description="[external_surveyor] 发布单卡单权威来源外藏卡 [R###]（严禁多篇杂糅与自编未验证公式）或诚实无解结案（UNAVAILABLE_REPORT）。",
+        description="[external_surveyor] 发布单卡单权威来源人类经典文献卡 [R###]（忠实摘录原文献定理与前提，严禁多篇杂糅或自编公式）或诚实无解结案。",
         input_schema=_schema(
             {
                 "outcome": {"type": "string", "default": "CARD_PUBLISHED"},
@@ -256,13 +258,13 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     # ========================================================================
-    # 3. library_chronicler & 零外网院内综述/导览（6 个，纯只读零馆藏状态修改权）
+    # 3. library_chronicler & 客观《馆藏生态地图》/ 院内专题综述（7 个）
     # ========================================================================
     _spec(
         name="get_chronicler_snapshot",
         roles="library_chronicler",
         access="read",
-        description="[library_chronicler] 零外网只读拉取指定子题的活跃 CORE L3 / ADDENDUM 拓扑、外藏 [R###] 索引与待办任务。",
+        description="[library_chronicler] 零外网只读拉取指定子题的在役 CORE L3、L2 反例、外藏 [R###] 目录、最新《馆藏生态地图》与待办任务。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string", "default": "ALL"},
@@ -272,13 +274,30 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     _spec(
+        name="publish_archive_map",
+        roles="library_chronicler",
+        access="write",
+        concludes_turn=True,
+        description="[library_chronicler] 发布或刷新子题客观《馆藏生态地图》（<=2500 字单正文：穿透私有术语揭示共性底层结构、已证实阶梯、带精确前提的证伪边界与开放空白区，严禁下达路线指令）。",
+        input_schema=_schema(
+            {
+                "question_id": {"type": "string"},
+                "archive_map_md": {"type": "string"},
+                "cited_entry_ids": {"type": "array", "items": {"type": "string"}},
+                "trigger_reason": {"type": "string", "default": "REFRESH_ARCHIVE_MAP"},
+                "conference_id": {"type": ["string", "null"], "default": None},
+            },
+            ["question_id", "archive_map_md", "cited_entry_ids"],
+        ),
+    ),
+    _spec(
         name="export_stage3_final_delivery",
         roles="library_chronicler",
         access="write",
         needs_workspace_root=True,
         long_running=True,
         concludes_turn=True,
-        description="[library_chronicler] 基于已审 CORE L3 汇编 Stage 3 五件套（统一消化 delivery_notes_md 非阻塞润色备注）并冻结 verified_capsules/。",
+        description="[library_chronicler] 基于在役 CORE L3 汇编 Stage 3 终稿五件套（含饱和结题子题的已证范围与开放边界诚实说明）并冻结 verified_capsules/。",
         input_schema=_schema(
             {
                 "delivery_mode": {"type": "string"},
@@ -294,7 +313,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="request_internal_survey",
         roles=("explorer", "lineage_companion", "gw_chief"),
         access="write",
-        description="[explorer(37%+)/lineage_companion(TIER_2)/gw_chief] 异步请求零外网院内专题文献综述或子题知识导览图（每节点最多两次）。",
+        description="[explorer(37%+)/lineage_companion/gw_chief] 异步请求零外网院内专题文献综述（每节点最多两次）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -309,7 +328,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_internal_survey_report",
         roles=("explorer", "lineage_companion", "gw_chief", "conference_chair"),
         access="read",
-        description="[explorer(37%+)/lineage_companion(TIER_2)/conference_chair/gw_chief] 读取纯只读院内专题综述或《子题知识导览图》。",
+        description="[explorer(37%+)/lineage_companion/conference_chair/gw_chief] 读取纯只读院内专题综述报告。",
         input_schema=_schema(
             {
                 "survey_req_id": {"type": "string", "default": ""},
@@ -322,7 +341,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_internal_survey_task",
         roles="library_chronicler",
         access="read",
-        description="[library_chronicler] 读取专题原始查询、全馆三层目录、外藏 [R###] 目录、题面契约与有效观测摘要。",
+        description="[library_chronicler] 读取专题综述原始查询、全馆三书架目录、题面契约与有效观测摘要。",
         input_schema=_schema({"survey_req_id": {"type": "string"}}, ["survey_req_id"]),
     ),
     _spec(
@@ -330,7 +349,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="library_chronicler",
         access="write",
         concludes_turn=True,
-        description="[library_chronicler] 发布 200–16000 字纯只读院内专题综述/知识导览（支持引用 L3/L2/R###/Obs，严禁下路线指令，零馆藏修改权）。",
+        description="[library_chronicler] 发布 200–16000 字纯只读院内专题综述（只做证据综合，绝不替研究者下达路线指令）。",
         input_schema=_schema(
             {
                 "survey_req_id": {"type": "string"},
@@ -342,13 +361,13 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     # ========================================================================
-    # 4. conference_chair（3 个：极简三卡账本、机制核查、AUTOPILOT 硬契约公报）
+    # 4. conference_chair（3 个：置顶 <6KB 极简三卡账本、焦点追问、共同体公报）
     # ========================================================================
     _spec(
         name="get_conference_dossier",
         roles="conference_chair",
         access="read",
-        description="[conference_chair] L0 拉取研讨会极简三卡账本（①各树波次演进轨迹与机制签名对照、②52% UNTESTED 赌注与外藏种子池、③折叠式结题成熟度摘要）与共享看板帖流。",
+        description="[conference_chair] 拉取研讨会置顶极简三卡账本 hard_ledger（<6KB：活跃流派演进轨迹、未测种子池、结题与饱和信号）及共享看板帖流。",
         input_schema=_schema({"conference_id": {"type": "string"}}, ["conference_id"]),
     ),
     _spec(
@@ -356,7 +375,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="conference_chair",
         access="write",
         concludes_turn=True,
-        description="[conference_chair] 在 CHAIR_MODERATION 阶段决策 CONTINUE_DEBATE（点名 1–3 名末端追辩 <=3 轮）或 CONVERGE_TO_COMMUNIQUE 直入 ADJUDICATING。",
+        description="[conference_chair] 在 CHAIR_MODERATION 阶段决策 CONTINUE_DEBATE（点名 1–3 名代表追辩 <=3 轮）或 CONVERGE_TO_COMMUNIQUE 直入公报裁决。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -374,7 +393,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[conference_chair] 签发三段式《研讨会公报》（支持 SET_TREE_SLOTS(0) 可逆休耕让槽与 Pull 跨树合体；AUTOPILOT 下物理禁调 PAUSE_FOR_HUMAN，疑问记入 human_review_notes_md）。",
+        description="[conference_chair] 签发三段式《研讨会公报》（按底层思想流派治理研究组合，支持 SET_TREE_SLOTS(0) 休耕让槽、SPAWN_SYNTHESIS 合体与 CONVERGE_SATURATED 饱和止盈；严禁低层技术微操）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -390,7 +409,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     # ========================================================================
-    # 5. 全院共享报修（1 个）+ works_engineer（6 个：《仪器使用手册》硬门禁与快照直测）
+    # 5. 全院共享报修（1 个）+ works_engineer（6 个：纯粹科学仪器边界与运行期稳定性）
     # ========================================================================
     _spec(
         name="submit_works_ticket",
@@ -403,7 +422,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "external_surveyor",
         ),
         access="write",
-        description="[全院共享] 向科研仪器科报修或提交 DISCRIMINATOR 判别仪器工单（支持指定 target_node_ids 供上线时对冻结快照直测）。",
+        description="[全院共享] 向科研仪器科提交真实科学评测/环境报修或 DISCRIMINATOR 判别实验工单（内核拦截任何文书排版/文件打包伪工单）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string", "default": "ALL"},
@@ -419,7 +438,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_works_engineering_queue",
         roles="works_engineer",
         access="read",
-        description="[works_engineer] L0 紧凑工程队列骨架（默认仅返 OPEN 工单、UNHEALTHY 熔断仪器、PENDING 重评与仪器调用计数；传 include_resolved=True 分页查历史）。",
+        description="[works_engineer] 紧凑工程队列视图（默认仅返 OPEN 工单、UNHEALTHY 熔断仪器、PENDING 重评与仪器调用计数）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string", "default": "ALL"},
@@ -435,7 +454,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         long_running=True,
-        description="[works_engineer] 注册新科研仪器（硬门禁：VERDICT 须过校准集，且所有仪器必须提供 purpose_one_liner 与包含接口契约/调用样例/tracks 词典的 usage_manual_md，缺手册拒登）。",
+        description="[works_engineer] 注册新科研仪器（硬门禁：VERDICT 须过校准集，且所有仪器必须提供 purpose_one_liner 与 usage_manual_md）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -458,7 +477,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         long_running=True,
-        description="[works_engineer] 校准集 100% 通过即升版仪器，必须同步提交或更新 usage_manual_md 使用手册。",
+        description="[works_engineer] 校准集 100% 通过后升版仪器（STAGE2_EVOLVE 下对健康 VERDICT/ENV 升版须绑定真实 INSTRUMENT_ERROR 或 EXPLOIT 工单，守护跨代可比性）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -489,7 +508,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="works_engineer",
         access="write",
         needs_workspace_root=True,
-        description="[works_engineer] 校验实存后向工作区 SKILL_LEDGER.json 登记共享工具/探针及简要调用说明。",
+        description="[works_engineer] 校验实存后向工作区 SKILL_LEDGER.json 登记共享领域探索工具及调用说明。",
         input_schema=_schema(
             {
                 "skill_id": {"type": "string"},
@@ -510,7 +529,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         long_running=True,
-        description="[works_engineer] 显式结案工造司工单；若为带 target_node_ids 的 DISCRIMINATOR 工单且传 instrument_id，自动对目标冻结快照直测生成客观对比报告。",
+        description="[works_engineer] 显式结案工单；若为带 target_node_ids 的 DISCRIMINATOR 工单且传 instrument_id，自动对冻结快照直测生成客观对比报告。",
         input_schema=_schema(
             {
                 "ticket_id": {"type": "string"},

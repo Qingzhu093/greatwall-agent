@@ -193,6 +193,7 @@ export class GreatwallControlService {
       defaultAgentOptions: opts.defaultAgentOptions || this.config.defaultAgentOptions || {},
       maxEffectiveContextWindow: this.config.maxEffectiveContextWindow,
       contextHolidayPct: this.config.contextHolidayPct,
+      contextHandoffPct: this.config.contextHandoffPct,
       protectedDirs,
       onChiefNotify: async (ev) => {
         chiefInbox.ingest(ev)

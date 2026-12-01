@@ -1,4 +1,13 @@
-/** GreatWall v0.3 领域总览视图：一屏直答「正在做什么 / 卡在哪里与待拍板卡 / 已证实基线」。 */
+/** GreatWall v0.4 领域总览视图：一屏直答「正在做什么 / 卡在哪里与待拍板卡 / 已证实基线」。 */
+/** v0.4 馆藏分层正名：entry_tier（CORE / SUPERSEDED）与 tree_verified 客观徽章。 */
+function gwLedgerTier(item) {
+  return String(item?.entry_tier || "").toUpperCase() === "SUPERSEDED" ? "SUPERSEDED" : "CORE";
+}
+
+function gwLedgerTreeVerified(item) {
+  return Boolean(Number(item?.tree_verified || 0));
+}
+
 function ThreeQuestionsView({ data, busy, onControl, getUiWorkspace }) {
   const status = data?.status || {};
   const insp = data?.inspector || {};
@@ -10,6 +19,7 @@ function ThreeQuestionsView({ data, busy, onControl, getUiWorkspace }) {
   const subproblems = Array.isArray(rawSubs) ? rawSubs : Object.values(rawSubs || {});
   const proposals = insp.pending_proposals || [];
   const l3List = (insp.internal_ledger || []).filter((x) => x.ledger_type === "L3_VERIFIED" && Number(x.is_active ?? 1) === 1);
+  const coreL3Count = l3List.filter((x) => gwLedgerTier(x) === "CORE").length;
   const autonomyMode = status.autonomyMode || insp.snapshot?.autonomy_mode || "WAVE_CONFIRM";
 
   const emptyProposalHint = isClosed
@@ -191,7 +201,7 @@ function ThreeQuestionsView({ data, busy, onControl, getUiWorkspace }) {
           jsxs("div", {
             className: "gw-card-hd",
             children: [
-              jsx("span", { children: `③ 已证实知识基线 L3 (${l3List.length})` }),
+              jsx("span", { children: `③ 已证实知识基线 L3（在役 CORE ${coreL3Count} / 共 ${l3List.length}）` }),
               jsx("span", { className: "gw-muted", children: `全局口径 v${status.latestSpecRevision || 0}` })
             ]
           }),
@@ -217,8 +227,9 @@ function ThreeQuestionsView({ data, busy, onControl, getUiWorkspace }) {
                               ? jsx("span", { className: "gw-badge gw-b-ok", title: item.capsule_dir_abs_path, children: `胶囊(${capCount || "已固化"})` })
                               : null,
                             jsx("span", {
-                              className: stateBadgeClass(item.goal_coverage === "FULL_GOAL" ? "STOPPED_SOLVED" : "INFO"),
-                              children: `${item.goal_coverage || item.l3_entry_kind}${item.publish_tier === "MARGINAL_NOTE" ? " · 边缘" : (item.publish_tier === "VERIFIED_INCREMENTAL" ? " · 增量" : " · 基线")}`
+                              className: stateBadgeClass(gwLedgerTier(item) === "CORE" ? "STOPPED_SOLVED" : "INFO"),
+                              title: `entry_tier=${gwLedgerTier(item)} · tree_verified=${gwLedgerTreeVerified(item) ? "1" : "0"}`,
+                              children: `🏆 ${gwLedgerTier(item)}${gwLedgerTreeVerified(item) ? " · Tree-Verified" : ""}`
                             })
                           ]
                         })

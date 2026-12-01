@@ -4,7 +4,9 @@
  * 核心升级（对齐 09 §5.2 & agent_kb/05）：
  * 1. 彻底废除 `evalCount >= 1` 反思锁：`pct >= 0.37 && !unlocked` 立即触发 `REFLECT_37`，
  *    保障纯数学推导与零仪器探索节点同样准时获得 37% 诊断反思与内藏解锁；
- * 2. `pct >= 0.70` 触发 `HANDOFF_70`，进入探索者只读亲笔遗嘱 + 伴随单写交接两步闭环；
+ * 2. `pct >= 0.85` 触发 `HANDOFF_SEAL`，进入探索者只读亲笔总结 + 伴随单写清醒交班封存两步闭环；
+ *    水位全部由 core_python/config.json 的 `context_reflect_hint_pct / context_holiday_pct / context_handoff_pct`
+ *    经 `configureClockThresholds()` 显式透传，严禁任何硬编码 0.70 覆盖配置；
  * 3. `submit_stage1_blind_ledger` 在 `REVISE` 或 `REFUTED` 时立刻 `exec.concludeTurn()`，
  *    `PASS` 或 `PARTIAL_PASS` 时保留回合继续解盲执行 Stage 2。
  * @module dsh-greatwall-v6up/clock_and_turn_gap
@@ -16,6 +18,48 @@ import { readChiefTranscript } from './sessions/chief_transcript.js'
 
 const DIRECT_CHIEF_TOOLS = new Set(['chief_operate', 'chief_send_branch_note', 'chief_seed_branch'])
 const pendingPressureSyncs = new WeakMap()
+
+/** 温和退场四前缀（缩编/圆桌休眠/剪枝/归档）：绝不当普通宿主暂停丢弃，必须推进 HANDOFF_SEAL 清醒交班封存。 */
+export const GENTLE_EXIT_PREFIXES = Object.freeze([
+  'HIBERNATED_BY_WAVE_CONFERENCE',
+  'DRAINED_BY_SLOT_REDUCTION',
+  'PRUNED_BY_WAVE_CONFERENCE',
+  'ARCHIVED_BY_WAVE_CONFERENCE',
+])
+
+/** 判定 pending_handoff_reason 是否为温和退场（缩编木乃伊根治 B-07）。 */
+export function isGentleExitReason(reason) {
+  const text = String(reason || '').trim()
+  return Boolean(text) && GENTLE_EXIT_PREFIXES.some((prefix) => text.startsWith(prefix))
+}
+
+/** 上下文时钟权威默认水位（与 core_python/config.json 同步，任何调用处都必须显式透传配置值）。 */
+export const DEFAULT_CLOCK_THRESHOLDS = Object.freeze({
+  reflectPct: 0.37,
+  holidayPct: 0.62,
+  handoffPct: 0.85,
+})
+
+let clockThresholds = { ...DEFAULT_CLOCK_THRESHOLDS }
+
+function normalizePct(value, fallback) {
+  const num = Number(value)
+  return Number.isFinite(num) && num > 0 && num < 1 ? num : fallback
+}
+
+/** 由编排器在启动时注入 core_python/config.json 的真实水位，彻底消除硬编码覆盖配置。 */
+export function configureClockThresholds(patch = {}) {
+  clockThresholds = {
+    reflectPct: normalizePct(patch.reflectPct, clockThresholds.reflectPct),
+    holidayPct: normalizePct(patch.holidayPct, clockThresholds.holidayPct),
+    handoffPct: normalizePct(patch.handoffPct, clockThresholds.handoffPct),
+  }
+  return { ...clockThresholds }
+}
+
+export function getClockThresholds() {
+  return { ...clockThresholds }
+}
 
 /**
  * 采样指定 Agent Session 当前上下文 Token 压力水位。
@@ -66,23 +110,26 @@ export function sampleAgentContextPressure(ctx, agent, defaultWindow = 360_000) 
 }
 
 /**
- * 纯函数计算当前上下文水位触发器（v3.0：无 `evalCount >= 1` 限制！）。
+ * 纯函数计算当前上下文水位触发器（无 `evalCount >= 1` 限制）。
+ * 默认水位来自模块级配置（`configureClockThresholds`），所有调用处显式透传 ref/handoff 配置。
  * @param {{ pressureTokens: number, contextWindow?: number, firstReflectionUnlocked?: boolean, reflectPct?: number, handoffPct?: number }} params
- * @returns {{ pressurePct: number, trigger: 'HANDOFF_70' | 'REFLECT_37' | null }}
+ * @returns {{ pressurePct: number, trigger: 'HANDOFF_SEAL' | 'REFLECT_37' | null }}
  */
 export function evaluateContextClockTrigger({
   pressureTokens,
   contextWindow = 360_000,
   firstReflectionUnlocked = false,
-  reflectPct = 0.37,
-  handoffPct = 0.70,
+  reflectPct = clockThresholds.reflectPct,
+  handoffPct = clockThresholds.handoffPct,
 }) {
   const denom = Math.max(1, Number(contextWindow) || 360_000)
   const pct = Math.max(0, Number(pressureTokens) || 0) / denom
-  if (pct >= handoffPct) {
-    return { pressurePct: pct, trigger: 'HANDOFF_70' }
+  const effHandoff = normalizePct(handoffPct, clockThresholds.handoffPct)
+  const effReflect = normalizePct(reflectPct, clockThresholds.reflectPct)
+  if (pct >= effHandoff) {
+    return { pressurePct: pct, trigger: 'HANDOFF_SEAL' }
   }
-  if (pct >= reflectPct && !firstReflectionUnlocked) {
+  if (pct >= effReflect && !firstReflectionUnlocked) {
     return { pressurePct: pct, trigger: 'REFLECT_37' }
   }
   return { pressurePct: pct, trigger: null }
@@ -145,7 +192,9 @@ export function installLiveClockObservers({
   nodeId = '',
   role,
   contextWindowTokens = 360_000,
-  contextHolidayPct = 0.52,
+  contextHolidayPct = clockThresholds.holidayPct,
+  reflectPct = clockThresholds.reflectPct,
+  handoffPct = clockThresholds.handoffPct,
   onNativeThresholdHit,
 }) {
   if (role !== 'explorer' || !nodeId || !bridge) {
@@ -156,20 +205,30 @@ export function installLiveClockObservers({
   let holidayTriggered = false
   let lastSyncAtMs = 0
   const THROTTLE_MS = 15_000
+  // B-13：三档水位一律显式透传配置值（默认 0.37 / 0.52 / 0.85），绝不硬编码覆盖
+  const effReflectPct = normalizePct(reflectPct, clockThresholds.reflectPct)
+  const effHolidayPct = normalizePct(contextHolidayPct, clockThresholds.holidayPct)
+  const effHandoffPct = normalizePct(handoffPct, clockThresholds.handoffPct)
+  const emitOnce = (trigger, pressurePct, sourceHook) => {
+    if (lastTriggerEmitted === trigger) return
+    lastTriggerEmitted = trigger
+    onNativeThresholdHit?.({ trigger, pressurePct, sourceHook })
+  }
 
   const checkAndSync = async (sourceHook, { force = false } = {}) => {
     const nowMs = Date.now()
     const sample = sampleAgentContextPressure(rootCtx, agent, contextWindowTokens)
     const estPct = sample.pressureTokens / Math.max(1, sample.contextWindow || contextWindowTokens || 360_000)
-    // 裁决五：每步工具调用间隙按 >=15s 节流写库（跨 37%/70% 阈值或 force 时立即写），避免争抢单写者锁同时消除长回合盲区
-    if (!force && nowMs - lastSyncAtMs < THROTTLE_MS && estPct < 0.37) {
+    // 每步工具调用间隙按 >=15s 节流写库（跨 37% 反思阈值或 force 时立即写），避免争抢单写者锁同时消除长回合盲区
+    if (!force && nowMs - lastSyncAtMs < THROTTLE_MS && estPct < effReflectPct) {
       return
     }
     lastSyncAtMs = nowMs
     const syncRes = await syncLivePressureToDb(rootCtx, agent, bridge, workspaceRoot, nodeId, contextWindowTokens)
     const rowData = syncRes?.data ?? syncRes ?? {}
     const nodeStatus = String(rowData.node_status || '')
-    if (nodeStatus && nodeStatus !== 'EXPLORING' && nodeStatus !== 'ACTIVE_REVISING') {
+    const gentleExit = isGentleExitReason(rowData.pending_handoff_reason)
+    if (nodeStatus && nodeStatus !== 'EXPLORING' && nodeStatus !== 'ACTIVE_REVISING' && !gentleExit) {
       if (lastTriggerEmitted !== 'NODE_TERMINATED') {
         lastTriggerEmitted = 'NODE_TERMINATED'
         onNativeThresholdHit?.({ trigger: 'NODE_TERMINATED', nodeStatus, sourceHook })
@@ -183,21 +242,26 @@ export function installLiveClockObservers({
       pressureTokens: rowData.pressure_tokens ?? sample.pressureTokens,
       contextWindow: effWindow,
       firstReflectionUnlocked: unlocked,
+      reflectPct: effReflectPct,
+      handoffPct: effHandoffPct,
     })
 
-    if (unlocked && rowData.holiday_completed === false && pressurePct >= contextHolidayPct) {
+    // B-07：温和退场（缩编/圆桌休眠/剪枝/归档）必须推进 HANDOFF_SEAL 清醒交班封存，绝不当作普通暂停丢弃
+    if (gentleExit) {
+      emitOnce('HANDOFF_SEAL', pressurePct, `${sourceHook}:gentle_exit:${String(rowData.pending_handoff_reason).slice(0, 48)}`)
+      return rowData
+    }
+    if (unlocked && rowData.holiday_completed === false && pressurePct >= effHolidayPct) {
       if (!holidayTriggered) {
         holidayTriggered = true
-        onNativeThresholdHit?.({ trigger: 'HOLIDAY_52', pressurePct, sourceHook })
+        emitOnce('HOLIDAY_52', pressurePct, sourceHook)
       }
       return rowData
     }
-    if (trigger === 'HANDOFF_70' && lastTriggerEmitted !== 'HANDOFF_70') {
-      lastTriggerEmitted = 'HANDOFF_70'
-      onNativeThresholdHit?.({ trigger: 'HANDOFF_70', pressurePct, sourceHook })
+    if (trigger === 'HANDOFF_SEAL') {
+      emitOnce('HANDOFF_SEAL', pressurePct, sourceHook)
     } else if (trigger === 'REFLECT_37' && !lastTriggerEmitted) {
-      lastTriggerEmitted = 'REFLECT_37'
-      onNativeThresholdHit?.({ trigger: 'REFLECT_37', pressurePct, sourceHook })
+      emitOnce('REFLECT_37', pressurePct, sourceHook)
     }
     return rowData
   }
@@ -215,8 +279,11 @@ export function installLiveClockObservers({
   try {
     const dStep = agentCtx.on('agent/pre-step', async (_payload, next) => {
       const node = await checkAndSync('agent/pre-step', { force: true })
-      if (node?.control_state === 'DRAIN_AFTER_TURN'
-          && !node.pending_handoff_reason?.startsWith('HIBERNATED_BY_WAVE_CONFERENCE')) return { kind: 'reject' }
+      // B-07：温和退场四前缀一律放行，让探索者先完成只读亲笔总结再进入 HANDOFF_SEAL 封存；
+      // 仅对真正的宿主暂停 / 缩编收尾态才拒绝新回合（DRAIN_AFTER_TURN 非温和退场）。
+      if (node?.control_state === 'DRAIN_AFTER_TURN' && !isGentleExitReason(node.pending_handoff_reason)) {
+        return { kind: 'reject' }
+      }
       return next()
     })
     if (typeof dStep === 'function') disposers.push(dStep)
@@ -240,7 +307,7 @@ export function shouldConcludeTurnAfterTool(toolName, res) {
   if (!res?.ok) return false
   if (toolName === 'run_isolated_eval') {
     const trigger = res?.data?.clock_signal?.trigger
-    return trigger === 'REFLECT_37' || trigger === 'HANDOFF_70'
+    return trigger === 'REFLECT_37' || trigger === 'HANDOFF_SEAL'
   }
   if (!TURN_CONCLUDING_TOOLS.has(toolName)) return false
   if (toolName === 'submit_stage1_blind_ledger') {
@@ -358,7 +425,7 @@ export function registerScopedMcpTools({
             })
           }
           const trigger = res?.data?.clock_signal?.trigger
-          if (trigger === 'REFLECT_37' || trigger === 'HANDOFF_70') {
+          if (trigger === 'REFLECT_37' || trigger === 'HANDOFF_SEAL') {
             exec.concludeTurn()
             if (typeof onTurnSignal === 'function') {
               onTurnSignal({ role, nodeId, sessionId: agent.id, toolName, trigger, receipt: res })

@@ -11,10 +11,39 @@
 import { runContextHoliday } from './host/context_holiday.js'
 import fs from 'node:fs'
 import path from 'node:path'
-import { sampleAgentContextPressure, syncLivePressureToDb } from './clock_and_turn_gap.js'
+import { isGentleExitReason, sampleAgentContextPressure, syncLivePressureToDb } from './clock_and_turn_gap.js'
 import { COMPANION_REFLECT_ASK_TOOLS, formatNodeSessionTitle } from './prompts.js'
 
 const ACTIVE_EXPLORE_STATUSES = new Set(['EXPLORING', 'ACTIVE_REVISING'])
+
+/** 字数预算默认值（与 core_python/config.json > session_context_clock 保持同源）。 */
+const DEFAULT_CHAR_BUDGETS = Object.freeze({ spawnGuidance: 600, handoff: 8000, archiveMap: 2500 })
+
+export function resolveCharBudgets(orchestrator) {
+  const clk = orchestrator?.runtimeConfig?.session_context_clock || {}
+  const pick = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback)
+  return {
+    spawnGuidance: pick(clk.max_spawn_guidance_chars, DEFAULT_CHAR_BUDGETS.spawnGuidance),
+    handoff: pick(clk.max_handoff_chars, DEFAULT_CHAR_BUDGETS.handoff),
+    archiveMap: pick(clk.max_archive_map_chars, DEFAULT_CHAR_BUDGETS.archiveMap),
+  }
+}
+
+/**
+ * 持久化待交班封存标记（v0.4 纯净 `HANDOFF_SEAL` 与 `explorer_summary_md`）。
+ */
+export async function recordPendingHandoff(control, {
+  workspaceRoot, nodeId, mode = 'HANDOFF_SEAL', explorerSummaryMd = '', reason = '',
+} = {}) {
+  if (typeof control !== 'function' || !nodeId) return null
+  return control('control_plane/record_pending_handoff', {
+    workspace_root: workspaceRoot,
+    node_id: nodeId,
+    mode,
+    explorer_summary_md: String(explorerSummaryMd || ''),
+    reason,
+  }).catch(() => null)
+}
 
 export function scanLocalWorktreeTools(worktreeAbsPath) {
   const toolsDir = path.join(worktreeAbsPath, 'tools')
@@ -59,7 +88,7 @@ export function scanLocalWorktreePublicInputs(worktreeAbsPath) {
 
 export function scanReadonlyDonorMounts(worktreeAbsPath) {
   const found = []
-  for (const dirName of ['.greatwall_donors', '.greatwall_intra_donors', '.greatwall_library']) {
+  for (const dirName of ['.parent_archive', '.greatwall_donors', '.greatwall_intra_donors', '.greatwall_library']) {
     const dir = path.join(worktreeAbsPath, dirName)
     if (!fs.existsSync(dir)) continue
     try {
@@ -84,6 +113,7 @@ export async function disposeNodeCompanion(port, nodeId, status = 'completed') {
 
 /** PRE_SPAWN：确定性会话 ID `gw-comp-<node_id>` 写看板，写完即可释句柄归档（后续阶段原生 resume 唤醒）。 */
 export async function runPreSpawnBriefingWithCompanion(port, node, { signal = null } = {}) {
+  const budgets = resolveCharBudgets(port)
   const compSid = resolveCompanionSessionId(node)
   const runner = typeof port.resumeOrSpawnAgent === 'function' ? port.resumeOrSpawnAgent : port.spawnAndRunAgent
   const compRes = await runner({
@@ -98,7 +128,7 @@ export async function runPreSpawnBriefingWithCompanion(port, node, { signal = nu
     keepAliveAfterIdle: false,
     archiveOnComplete: false,
     signal,
-    prompt: `阶段 PRE_SPAWN（当前处于 TIER_1 防过早锚定保护期，切勿调用 get_living_survey）：请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="PRE_SPAWN")，消化本树战略委任状、同树兄弟在途占坑图与未消费审稿反馈，并按需读取 inputs/instruments/manuals/ 下的仪器手册；跨树融合节点请先读 .greatwall_donors/DONOR_INDEX.md。自主重写五段看板（合计 <= 8000 字），调用 save_lineage_briefing 确认 active_claim_md 占坑声明。`,
+    prompt: `阶段 PRE_SPAWN（TIER_1 防过早锚定保护期：此刻禁止把全馆内藏提前塞给探索者）。请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="PRE_SPAWN")，消化本树战略委任状、同树兄弟在途占坑图与未消费审稿反馈，并按需读取 inputs/instruments/manuals/ 下的仪器手册；跨树融合节点请先读 .greatwall_donors/DONOR_INDEX.md。随后调用 pull_lineage(mode="tree") 核对本学派演化树、置顶公理与已证实死胡同边界，最后调用 save_spawn_guidance(branch_id="${node.branch_id}", node_id="${node.node_id}", focus_guidance_md="...", active_claim_md="...") 提交 <= ${budgets.spawnGuidance} 字导师战略寄语（一句话界定本代独特性 + 当前最值得攻的关键一步 + 最需警惕的已验证死胡同），并在同一调用中确认 active_claim_md 占坑声明。`,
   })
   return compRes
 }
@@ -112,11 +142,15 @@ export async function runReflect37SocraticDialogue(orchestrator, node, expSessio
 
   // 第 1 拍：伴随仅挂载查卷与提问工具（物理卸载 record_reflection_and_unlock_pull），必须先向探索者抛出真实诊断问题
   const askPrompt = `阶段 REFLECT_37 · 第 1 拍（真实 P2P 苏格拉底发问，严禁自问自答）！
-### Explorer 黑匣子外部轨迹摘要 (去思维链)
+请以「领域顶尖外部人类学者审稿人」的身份入场：不是同门师兄，而是第一次读到这份稿子、只认证据与推理严格性、语气客观冷峻的独立审稿人。
+### 双镜头材料 A · 探索者外部行为轨迹（去思维链）
 ${latestBlackbox}
 
-请先调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="REFLECT_37") 获取本树禁区、同题核心馆藏预览与 C01–C11 元反思目录。
-本拍请勿调用解锁工具，请直接面向探索者输出 1–2 个直击其隐含假设、边界盲区或机制漏洞的尖锐苏格拉底问题（不超过 450 字），等待探索者本人真实作答！`
+### 双镜头材料 B · 客观观测与工作树工件
+（运行记录、正式观测编号与产物路径以 get_companion_context 返回的客观回执为准，勿凭叙述推断）
+
+请先调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="REFLECT_37") 获取本树禁区、同题核心馆藏预览与随机抽出的 2 道 S01–S09 外部专家反思镜头，可再用 pull_lineage(mode="tree") 对照本树置顶公理。
+本拍请勿调用解锁工具，请直接面向探索者输出 1–2 个直击其隐含假设、边界盲区或机制漏洞的尖锐苏格拉底问题（不超过 450 字），只问不评、不要给方案、不要替其选择路线，等待探索者本人真实作答！`
 
   let askRes = await runner({
     role: 'lineage_companion',
@@ -150,7 +184,7 @@ ${latestBlackbox}
       archiveOnComplete: false,
       allowedMcpOverride: COMPANION_REFLECT_ASK_TOOLS,
       signal,
-      prompt: '你已查阅上下文但尚未输出提问文本。请立即用 <=400 字纯文本向探索者提出 1–2 个尖锐诊断问题！',
+      prompt: '你已查阅上下文但尚未输出提问文本。请立即以客观冷峻的外部审稿人视角，用 <=400 字纯文本向探索者提出 1–2 个尖锐诊断问题（只问不评）。',
     })
     questionText = String(retryAsk?.lastAssistantText || '').trim()
   }
@@ -164,7 +198,7 @@ ${latestBlackbox}
     try {
       const expReply = await orchestrator.continueAliveAgent(
         expSessionId,
-        `【37% 苏格拉底专家问诊 · 只读纯文本应答】伴随诊断专家针对你前 37% 的探索提出了以下质询（当前已临时锁定只读态，请勿写码或调终端，直接用不超过 450 字纯文本正面作答，答毕自动解锁内藏与全部研究工具）：\n\n${questionText}`,
+        `【37% 苏格拉底专家问诊 · 只读纯文本应答】一位领域顶尖外部人类学者审稿人，针对你前 37% 的推导与产物提出了以下质询（当前已临时锁定只读态，请勿写码或调终端，直接用不超过 450 字纯文本正面作答：正面回应其假设、边界与证据，不必辩解；答毕自动解锁内藏与全部研究工具）：\n\n${questionText}`,
         { signal },
       )
       answerText = String(expReply?.lastAssistantText || '').trim()
@@ -184,7 +218,7 @@ ${questionText.slice(0, 480)}
 ### 探索者真实回答
 ${answerText.slice(0, 480)}
 
-请据此从 C01–C11 选定 1–2 个类别，立即调用 record_reflection_and_unlock_pull(node_id="${node.node_id}", selected_categories=[...], turns=[{"question": ..., "answer": ...}], verdict_3state="SUFFICIENT_EVIDENCE|MINIMAL_EXPERIMENT_NEXT|NEED_CONTROL_GROUP", diagnosis_summary_md="...", recommended_entry_ids=[最多2条馆藏ID]) 完成落库解锁！`
+请据此从 S01–S09（优先采用本拍抽中的 2 道外部专家镜头）选定 1–2 个类别，立即调用 record_reflection_and_unlock_pull(node_id="${node.node_id}", selected_categories=[...], turns=[{"question": ..., "answer": ...}], verdict_3state="SUFFICIENT_EVIDENCE|MINIMAL_EXPERIMENT_NEXT|NEED_CONTROL_GROUP", diagnosis_summary_md="...", recommended_entry_ids=[最多2条馆藏ID]) 完成落库解锁！诊断意见只写客观判据（证据等级、适用边界、缺失对照），不写路线指令。`
     : `探索者在只读问诊回合未返回有效文本。请根据其前序黑匣子轨迹（问题：${(questionText || '前 37% 核心假设核验').slice(0, 200)}；回答记录为"(探索者未返回文本，按已有轨迹客观诊断)"），调用 record_reflection_and_unlock_pull 完成诊断并解锁内藏。`
 
   let unlockSignalReceipt = null
@@ -234,36 +268,39 @@ ${answerText.slice(0, 480)}
   }
 }
 
-/** HANDOFF_70 / CRASH_RECOVERY：按确定性 `gw-comp-<node_id>` 原生 resume 提交封存交班并支持确定性直落。 */
+/** HANDOFF_SEAL / CRASH_RECOVERY：按确定性 `gw-comp-<node_id>` 原生 resume 提交清醒交班封存并支持确定性直落。 */
 export async function runHandoffWithCompanion(
   orchestrator,
   node,
   {
-    mode = 'HANDOFF_70',
+    mode = 'HANDOFF_SEAL',
     latestBlackbox = '',
-    explorerWillText = '',
+    explorerSummaryText = '',
     interruptReason = '',
     signal = null,
   } = {},
 ) {
   const isCrash = mode === 'CRASH_RECOVERY'
+  const budgets = resolveCharBudgets(orchestrator)
   const compSid = resolveCompanionSessionId(node)
-  const effectiveWill = String(explorerWillText || node?.will_md || node?.explorer_will_md || '').trim()
+  const effectiveSummary = String(explorerSummaryText || node?.explorer_summary_md || '').trim()
+  const gentleReason = isGentleExitReason(interruptReason) ? interruptReason
+    : (isGentleExitReason(node?.pending_handoff_reason) ? node.pending_handoff_reason : '')
 
   const promptBody = isCrash
-    ? `阶段 CRASH_RECOVERY（探索者 ${node.node_id} 在 <70% 异常中断：${interruptReason || 'unknown'}）。
+    ? `阶段 CRASH_RECOVERY（探索者 ${node.node_id} 在未达 85% 水位时异常中断：${interruptReason || 'unknown'}）。
 ### 中断前黑匣子轨迹摘要
 ${latestBlackbox || '(无额外轨迹，请直接以工作树工件与客观观测为准)'}
 
-请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="CRASH_RECOVERY")，只要存在有价值的推导或产物即设 is_empty_crash=false 抢救入 DAG，否则设 is_empty_crash=true，调 submit_node_handoff 落库封存。`
-    : `阶段 HANDOFF_70（探索者已完成只读亲笔遗嘱收官并退场）。
-### 探索者亲笔总结与《科研遗嘱》
-${effectiveWill || '(请直接依据工作树与客观观测核对)'}
+请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="CRASH_RECOVERY")，只要存在有价值的推导或产物即设 is_empty_crash=false 抢救入 DAG，否则设 is_empty_crash=true，调 submit_node_handoff 封存落库。`
+    : `阶段 HANDOFF_SEAL（探索者已完成只读亲笔总结并退场${gentleReason ? `；本轮为温和退场 ${String(gentleReason).slice(0, 72)}，同样必须完成清醒交班封存，绝不留空壳节点` : ''}）。
+### 探索者亲笔总结
+${effectiveSummary || '(请直接依据工作树与客观观测核对)'}
 
 ### 探索者退场前黑匣子轨迹摘要
 ${latestBlackbox || '(无额外轨迹)'}
 
-请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="HANDOFF_70")，A/B 双栏和遗嘱合计不超过 8000 字，mechanism_summary 不超过 200 字。有夜科学赌注时用 holiday_bet_outcome 按观测核销。通过 tree_next_action 与 proposed_frontier_leads 管理本树前沿池，成熟论文包（papers/<slug>/）用 manuscript_submissions 异步送审。调用 submit_node_handoff 封存落库。`
+请调用 get_companion_context(branch_id="${node.branch_id}", node_id="${node.node_id}", mode="HANDOFF_SEAL")，为节点微仓库写齐三件套：about_md（<=160 字，一句话界定本代唯一贡献与适用边界）、readme_md（<=3000 字，动机—推导/实验发现—精确适用条件与死胡同—正式观测编号）、spawn_guidance_md（<=${budgets.spawnGuidance} 字，留给下一代的战略寄语），全部封存文本合计不超过 ${budgets.handoff} 字。有夜科学赌注时用 holiday_bet_outcome 按客观观测核销。通过 tree_next_action 与 proposed_frontier_leads 管理本树前沿池，成熟论文包（papers/<slug>/）用 manuscript_submissions 异步送审。最后调用 submit_node_handoff 把以上内容落库进节点微仓库，落库成功即本班结束。`
 
   const runner = typeof orchestrator.resumeOrSpawnAgent === 'function'
     ? orchestrator.resumeOrSpawnAgent
@@ -279,7 +316,7 @@ ${latestBlackbox || '(无额外轨迹)'}
       uiLabel: formatNodeSessionTitle('lineage_companion', {
         questionId: node.question_id,
         nodeId: node.node_id,
-        suffix: isCrash ? '崩溃抢救' : '70%封存交班',
+        suffix: isCrash ? '崩溃抢救' : '85%清醒交班',
       }),
       shortTransaction: true,
       archiveOnComplete: true,
@@ -302,7 +339,15 @@ export async function driveExplorerCompanionPair(
   const toolsManifest = scanLocalWorktreeTools(node.worktree_abs_path)
   const publicInputsList = scanLocalWorktreePublicInputs(node.worktree_abs_path)
   const donorMounts = scanReadonlyDonorMounts(node.worktree_abs_path)
-  const goalMd = snap?.goal_and_completion_md || ''
+  // v0.4：优先取子题级 question_goal_md（全卷原文，绝不 slice 腰斩）；仅单子题课题回退全卷目标
+  const subRuntime = Array.isArray(snap?.subproblem_runtime_state) ? snap.subproblem_runtime_state : []
+  const subRow = subRuntime.find((s) => String(s?.question_id || '') === String(qid))
+  const goalMd = String(
+    subRow?.question_goal_md
+      || snap?.subproblem_states?.[qid]?.question_goal_md
+      || (Array.isArray(snap?.required_questions) && snap.required_questions.length === 1 ? snap?.goal_and_completion_md : '')
+      || '',
+  ).trim()
   const specRev = Number(node.spec_revision ?? snap?.latest_spec_revision ?? 0)
   const effWindow = Number(
     (typeof orchestrator.getEffectiveContextWindow === 'function' ? orchestrator.getEffectiveContextWindow() : 0) ||
@@ -326,18 +371,31 @@ export async function driveExplorerCompanionPair(
         .join('\n')
     : ''
 
-  // L0 开局任务头瘦身（严控 <= 2KB）：不再全量灌入 30 个公开文件列表与 tools/ JSON，按需用 glob/read 或 Pull 工具查阅
+  // v0.4 开局上下文（B-14）：废除全卷契约 slice(0,1200) 腰斩与 18KB 五段式看板，改用
+  // get_library_overview（全卷目标 + 仪器一句话名录 + 外藏 [R###] 菜单）+ pull_lineage(mode=tree)（<4KB 演化树图）
+  // + 伴随已落库的 <=600 字导师战略寄语 spawn_guidance_md（及 REVISION_TASK.md 退修提示）构成高信噪比开局。
+  const budgets = resolveCharBudgets(orchestrator)
+  const spawnGuidanceMd = String(node.spawn_guidance_md || '').trim()
+  const hasRevisionTask = fs.existsSync(path.join(node.worktree_abs_path, 'REVISION_TASK.md'))
+  const isReviseShortSlot = hasRevisionTask || String(node.node_status || '') === 'ACTIVE_REVISING'
+  const revisionTaskHint = hasRevisionTask
+    ? '### 退修任务单（REVISION_TASK.md · 独立退修短槽）\n工作树根目录存在 `REVISION_TASK.md`：请先完整通读，按其中逐条审稿要求补齐证明/实验与修订 `papers/<slug>/`。修订并核验完成后直接总结修改要点并结束回合即可进入 `HANDOFF_SEAL` 重投，无需强行拉高上下文水位。'
+    : ''
   const taskContextParts = [
     '## 当前分配工作区与任务契约',
     `- node_id: \`${node.node_id}\` | branch_id: \`${node.branch_id}\` | family_id: \`${node.family_id || ''}\` | question_id: \`${qid}\` (口径 v${specRev})`,
-    `- branch_kind: \`${node.branch_kind || 'PURE'}\` | effective_context_window: \`${effWindow}\` tokens (37% 问诊解锁 / 52% 赌注 / 70% 清醒交班)`,
-    `- worktree_abs_path: \`${node.worktree_abs_path}\`（公开题面与仪器镜像位于 \`inputs/\`，共有 ${publicInputsList.length} 个公开文件，已有本地 \`tools/\` 模块 ${toolsManifest.length} 个，请按需 \`glob/read\`）`,
+    `- branch_kind: \`${node.branch_kind || 'PURE'}\` | effective_context_window: \`${effWindow}\` tokens（37% 苏格拉底问诊解锁 / 62% 夜科学漫游 / 85% HANDOFF_SEAL 清醒交班）`,
+    `- worktree_abs_path: \`${node.worktree_abs_path}\`（公开题面与仪器镜像位于 \`inputs/\`，共 ${publicInputsList.length} 个公开文件，本地 \`tools/\` 模块 ${toolsManifest.length} 个，按需 \`glob/read\`）`,
     '- 越界退回守则：若人类在聊天窗提出改题/停他枝/结题等全局诉求，立即调用 `handback_to_chief` 原样退回总控，绝不越权执行。',
-    goalMd ? `### Parse 0 课题目标与完成判据\n${goalMd.slice(0, 1200)}` : '',
-    instrumentsMd ? `### 本子题活跃科研仪器目录（调跑前请先查 INST 手册）\n${instrumentsMd}` : '',
-    donorMounts.length ? `### 只读供体/胶囊挂载目录（跨树融合可先读 .greatwall_donors/DONOR_INDEX.md）\n${donorMounts.map((d) => `- \`${d}\``).join('\n')}` : '',
+    '### 0% 开局两步（高信噪比入口，请先完成）\n' +
+      `1. \`get_library_overview(question_id="${qid}")\`：一次性取回本子题完整目标与完成判据、活跃仪器一句话名录与可外借经典文献 [R###] 菜单（0% 阶段仅外藏，不含内藏结论）。\n` +
+      '2. `pull_lineage(mode="tree")`：读出本学派 <4KB 演化树图、置顶公理、正交思想边界与全树客观徽章，避免重复祖先已证结论或重踩已记录死胡同；需要精读某代微仓库时用 mode="readme"。',
+    goalMd ? `### 子题目标与完成判据（全卷原文）\n${goalMd}` : '',
+    instrumentsMd ? `### 本子题活跃科研仪器（调跑前先查 INST 手册）\n${instrumentsMd}` : '',
+    donorMounts.length ? `### 只读挂载抽屉（父节点历史 / 供体 / 胶囊；跨树融合可先读 .greatwall_donors/DONOR_INDEX.md）\n${donorMounts.map((d) => `- \`${d}\``).join('\n')}` : '',
     node.branch_kind === 'HUMAN_SEEDED' ? '### 人类研究蓝图\n请先完整读取 inputs/human_seed_blueprint.md，再按当前任务验证其中的推导。' : '',
-    node.briefing_snapshot_md ? `### Lineage Briefing 五段看板\n${node.briefing_snapshot_md}` : '',
+    spawnGuidanceMd ? `### 导师战略寄语（${spawnGuidanceMd.length} 字 / 上限 ${budgets.spawnGuidance} 字；用于校准方向，不是强制路线）\n${spawnGuidanceMd}` : '',
+    revisionTaskHint,
   ].filter(Boolean)
 
   const runner = typeof orchestrator.resumeOrSpawnAgent === 'function'
@@ -365,7 +423,9 @@ export async function driveExplorerCompanionPair(
     shortTransaction: false,
     signal,
     taskContextText: taskContextParts.join('\n\n'),
-    prompt: `请面向子题 ${qid}（node_id="${node.node_id}"，口径 v${specRev}）开展探索（0–37% 可查阅 inputs/ 与外藏 [R###]，37% 元反思后解锁内藏 L2/L3 与《子题全局总览》）。`,
+    prompt: isReviseShortSlot
+      ? `本节点（node_id="${node.node_id}"，子题 ${qid} 口径 v${specRev}）为独立退修短槽：请立即通读工作树根目录 \`REVISION_TASK.md\`，围绕盲审意见逐条补齐证明、对照或复跑验真并更新对应 \`papers/<slug>/\` 稿件；全部修订核验完成后直接汇报修改摘要并结束回合即可进入交班重投。`
+      : `请面向子题 ${qid}（node_id="${node.node_id}"，口径 v${specRev}）开展探索：先调 get_library_overview(question_id="${qid}") 与 pull_lineage(mode="tree") 建立选题边界与学派坐标；0–37% 依据 inputs/ 与外藏 [R###] 独立推进，37% 与导师完成真实苏格拉底问诊后解锁内藏 L2/L3 胶囊与《馆藏生态地图》。`,
     keepAliveAfterIdle: true,
   })
 
@@ -379,9 +439,9 @@ export async function driveExplorerCompanionPair(
   let finishCurrentTurn = false
   let waveHibernateReason = ''
   let earlyHandoffAuthorized = false
-  let explorerWillText = ''
+  let explorerSummaryText = ''
   let reflectedDone = Boolean(node.first_reflection_unlocked)
-  const holidayPct = orchestrator.getContextHolidayPct?.() ?? 0.52
+  const holidayPct = orchestrator.getContextHolidayPct?.() ?? 0.62
   let holidayDue = false
   let currentTurnSignals = expRes.turnSignals || []
   let currentNativeThresholds = expRes.nativeThresholds || []
@@ -445,9 +505,12 @@ export async function driveExplorerCompanionPair(
         return false
       }
       const ctrlState = String(rowData.control_state || 'AUTO_RUNNING')
-      if (ctrlState === 'DRAIN_AFTER_TURN' && rowData.pending_handoff_reason?.startsWith('HIBERNATED_BY_WAVE_CONFERENCE')) {
-        waveHibernateReason = rowData.pending_handoff_reason
+      // B-07：温和退场四前缀（缩编 / 圆桌休眠 / 剪枝 / 归档）一律先走完只读亲笔总结 + HANDOFF_SEAL 封存，
+      // 绝不落进下面「普通宿主暂停」分支被当作缩编木乃伊直接丢弃。
+      if (ctrlState === 'DRAIN_AFTER_TURN' && isGentleExitReason(rowData.pending_handoff_reason)) {
+        waveHibernateReason = String(rowData.pending_handoff_reason)
         finishCurrentTurn = true
+        orchestrator.recordEvent?.('explorer_gentle_exit_seal', { nodeId: node.node_id, reason: waveHibernateReason })
         return true
       }
       if (ctrlState === 'PAUSE_DRAINING' || ctrlState === 'HUMAN_ACTIVE') {
@@ -467,8 +530,8 @@ export async function driveExplorerCompanionPair(
       if (rowData.first_reflection_unlocked) reflectedDone = true
       holidayDue = reflectedDone && rowData.holiday_completed === false
         && rowData.pressure_tokens / rowData.effective_context_window >= holidayPct
-      if (rowData.trigger === 'HANDOFF_70' && !hasTrigger('HANDOFF_70')) {
-        currentNativeThresholds.push({ trigger: 'HANDOFF_70', pressurePct: rowData.pressure_pct, sourceHook: 'db_sync' })
+      if (rowData.trigger === 'HANDOFF_SEAL' && !hasTrigger('HANDOFF_SEAL')) {
+        currentNativeThresholds.push({ trigger: 'HANDOFF_SEAL', pressurePct: rowData.pressure_pct, sourceHook: 'db_sync' })
       } else if (rowData.trigger === 'REFLECT_37' && !reflectedDone && !hasTrigger('REFLECT_37')) {
         currentNativeThresholds.push({ trigger: 'REFLECT_37', pressurePct: rowData.pressure_pct, sourceHook: 'db_sync' })
       }
@@ -482,6 +545,8 @@ export async function driveExplorerCompanionPair(
       const stillActive = await checkNodeControlAndStatus()
       if (!stillActive) break
       if (earlyHandoffAuthorized || waveHibernateReason) break
+      // 独立退修短槽：专注按 REVISION_TASK.md 修订验真，正常结束回合即可直接进入 HANDOFF_SEAL 重投，绝不强逼硬凑 37%/62%/85% 水位
+      if (isReviseShortSlot) break
       if (holidayDue) {
         const holidayReply = await runContextHoliday(orchestrator, node.node_id, expSessionId, holidayPct, signal)
         if (holidayReply) {
@@ -496,7 +561,7 @@ export async function driveExplorerCompanionPair(
         }
         continue
       }
-      if (hasTrigger('HANDOFF_70')) break
+      if (hasTrigger('HANDOFF_SEAL')) break
 
       if (hasTrigger('REFLECT_37') && !reflectedDone) {
         const refRes = await runReflect37SocraticDialogue(orchestrator, node, expSessionId, latestBlackbox, signal)
@@ -512,7 +577,9 @@ export async function driveExplorerCompanionPair(
         ].filter(Boolean).join('\n')
 
         const postReflectPrompt = reflectedDone
-          ? `伴随助手已完成 37% 专家问诊并为你解锁 TIER_2（全馆 L3/L2 胶囊与《子题全局状态盘》）！\n${diagParts ? `${diagParts}\n` : ''}请按需调用 get_living_survey / query_library_catalog / get_library_entry 推进 37–70% 深度攻坚。`
+          ? `伴随导师已完成 37% 苏格拉底问诊，并为你解锁 TIER_2（全馆 L2/L3 胶囊与《馆藏生态地图》）！\n${diagParts ? `${diagParts}\n` : ''}` +
+            `请调 get_library_overview(question_id="${qid}") 获取一屏式馆藏概览，再按需 query_library_catalog / get_library_entry 精读条目、pull_lineage(mode="tree"|"readme") 核对本树与他树已证结论边界，推进 37–85% 深度攻坚。\n` +
+            '校准而非跟风（Calibration, Not Herding）：善用他树已证引理与反例边界，坚守本学派独特理论路线，切勿盲目克隆他派方案。'
           : '37% 反思对话暂未完成服务端内藏解锁，请先基于当前工作区与外藏继续推进实质研究。'
         const cont = await orchestrator.continueAliveAgent(expSessionId, postReflectPrompt, { signal })
         turnsUsed += 1
@@ -529,11 +596,11 @@ export async function driveExplorerCompanionPair(
 
       if (Number.isFinite(maxExploreTurns) && turnsUsed >= maxExploreTurns) {
         interrupted = true
-        interruptReason = `TURN_LIMIT_WITHOUT_HANDOFF_70:${turnsUsed}`
+        interruptReason = `TURN_LIMIT_WITHOUT_HANDOFF_SEAL:${turnsUsed}`
         break
       }
       const contPrompt = reflectedDone
-        ? '当前上下文尚未达到 70% 交接水位：请继续深化验证、补齐边界或运行高档位仪器观测。'
+        ? '当前上下文尚未达到 85%（HANDOFF_SEAL）清醒交班水位：请继续深化验证、补齐边界或运行高档位仪器观测。'
         : '当前上下文尚未达到 37% 反思水位：请继续深化推导、构造关键测试或调用科研仪器。'
       const cont = await orchestrator.continueAliveAgent(expSessionId, contPrompt, { signal })
       turnsUsed += 1
@@ -566,36 +633,36 @@ export async function driveExplorerCompanionPair(
         const willTurn = await orchestrator.continueAliveAgent(
           expSessionId,
           waveHibernateReason
-            ? '【圆桌休眠 · 只读交班】请简要列出已完成的客观事实、绑定观测编号及一句科研遗嘱，留给封存伴随。'
+            ? `【温和退场 · 只读清醒交班】节点被温和退场（${String(waveHibernateReason).slice(0, 72)}）回收，但本代成果绝不作废：请只读列出已完成的客观事实、绑定观测编号、产物路径与一句留给下一代的前沿遗嘱，随后由伴随导师完成 HANDOFF_SEAL 封存。`
             : earlyHandoffAuthorized
-            ? '【人类授权提前交班 · 只读文本回合】已锁定只读态，请亲笔总结本代客观成果、死胡同与《科研遗嘱》，写完即退场。'
-            : '【70% 清醒收官 · 只读文本回合】已锁定只读态（严禁改码/跑脚本/调写工具），请亲笔总结：(1) 客观进展与工件路径；(2) 已证实死胡同；(3) 留给下代的《科研遗嘱》。',
+            ? '【人类授权提前交班 · 只读文本回合】已锁定只读态，请亲笔总结本代客观成果、已证实死胡同与留给下一代的《科研遗嘱》，写完即退场封存。'
+            : '【85% HANDOFF_SEAL 清醒交班 · 只读文本回合】已锁定只读态（严禁改码/跑脚本/调写工具），请亲笔总结：(1) 客观进展与工件路径；(2) 已证实死胡同与适用边界；(3) 留给下一代的前沿遗嘱。',
           { signal },
         )
-        explorerWillText = String(willTurn.lastAssistantText || '').trim()
+        explorerSummaryText = String(willTurn.lastAssistantText || '').trim()
         latestBlackbox = willTurn.blackboxSummary || latestBlackbox
         lastTurnEndReason = willTurn.turnEndReason ?? lastTurnEndReason
       } catch {}
-      if (!explorerWillText) {
-        explorerWillText = '（已达 70% 水位正常收官，请伴随助手直接依据工作树最新工件与正式观测封存交班）'
+      if (!explorerSummaryText) {
+        explorerSummaryText = '（已达交班水位或温和退场，请伴随导师直接依据工作树最新工件与正式观测完成清醒交班封存）'
       }
       if (callControl) {
-        await callControl('control_plane/record_pending_handoff', {
-          workspace_root: orchestrator.workspaceRoot,
-          node_id: node.node_id,
-          mode: 'HANDOFF_70',
-          explorer_will_md: explorerWillText,
-          reason: waveHibernateReason || (earlyHandoffAuthorized ? 'EARLY_HANDOFF_AUTHORIZED' : 'HANDOFF_70'),
-        }).catch(() => {})
+        await recordPendingHandoff(callControl, {
+          workspaceRoot: orchestrator.workspaceRoot,
+          nodeId: node.node_id,
+          mode: 'HANDOFF_SEAL',
+          explorerSummaryMd: explorerSummaryText,
+          reason: waveHibernateReason || (earlyHandoffAuthorized ? 'EARLY_HANDOFF_AUTHORIZED' : 'HANDOFF_SEAL'),
+        })
       }
     } else if (callControl) {
-      await callControl('control_plane/record_pending_handoff', {
-        workspace_root: orchestrator.workspaceRoot,
-        node_id: node.node_id,
+      await recordPendingHandoff(callControl, {
+        workspaceRoot: orchestrator.workspaceRoot,
+        nodeId: node.node_id,
         mode: 'CRASH_RECOVERY',
-        explorer_will_md: '',
+        explorerSummaryMd: '',
         reason: interruptReason || 'abnormal_end',
-      }).catch(() => {})
+      })
     }
   } finally {
     // 若已让权给人类对话（HUMAN_ACTIVE）或宿主暂停，保留磁盘会话不归档，也不触发崩溃交班
@@ -616,10 +683,10 @@ export async function driveExplorerCompanionPair(
   if (terminatedExternally || yieldedToHuman || pausedByHost) return
 
   await runHandoffWithCompanion(orchestrator, node, {
-    mode: interrupted ? 'CRASH_RECOVERY' : 'HANDOFF_70',
+    mode: interrupted ? 'CRASH_RECOVERY' : 'HANDOFF_SEAL',
     latestBlackbox,
-    explorerWillText,
-    interruptReason,
+    explorerSummaryText,
+    interruptReason: interrupted ? interruptReason : (waveHibernateReason || interruptReason),
     signal,
   })
 }

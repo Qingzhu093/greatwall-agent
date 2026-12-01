@@ -1,6 +1,6 @@
 # GreatWall Agent 参考文献、工程渊源与技术生态索引（REFERENCES）
 
-> **配套文档**：[`ARCHITECTURE.md`](./ARCHITECTURE.md)（`v0.3.3` 现行架构） · [`ROADMAP.md`](./ROADMAP.md)（清账本与演进构想） · [`docs/agent_kb_v0_3/`](./docs/agent_kb_v0_3/README.md)  
+> **配套文档**：[`ARCHITECTURE.md`](./ARCHITECTURE.md)（`v0.4.0` 现行架构） · [`ROADMAP.md`](./ROADMAP.md)（清账本与演进构想） · [`docs/agent_kb_v0_3/`](./docs/agent_kb_v0_3/README.md)  
 > **编写原则与学术规范声明**：  
 > 1. **只收录真实影响设计的来源**：本清单严格限定为对 [`ARCHITECTURE.md`](./ARCHITECTURE.md)（已实现）或 [`ROADMAP.md`](./ROADMAP.md)（未来规划）产生直接设计影响的学术论文、工程报告、开源项目与开放标准，不以泛泛罗列文献数量作为背书。  
 > 2. **严格区分“已落地”与“未来方向”**：每条来源均显式标注状态——**`✅ 已落地 (v0.3.x)`** 表示已进入当前代码库；**`🗺️ 路线图规划 (ROADMAP)`** 表示属于后续演进构想，**当前尚未实现**。  

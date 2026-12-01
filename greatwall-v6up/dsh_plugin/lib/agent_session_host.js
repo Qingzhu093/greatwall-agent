@@ -5,7 +5,7 @@
  * 1. 支持 DSH 0.2.2-rc.5 原生 `ctx.agents.resume(options)` 按确定性 sessionId 从磁盘恢复历史会话
  *    （用于 `gw-comp-<node_id>`、`gw-chair-<conference_id>`、`gw-chief-<ws_hash>`），无历史时平滑回退 `create`；
  * 2. 严守 7 条工程红线：保留 `_inheritParentPermissionState`（防 Windows 0xC0000142）、先 `handle.dispose()` 再 `archiveSession()`、
- *    探索者禁开 pruner；
+ *    探索者禁开 pruner；只读态相位统一为 37% `REFLECT_37` / 52% `HOLIDAY_52` / 85% `HANDOFF_SEAL`；
  * 3. 集成 `runWithTransientRetry` 瞬态 429/5xx 原地退避与 `humanTakeover` 人类发言监测、温和 `injectPolicyChange`。
  * @module dsh-greatwall-v6up/agent_session_host
  */
@@ -49,7 +49,7 @@ export class AgentSessionHost {
     sharedInputPaths = [],
     defaultAgentOptions = {},
     effectiveContextWindow = 360_000,
-    contextHolidayPct = 0.52,
+    contextHolidayPct = 0.62,
     autoArchiveShortTx = true,
     humanTakeover = null,
     telemetry,
@@ -75,7 +75,7 @@ export class AgentSessionHost {
     this._resumeListenerDisposer = this._installResumeAutoRemountListener()
   }
 
-  setSessionReadonly(sessionId, isReadonly, phase = 'HANDOFF_70') {
+  setSessionReadonly(sessionId, isReadonly, phase = 'HANDOFF_SEAL') {
     if (!sessionId) return
     if (isReadonly) this._sessionReadonlyFlags.set(sessionId, phase)
     else this._sessionReadonlyFlags.delete(sessionId)
@@ -509,7 +509,7 @@ export class AgentSessionHost {
         onNativeThresholdHit: (ev) => {
           nativeThresholds.push(ev)
           if (ev.trigger === 'HOLIDAY_52') this.setSessionReadonly(effSid, true, 'HOLIDAY_52')
-          if (['REFLECT_37', 'HOLIDAY_52', 'HANDOFF_70', 'NODE_TERMINATED'].includes(ev.trigger)) {
+          if (['REFLECT_37', 'HOLIDAY_52', 'HANDOFF_SEAL', 'NODE_TERMINATED'].includes(ev.trigger)) {
             thresholdCancelled = true
             try { liveHandleRef?.agent?.cancel?.({ kind: 'hook', reason: ev.trigger }) } catch {}
           }

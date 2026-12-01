@@ -10,13 +10,16 @@ import { AgentSessionHost, resolveAuthoritativeModelBinding } from './agent_sess
 import { disposeNodeCompanion, driveExplorerCompanionPair } from './pair_lifecycle.js'
 import { WorkspaceInstanceLock } from './runtime/instance_lock.js'
 import { WorkerSlotAllocator } from './runtime/worker_slots.js'
-import { RuntimeEffectsConsumer, runInternalSurvey } from './runtime/effects_consumer.js'
+import {
+  RuntimeEffectsConsumer, deliverBranchNote, runArchiveMapRefresh, runInternalSurvey,
+} from './runtime/effects_consumer.js'
 import { HumanTakeoverCoordinator } from './sessions/human_takeover.js'
 import { GovernanceItemCircuitBreaker, selectDispatchableExplorers } from './orchestrator/circuit_breaker.js'
 import { assertValidBlindSandboxResult, buildDispatchRuntimePort } from './orchestrator/runtime_port.js'
 import { WaveConferenceRunner } from './orchestrator/wave_conference_runner.js'
 import { dispatchStage1Step } from './orchestrator/dispatch_stage1.js'
-import { dispatchPendingHandoffRecoveries, dispatchStage2Step } from './orchestrator/dispatch_stage2.js'
+import { dispatchPendingHandoffRecoveries, dispatchStage2Step, runBlindReviewWithSandbox } from './orchestrator/dispatch_stage2.js'
+import { configureClockThresholds } from './clock_and_turn_gap.js'
 import { dispatchStage3Step } from './orchestrator/dispatch_stage3.js'
 
 export { GovernanceItemCircuitBreaker, selectDispatchableExplorers }
@@ -25,7 +28,7 @@ export class GreatwallOrchestrator {
   constructor({
     ctx, bridge, corePythonRoot, workspaceRoot, dataDir = '', protectedDirs = [],
     defaultAgentOptions = {}, parentAgent = null, autoArchiveShortTx = true,
-    onChiefNotify = null, maxEffectiveContextWindow, contextHolidayPct,
+    onChiefNotify = null, maxEffectiveContextWindow, contextHolidayPct, contextHandoffPct,
   }) {
     this.ctx = ctx
     this.bridge = bridge
@@ -41,6 +44,12 @@ export class GreatwallOrchestrator {
 
     const clkCfg = this.runtimeConfig?.session_context_clock || {}
     const orchCfg = this.runtimeConfig?.orchestration_and_eval || {}
+    // B-13：把 config.json 的 0.37 / 0.62 / 0.85 三档水位注入时钟模块，彻底杜绝硬编码覆盖配置
+    configureClockThresholds({
+      reflectPct: clkCfg.context_reflect_hint_pct,
+      holidayPct: contextHolidayPct ?? clkCfg.context_holiday_pct,
+      handoffPct: contextHandoffPct ?? clkCfg.context_handoff_pct,
+    })
     this._windowCapTokens = maxEffectiveContextWindow ?? clkCfg.context_window_cap_tokens ?? 360_000
     this._requireExplicitModelBinding = orchCfg.require_explicit_model_binding !== false
     this._itemBreaker = new GovernanceItemCircuitBreaker(Number(orchCfg.governance_item_circuit_breaker_max_stalled_runs || 2))
@@ -53,7 +62,7 @@ export class GreatwallOrchestrator {
       ctx, bridge, workspaceRoot: this.workspaceRoot, rolePrompts: this.rolePrompts,
       parentAgent: this.parentAgent, protectedDirs, defaultAgentOptions,
       effectiveContextWindow: this._windowCapTokens,
-      contextHolidayPct: contextHolidayPct ?? clkCfg.context_holiday_pct ?? 0.52,
+      contextHolidayPct: contextHolidayPct ?? clkCfg.context_holiday_pct ?? 0.62,
       autoArchiveShortTx, humanTakeover: this.humanTakeover, telemetry: this.telemetry,
     })
     this.host.onOperatorReceipt = () => this.notifyOperator()
@@ -88,6 +97,11 @@ export class GreatwallOrchestrator {
       if (!result.ok) throw new Error(result.error)
       return result.data.current
     }
+    const deliverNote = (effect, payload) => deliverBranchNote({
+      host: this.host, bridge: this.bridge, workspaceRoot: this.workspaceRoot,
+      runningSessionId: this._runningExplorers.get(String(effect.target_id))?.sessionId,
+      effect, payload,
+    })
     const stopNode = async (effect, payload, { signal }) => {
       const nodeId = effect.target_id
       const running = this._runningExplorers.get(nodeId)
@@ -118,8 +132,8 @@ export class GreatwallOrchestrator {
         const notice = `[新公开裁决口径 v${payload?.new_spec_revision || '?'}] 人类已修订子题 ${payload?.question_id || ''} 口径：${payload?.summary_md || ''}（详见 ${payload?.ruling_file || 'rulings/'}）。你当前在途思路仍可自然收尾，但若需达最新 FULL_GOAL 请对齐新口径。`
         this.host.injectPolicyChange(running.sessionId, notice)
       },
-      DELIVER_BRANCH_NOTE: (effect, payload) => this._deliverBranchMessage(effect, payload),
-      DELIVER_HANDBACK_RECEIPT: (effect, payload) => this._deliverBranchMessage(effect, payload),
+      DELIVER_BRANCH_NOTE: deliverNote,
+      DELIVER_HANDBACK_RECEIPT: deliverNote,
       NOTIFY_CHIEF: async (eff, payload) => {
         this.telemetry.recordEvent('chief_notification_received', { seq: eff.seq, targetId: eff.target_id, payload })
         if (typeof this._onChiefNotify === 'function') {
@@ -130,20 +144,9 @@ export class GreatwallOrchestrator {
       SPAWN_PAIR: async () => { this._wakeLoop() },
       RUN_INTERNAL_SURVEY: (...args) => runInternalSurvey((opts) => this.spawnAndRunAgent(opts), ...args),
       RUN_WAVE_CONFERENCE: async () => { this._wakeLoop() },
-      REFRESH_LIVING_SURVEY: async () => { this._wakeLoop() },
+      // B-13：不再空转忽略，真实发起无状态 library_chronicler 重算《馆藏生态地图》
+      REFRESH_ARCHIVE_MAP: (...args) => runArchiveMapRefresh((opts) => this.spawnAndRunAgent(opts), ...args),
     }
-  }
-
-  async _deliverBranchMessage(effect, payload) {
-    const nid = String(effect.target_id)
-    const id = String(payload.note_id || effect.effect_key)
-    const text = String(payload.message || '')
-    const sid = this._runningExplorers.get(nid)?.sessionId || `gw-exp-${nid}`
-    if (this.host.injectPolicyChange(sid, `[${id}] ${text}`).injected) return
-    const queued = await this.bridge.control('control_plane/operator_queue_note', {
-      workspace_root: this.workspaceRoot, node_id: nid, note: { id, text },
-    })
-    if (!queued?.ok) throw new Error(queued?.error || '便签入队失败')
   }
 
   _cancelActiveGovernanceSessions(reason) {
@@ -169,7 +172,7 @@ export class GreatwallOrchestrator {
   launchGovTask(taskKey, runner) { return this._launchGovTask(taskKey, runner) }
   evaluateBreakerAfterTask(roleLabel, items, extractAfterMap) { return this._evaluateBreakerAfterTask(roleLabel, items, extractAfterMap) }
   launchExplorer(node, snap, sig) { return this._launchExplorerWorker(node, snap, sig) }
-  runBlindReview(rev, sig) { return this._runBlindReviewWithSandbox(rev, sig) }
+  runBlindReview(rev, sig) { return runBlindReviewWithSandbox(this.createDispatchRuntimePort(), rev, sig) }
   advanceWaveConference(conf, sig) { return new WaveConferenceRunner(this.createDispatchRuntimePort()).advanceConference(conf, sig) }
   getContextHolidayPct() { return this.host.contextHolidayPct }
   setSessionReadonly(sid, flag, phase) { this.host.setSessionReadonly(sid, flag, phase) }
@@ -200,11 +203,9 @@ export class GreatwallOrchestrator {
   getLiveCompanion(nodeId) {
     if (!nodeId) return null
     const handle = this._nodeCompanionSessions.get(nodeId)
-    if (!handle || !this.liveSessions?.has?.(handle.sessionId)) {
-      this._nodeCompanionSessions.delete(nodeId)
-      return null
-    }
-    return handle
+    if (handle && this.liveSessions?.has?.(handle.sessionId)) return handle
+    this._nodeCompanionSessions.delete(nodeId)
+    return null
   }
 
   setLiveCompanion(nodeId, handle) {
@@ -215,7 +216,7 @@ export class GreatwallOrchestrator {
     if (!nodeId) return
     const handle = this._nodeCompanionSessions.get(nodeId)
     this._nodeCompanionSessions.delete(nodeId)
-    if (handle && typeof handle.dispose === 'function') {
+    if (typeof handle?.dispose === 'function') {
       try { await handle.dispose(status) } catch {}
     }
   }
@@ -245,13 +246,10 @@ export class GreatwallOrchestrator {
       .sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')))
       .map((s) => String(s.sessionId))
     const binding = await resolveAuthoritativeModelBinding({
-      explicitOptions,
-      callerAgent: callerAgent || this.parentAgent,
-      ctx: this.ctx,
+      explicitOptions, callerAgent: callerAgent || this.parentAgent, ctx: this.ctx,
       configDefaultOptions: this.defaultAgentOptions,
       persistedBinding: this.telemetry?.state?.lastModelBinding || null,
-      fallbackSessionIds,
-      runtimeDefaultWindow: this._windowCapTokens,
+      fallbackSessionIds, runtimeDefaultWindow: this._windowCapTokens,
     })
     if (!binding.ok && this._requireExplicitModelBinding) return binding
     if (binding.ok) {
@@ -274,23 +272,27 @@ export class GreatwallOrchestrator {
       this.parentAgent = callerAgent
       this.host.parentAgent = callerAgent
     }
-    if (this._startingPromise) {
-      return this._startingPromise
-    }
+    if (this._startingPromise) return this._startingPromise
     if (this._backgroundTask) {
       if (this._poolState === 'paused') {
         await this.resumeBackground()
         return { started: true, alreadyRunning: true, resumed: true, status: await this.getControlStatus() }
       }
-      if (this._poolState === 'running') {
-        return { started: true, alreadyRunning: true, status: await this.getControlStatus() }
-      }
+      if (this._poolState === 'running') return { started: true, alreadyRunning: true, status: await this.getControlStatus() }
     }
 
     const startSeq = (this._startSeq = (this._startSeq || 0) + 1)
     const isStartCancelled = () => this._poolState === 'stopped' || this._startSeq !== startSeq
 
     const runStart = async () => {
+      // 统一启动失败收口：释放实例锁 → 复位 idle（按需）→ 回填 lastError → 附带实时控制状态
+      const failStart = async (blocked, error = null, { resetState = false } = {}) => {
+        this.instanceLock.release()
+        if (resetState && !isStartCancelled()) this._poolState = 'idle'
+        if (error) this._lastError = error
+        const payload = { started: false, alreadyRunning: false, blocked, status: await this.getControlStatus() }
+        return error ? { ...payload, error } : payload
+      }
       const lockRes = this.instanceLock.acquire()
       if (!lockRes.ok) {
         this._lastError = lockRes.error
@@ -299,15 +301,9 @@ export class GreatwallOrchestrator {
       this._poolState = 'starting'
 
       const binding = await this._resolveAndLockModelBinding({ explicitOptions: agentOptions, callerAgent })
-      if (isStartCancelled()) {
-        this.instanceLock.release()
-        return { started: false, alreadyRunning: false, blocked: 'STOPPED_DURING_START', status: await this.getControlStatus() }
-      }
+      if (isStartCancelled()) return failStart('STOPPED_DURING_START')
       if (!binding.ok && this._requireExplicitModelBinding) {
-        this.instanceLock.release()
-        this._poolState = 'idle'
-        this._lastError = 'MISSING_MODEL_BINDING: 无法解析权威 provider/model 绑定，已拒绝启动。'
-        return { started: false, alreadyRunning: false, blocked: 'MISSING_MODEL_BINDING', error: this._lastError, status: await this.getControlStatus() }
+        return failStart('MISSING_MODEL_BINDING', 'MISSING_MODEL_BINDING: 无法解析权威 provider/model 绑定，已拒绝启动。', { resetState: true })
       }
 
       let preSnapRes = null
@@ -317,25 +313,14 @@ export class GreatwallOrchestrator {
           ...(maxConcurrentWorkers ? { max_concurrent_workers: maxConcurrentWorkers } : {}),
         })
       } catch (err) {
-        this.instanceLock.release()
-        if (!isStartCancelled()) this._poolState = 'idle'
-        this._lastError = String(err?.message || err)
-        return { started: false, alreadyRunning: false, blocked: 'KERNEL_UNAVAILABLE', error: this._lastError, status: await this.getControlStatus() }
+        return failStart('KERNEL_UNAVAILABLE', String(err?.message || err), { resetState: true })
       }
-      if (isStartCancelled()) {
-        this.instanceLock.release()
-        return { started: false, alreadyRunning: false, blocked: 'STOPPED_DURING_START', status: await this.getControlStatus() }
-      }
+      if (isStartCancelled()) return failStart('STOPPED_DURING_START')
       if (!preSnapRes?.ok || !preSnapRes?.data) {
-        this.instanceLock.release()
-        this._poolState = 'idle'
-        this._lastError = String(preSnapRes?.error || 'schedule_snapshot 返回失败')
-        return { started: false, alreadyRunning: false, blocked: 'KERNEL_UNAVAILABLE', error: this._lastError, status: await this.getControlStatus() }
+        return failStart('KERNEL_UNAVAILABLE', String(preSnapRes?.error || 'schedule_snapshot 返回失败'), { resetState: true })
       }
       if (!preSnapRes.data.parse0_signed) {
-        this.instanceLock.release()
-        this._poolState = 'idle'
-        return { started: false, alreadyRunning: false, blocked: 'NEED_PARSE0_SIGNATURE', error: '尚未签署 Parse 0 启动契约。', status: await this.getControlStatus() }
+        return failStart('NEED_PARSE0_SIGNATURE', '尚未签署 Parse 0 启动契约。', { resetState: true })
       }
 
       if (maxConcurrentWorkers) this.slotAllocator.setMaxWorkers(maxConcurrentWorkers)
@@ -350,10 +335,9 @@ export class GreatwallOrchestrator {
 
       this._backgroundTask = this._runAsyncEventPool({ maxConcurrentWorkers })
         .catch((err) => {
-          if (err?.code !== 'GREATWALL_RUN_ABORTED') {
-            this._lastError = String(err?.message || err)
-            this.telemetry.recordEvent('orchestrator_error', { error: this._lastError })
-          }
+          if (err?.code === 'GREATWALL_RUN_ABORTED') return
+          this._lastError = String(err?.message || err)
+          this.telemetry.recordEvent('orchestrator_error', { error: this._lastError })
         })
         .finally(() => {
           if (this._poolState === 'running') {
@@ -375,21 +359,17 @@ export class GreatwallOrchestrator {
 
   async _resumeAllHumanPausedNodes(note = 'GLOBAL_RESUME_FULL_AUTOPILOT') {
     const resumedNodeIds = []
-    try {
-      const snapRes = await this.bridge.control('control_plane/schedule_snapshot', { workspace_root: this.workspaceRoot })
-      const pausedNodes = Array.isArray(snapRes?.data?.human_paused_nodes) ? snapRes.data.human_paused_nodes : []
-      for (const n of pausedNodes) {
-        const nid = String(n?.node_id || '').trim()
-        if (!nid) continue
-        const r = await this.bridge.control('control_plane/resume_node', {
-          workspace_root: this.workspaceRoot,
-          node_id: nid,
-          actor_source: 'human_ui',
-          cross_branch_note: note,
-        }).catch(() => null)
-        if (r?.ok) resumedNodeIds.push(nid)
-      }
-    } catch {}
+    const snapRes = await this.bridge.control('control_plane/schedule_snapshot', { workspace_root: this.workspaceRoot })
+      .catch(() => null)
+    for (const n of snapRes?.data?.human_paused_nodes || []) {
+      const nid = String(n?.node_id || '').trim()
+      if (!nid) continue
+      const r = await this.bridge.control('control_plane/resume_node', {
+        workspace_root: this.workspaceRoot, node_id: nid,
+        actor_source: 'human_ui', cross_branch_note: note,
+      }).catch(() => null)
+      if (r?.ok) resumedNodeIds.push(nid)
+    }
     return resumedNodeIds
   }
 
@@ -400,40 +380,31 @@ export class GreatwallOrchestrator {
     this._poolState = 'paused'
     this.telemetry.setOrchestratorState('paused')
 
-    // 统一状态机：全局暂停 = 将所有在跑及排队中的活跃探索节点同步切入「等待人类接管 (PAUSE_DRAINING -> HUMAN_ACTIVE)」
+    // 统一状态机：全局暂停 = 在跑与排队的活跃节点同步切入「等待人类接管 (PAUSE_DRAINING -> HUMAN_ACTIVE)」
     const targetIds = new Set()
     for (const running of this._runningExplorers.values()) {
       const nid = String(running?.node?.node_id || '').trim()
       if (nid) targetIds.add(nid)
     }
-    try {
-      const snapRes = await this.bridge.control('control_plane/schedule_snapshot', { workspace_root: this.workspaceRoot })
-      for (const n of snapRes?.data?.dispatchable_explorers || []) {
-        const nid = String(n?.node_id || '').trim()
-        if (nid) targetIds.add(nid)
-      }
-    } catch {}
-
+    const snapRes = await this.bridge.control('control_plane/schedule_snapshot', { workspace_root: this.workspaceRoot })
+      .catch(() => null)
+    for (const n of snapRes?.data?.dispatchable_explorers || []) {
+      const nid = String(n?.node_id || '').trim()
+      if (nid) targetIds.add(nid)
+    }
     const pausedNodeIds = []
     for (const nid of targetIds) {
-      try {
-        const res = await this.bridge.control('control_plane/pause_node', {
-          workspace_root: this.workspaceRoot,
-          node_id: nid,
-          actor_source: 'human_ui',
-          reason: 'GLOBAL_PAUSE_HUMAN_TAKEOVER',
-        })
-        if (res?.ok) {
-          pausedNodeIds.push(nid)
-          if (!this._runningExplorers.has(nid)) {
-            await this.bridge.control('control_plane/mark_node_yielded', {
-              workspace_root: this.workspaceRoot,
-              node_id: nid,
-              yield_reason: 'GLOBAL_PAUSE_QUEUED_NODE',
-            }).catch(() => {})
-          }
-        }
-      } catch {}
+      const res = await this.bridge.control('control_plane/pause_node', {
+        workspace_root: this.workspaceRoot, node_id: nid,
+        actor_source: 'human_ui', reason: 'GLOBAL_PAUSE_HUMAN_TAKEOVER',
+      }).catch(() => null)
+      if (!res?.ok) continue
+      pausedNodeIds.push(nid)
+      if (!this._runningExplorers.has(nid)) {
+        await this.bridge.control('control_plane/mark_node_yielded', {
+          workspace_root: this.workspaceRoot, node_id: nid, yield_reason: 'GLOBAL_PAUSE_QUEUED_NODE',
+        }).catch(() => {})
+      }
     }
     this._cancelActiveGovernanceSessions('POOL_PAUSED')
     this._wakeLoop()
@@ -463,11 +434,9 @@ export class GreatwallOrchestrator {
     const resumedNodeIds = await this._resumeAllHumanPausedNodes('GLOBAL_RESUME_FULL_AUTOPILOT')
 
     // 裁决 4：彻底废除扫盘自动静默升版暗门，仅只读检测是否有未审批磁盘草稿
-    let draftNotice = null
-    try {
-      const r = await this.bridge.control('control_plane/inspect_rulings_draft', { workspace_root: this.workspaceRoot })
-      draftNotice = r?.data || null
-    } catch {}
+    const draftNotice = await this.bridge.control('control_plane/inspect_rulings_draft', {
+      workspace_root: this.workspaceRoot,
+    }).then((r) => r?.data || null).catch(() => null)
     this._itemBreaker.resetAll()
     this._govCooldownUntil.clear()
     this._explorerCooldownUntil.clear()
@@ -486,9 +455,7 @@ export class GreatwallOrchestrator {
       reason: String(reason || 'ABORTED_BY_CONTROLLER'),
     })
     const running = this._runningExplorers.get(nid)
-    if (running) {
-      try { this.liveSessions.get(running.sessionId)?.handle?.agent?.cancel?.({ kind: 'parent' }) } catch {}
-    }
+    if (running) try { this.liveSessions.get(running.sessionId)?.handle?.agent?.cancel?.({ kind: 'parent' }) } catch {}
     await disposeNodeCompanion(this, nid, 'aborted')
     this._wakeLoop()
     return { aborted: Boolean(dbRes?.ok), nodeId: nid, dbResult: dbRes?.data || null, error: dbRes?.ok ? null : dbRes?.error, status: await this.getControlStatus() }
@@ -502,8 +469,7 @@ export class GreatwallOrchestrator {
       question_id: String(questionId || 'ALL').trim() || 'ALL',
       ticket_type: String(ticketType || 'INSTRUMENT_ERROR').trim().toUpperCase(),
       instrument_id: instrumentId ? String(instrumentId).trim() : null,
-      description: desc,
-      source: String(source || 'main_controller'),
+      description: desc, source: String(source || 'main_controller'),
     })
     if (dbRes?.ok) {
       this._govCooldownUntil.delete('works:queue')
@@ -514,8 +480,7 @@ export class GreatwallOrchestrator {
 
   async syncPublicRulings(refreshActiveWorktrees = false) {
     const dbRes = await this.bridge.control('control_plane/sync_public_rulings', {
-      workspace_root: this.workspaceRoot,
-      refresh_active_worktrees: Boolean(refreshActiveWorktrees),
+      workspace_root: this.workspaceRoot, refresh_active_worktrees: Boolean(refreshActiveWorktrees),
     })
     return { synced: Boolean(dbRes?.ok), rulingSync: dbRes?.data || null, error: dbRes?.ok ? null : dbRes?.error }
   }
@@ -534,8 +499,8 @@ export class GreatwallOrchestrator {
 
   notifyOperator() {
     const task = this._backgroundTask ? Promise.resolve() : this.effectsConsumer.drainOnce()
-    void task.then(() => this.wakeOrRestartIfIdle()).catch((error) =>
-      this.telemetry.recordEvent('operator_wake_error', { error: String(error) }))
+    void task.then(() => this.wakeOrRestartIfIdle())
+      .catch((error) => this.telemetry.recordEvent('operator_wake_error', { error: String(error) }))
   }
 
   async humanStop(note = 'HUMAN_UI_OR_CLI_STOP', { callerSource = 'unknown' } = {}) {
@@ -545,17 +510,14 @@ export class GreatwallOrchestrator {
     })
     this.telemetry.recordEvent('human_stop_recorded', { note, callerSource })
     for (const running of this._runningExplorers.values()) {
-      const liveEntry = this.liveSessions.get(running.sessionId)
-      try { liveEntry?.handle?.agent?.cancel?.({ kind: 'hook', reason: 'HUMAN_STOP' }) } catch {}
+      try { this.liveSessions.get(running.sessionId)?.handle?.agent?.cancel?.({ kind: 'hook', reason: 'HUMAN_STOP' }) } catch {}
     }
     // 人类收工后必须确保事件池处于 running 态以驱动 Stage 3 冻结包导出与盲审终签（新探索派发已由 DB human_stop_active 硬拦截）
-    if (res?.ok) {
-      if (this._poolState === 'paused') {
-        this._poolState = 'running'
-        this.telemetry.setOrchestratorState('running')
-      } else if ((this._poolState === 'idle' || this._poolState === 'stopped') && !this._backgroundTask) {
-        await this.startBackground().catch(() => {})
-      }
+    if (res?.ok && this._poolState === 'paused') {
+      this._poolState = 'running'
+      this.telemetry.setOrchestratorState('running')
+    } else if (res?.ok && (this._poolState === 'idle' || this._poolState === 'stopped') && !this._backgroundTask) {
+      await this.startBackground().catch(() => {})
     }
     this._wakeLoop()
     return { humanStopRecorded: Boolean(res?.ok), callerSource, record: res?.data || null, status: await this.getControlStatus() }
@@ -565,9 +527,7 @@ export class GreatwallOrchestrator {
     this._startSeq = (this._startSeq || 0) + 1
     this._poolState = 'stopped'
     this.telemetry.setOrchestratorState('stopped')
-    if (this._loopAbortController) {
-      try { this._loopAbortController.abort(new Error(reason)) } catch {}
-    }
+    try { this._loopAbortController?.abort(new Error(reason)) } catch {}
     for (const entry of this.liveSessions.values()) {
       try { entry.handle?.agent?.cancel?.({ kind: 'parent' }) } catch {}
     }
@@ -577,9 +537,7 @@ export class GreatwallOrchestrator {
     }
     for (const nid of [...this._nodeCompanionSessions.keys()]) await disposeNodeCompanion(this, nid, 'aborted')
     const leftovers = [...this.liveSessions.values()].filter((entry) => !entry.adopted)
-    if (leftovers.length > 0) {
-      await Promise.allSettled(leftovers.map((entry) => entry.handleDispose('aborted', { kind: 'aborted' })))
-    }
+    if (leftovers.length > 0) await Promise.allSettled(leftovers.map((entry) => entry.handleDispose('aborted', { kind: 'aborted' })))
     this.instanceLock.release()
     return { stopped: true, state: this._poolState }
   }
@@ -592,15 +550,10 @@ export class GreatwallOrchestrator {
       ...[...this.liveSessions.values()].filter((entry) => entry.adopted).map((entry) => entry.handle.agent.whenIdle()),
       this.effectsConsumer.whenIdle(),
     ]
-    let timer
-    try {
-      return await Promise.race([
-        Promise.allSettled(active).then(() => true),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs) }),
-      ])
-    } finally {
-      clearTimeout(timer)
-    }
+    let timer = null
+    const quiescent = Promise.allSettled(active).then(() => true)
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs) })
+    try { return await Promise.race([quiescent, timeout]) } finally { clearTimeout(timer) }
   }
 
   async getControlStatus() {
@@ -609,8 +562,7 @@ export class GreatwallOrchestrator {
     let statusError = this._lastError || null
     try {
       const res = await this.bridge.control('control_plane/schedule_snapshot', { workspace_root: this.workspaceRoot })
-      if (res?.ok && res?.data) { snapData = res.data; kernelAlive = true }
-      else statusError = String(res?.error || 'schedule_snapshot 返回失败')
+      if (res?.ok && res?.data) { snapData = res.data; kernelAlive = true } else statusError = String(res?.error || 'schedule_snapshot 返回失败')
     } catch (err) { statusError = String(err?.message || err) }
 
     return {
@@ -623,8 +575,7 @@ export class GreatwallOrchestrator {
       autonomyMode: snapData?.autonomy_mode || 'WAVE_CONFIRM',
       closureStatus: snapData?.closure_state?.status || 'OPEN',
       humanStopActive: Boolean(snapData?.human_stop_active),
-      slotAllocation: this.slotAllocator.snapshot(),
-      modelBinding: this._modelBinding,
+      slotAllocation: this.slotAllocator.snapshot(), modelBinding: this._modelBinding,
       effectiveContextWindow: this.host.effectiveContextWindow,
       latestSpecRevision: Number(snapData?.latest_spec_revision || 0),
       runningExplorersCount: this._runningExplorers.size,
@@ -634,11 +585,8 @@ export class GreatwallOrchestrator {
       activeSessions: [...this.liveSessions.entries()].map(([sid, s]) => ({ sessionId: sid, role: s.role, questionId: s.questionId, nodeId: s.nodeId, label: s.uiLabel, startedAt: s.startedAt })),
       pendingHandoffNodes: (snapData?.pending_handoff_nodes || []).map((n) => n.node_id),
       pendingProposalsCount: (snapData?.pending_proposals || []).length,
-      subproblemStates: Array.isArray(snapData?.subproblem_runtime_state)
-        ? snapData.subproblem_runtime_state
-        : Object.values(snapData?.subproblem_states || {}),
-      closureAllowed: Boolean(snapData?.closure_gate?.closure_allowed),
-      snapshot: snapData,
+      subproblemStates: Array.isArray(snapData?.subproblem_runtime_state) ? snapData.subproblem_runtime_state : Object.values(snapData?.subproblem_states || {}),
+      closureAllowed: Boolean(snapData?.closure_gate?.closure_allowed), snapshot: snapData,
       telemetry: this.telemetry.getSummary(),
     }
   }
@@ -650,12 +598,11 @@ export class GreatwallOrchestrator {
     const p = Promise.resolve()
       .then(runner)
       .catch((err) => {
-        if (err?.code !== 'GREATWALL_RUN_ABORTED') {
-          failed = true
-          this._lastError = `[${taskKey}] ${String(err?.message || err)}`
-          this._govCooldownUntil.set(taskKey, Date.now() + 3000)
-          this.telemetry.recordEvent('gov_task_error', { taskKey, error: String(err?.message || err) })
-        }
+        if (err?.code === 'GREATWALL_RUN_ABORTED') return
+        failed = true
+        this._lastError = `[${taskKey}] ${String(err?.message || err)}`
+        this._govCooldownUntil.set(taskKey, Date.now() + 3000)
+        this.telemetry.recordEvent('gov_task_error', { taskKey, error: String(err?.message || err) })
       })
       .finally(() => {
         this._runningGov.delete(taskKey)
@@ -683,6 +630,35 @@ export class GreatwallOrchestrator {
     } catch {
       return []
     }
+  }
+
+  /**
+   * B-10：孤儿运行槽位对账清理 —— 槽位对应节点已 SEALED / CLOSED / RETIRED / HIBERNATED 且本机无活跃 worker 时，
+   * 立即以 live_node_ids 向控制面回收陈旧槽位（并让卡在 DRAIN_AFTER_* 的幽灵节点落回 HIBERNATED），绝不长期占槽。
+   */
+  async _reconcileOrphanRuntimeSlots(snap) {
+    const ledger = snap?.operator_slot_ledger || {}
+    const tracked = [...(ledger.working || []), ...(ledger.draining || [])]
+    const terminal = new Set(['SEALED', 'CLOSED', 'RETIRED', 'HIBERNATED'])
+    const orphaned = tracked.filter((slot) => {
+      const nid = String(slot?.node_id || '')
+      if (!nid || this._runningExplorers.has(nid)) return false
+      const st = String(slot.node_status || '').toUpperCase()
+      return terminal.has(st) || String(slot.control_state || '').toUpperCase() === 'HIBERNATED'
+    })
+    if (orphaned.length === 0) return 0
+    const res = await this.bridge.control('control_plane/operator_slot_recover', {
+      workspace_root: this.workspaceRoot,
+      owner_id: this.instanceLock.ownerId,
+      live_node_ids: [...this._runningExplorers.keys()],
+    }).catch(() => null)
+    if (res?.ok) {
+      this.telemetry.recordEvent('orphan_runtime_slots_reclaimed', {
+        nodeIds: orphaned.map((slot) => String(slot.node_id)),
+        recoveredSlots: Number(res?.data?.recovered_slots || 0),
+      })
+    }
+    return orphaned.length
   }
 
   _syncSlotsToTelemetry(stage = '') {
@@ -715,19 +691,17 @@ export class GreatwallOrchestrator {
       await driveExplorerCompanionPair(this.createDispatchRuntimePort(), node, snap, expSessionId, { signal: sig })
     })
       .catch((err) => {
-        if (err?.code !== 'GREATWALL_RUN_ABORTED') {
-          failed = true
-          this._lastError = `[explorer:${nid}] ${String(err?.message || err)}`
-          this._explorerCooldownUntil?.set(nid, Date.now() + 3000)
-          this.telemetry.recordEvent('explorer_worker_error', { nodeId: nid, error: String(err?.message || err) })
-        }
+        if (err?.code === 'GREATWALL_RUN_ABORTED') return
+        failed = true
+        this._lastError = `[explorer:${nid}] ${String(err?.message || err)}`
+        this._explorerCooldownUntil?.set(nid, Date.now() + 3000)
+        this.telemetry.recordEvent('explorer_worker_error', { nodeId: nid, error: String(err?.message || err) })
       })
       .finally(async () => {
+        // 温和退场 / HANDOFF_SEAL 封存完成后才走到这里：先回收控制面席位，再释放本地槽位（B-07 / B-10）
         if (admitted) {
           const released = await this.bridge.control('control_plane/operator_slot_release', slotKey).catch(() => null)
-          if (released?.data?.pending_quiescence) {
-            void this.bridge.control('control_plane/operator_finish_node_jobs', slotKey, { signal: sig }).catch(() => {})
-          }
+          if (released?.data?.pending_quiescence) void this.bridge.control('control_plane/operator_finish_node_jobs', slotKey, { signal: sig }).catch(() => {})
           if (!released?.ok) this.telemetry.recordEvent('operator_slot_release_failed', { nodeId: nid, error: released?.error || 'bridge unavailable' })
         }
         this._runningExplorers.delete(nid)
@@ -742,36 +716,12 @@ export class GreatwallOrchestrator {
     this._syncSlotsToTelemetry()
   }
 
-  async _runBlindReviewWithSandbox(rev, sig) {
-    const reviewId = String(rev.review_id)
-    const staged = await this.bridge.control('control_plane/stage_blind_sandbox', { workspace_root: this.workspaceRoot, review_id: reviewId })
-    const sandboxPath = this.assertValidBlindSandbox(staged, reviewId)
-    const uniqueVerifierSid = `gw_ver_${reviewId}_${crypto.randomUUID().slice(0, 6)}`
-    try {
-      await this.spawnAndRunAgent({
-        role: 'library_verifier',
-        sessionId: uniqueVerifierSid,
-        questionId: rev.question_id,
-        reviewId,
-        sandboxAbsPath: sandboxPath,
-        uiLabel: `[图书馆盲审] ${rev.question_id || ''} ${reviewId}`.trim(),
-        shortTransaction: true,
-        signal: sig,
-        taskContextText: `### 独立空白盲审沙箱目录\n- sandbox_abs_path: \`${sandboxPath}\``,
-        prompt: rev.review_status === 'STAGE1_BLIND'
-          ? `请异会话执行盲审单 ${reviewId} (${rev.question_id})：调 get_blind_manuscript 独立验算后调 submit_stage1_blind_ledger（PASS 或 PARTIAL_PASS 均推进 Stage 2）；若通过即调 get_unblinded_manuscript_and_peers 与 submit_stage2_unblind_verdict 完成终判。`
-          : `请对审稿单 ${reviewId} (${rev.question_id}) 调 get_unblinded_manuscript_and_peers 与 submit_stage2_unblind_verdict 完成 Stage 2 终判。`,
-      })
-    } finally {
-      await this.bridge.control('control_plane/cleanup_blind_sandbox', { workspace_root: this.workspaceRoot, review_id: reviewId }).catch(() => {})
-    }
-  }
-
   async _runAsyncEventPool({ maxConcurrentWorkers = null } = {}) {
     const sig = this._loopAbortController.signal
     let idleStreak = 0
     let snapshotErrorStreak = 0
     let nextOperatorTick = 0
+    let nextSlotReconcileAt = 0
 
     // 重型实验崩溃恢复放到后台异步执行，绝不阻塞主循环消费 Outbox 快控制
     void this.bridge.control('control_plane/recover_heavy_jobs', { workspace_root: this.workspaceRoot }, { signal: sig }).catch(() => {})
@@ -822,6 +772,10 @@ export class GreatwallOrchestrator {
       if (this._runningGov.size !== runningGovCount || this._poolState === 'paused') continue
 
       const snap = snapRes.data
+      if (Date.now() >= nextSlotReconcileAt) {
+        nextSlotReconcileAt = Date.now() + 5_000
+        await this._reconcileOrphanRuntimeSlots(snap)
+      }
       this._projectPausedAll = Boolean(snap.project_paused_all)
       if (snap.operator_plane && snap.slot_cap) this.slotAllocator.setMaxWorkers(snap.slot_cap)
       if (Array.isArray(snap.shared_inputs_rel_paths)) this.host.sharedInputPaths = snap.shared_inputs_rel_paths
@@ -857,7 +811,6 @@ export class GreatwallOrchestrator {
         if (s1.waitMs) await this._waitWakeOrTimeout(s1.waitMs)
         continue
       }
-
       const s3 = dispatchStage3Step(port, snap, sig)
       if (s3.handled) {
         await this._waitWakeOrTimeout(s3.waitMs || 250)
@@ -912,10 +865,8 @@ export class GreatwallOrchestrator {
 
     this._loopAbortController = new AbortController()
     const onExtAbort = () => this._loopAbortController.abort(new Error('EXTERNAL_SIGNAL_ABORTED'))
-    if (signal) {
-      if (signal.aborted) onExtAbort()
-      else signal.addEventListener('abort', onExtAbort, { once: true })
-    }
+    if (signal?.aborted) onExtAbort()
+    else if (signal) signal.addEventListener('abort', onExtAbort, { once: true })
     this._poolState = 'running'
     this._stage3Done = false
     this._itemBreaker.resetAll()

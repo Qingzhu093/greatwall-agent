@@ -10,7 +10,7 @@ from .control_plane.effects_outbox import enqueue_runtime_effect
 from .control_plane.node_interventions import _insert_intervention
 from .control_plane.operator_ops import _active_node, operator_command, read_receipt
 from .control_plane.operator_policy import check_question_branch_quota, epoch_id
-from .control_plane.paper_capsule import build_deterministic_subproblem_dashboard, read_capsule_attachment
+from .control_plane.paper_capsule import build_library_overview, read_capsule_attachment, render_library_overview_md
 from .control_plane.tree_frontier import add_frontier_lead, spawn_node_for_frontier_lead
 from .db_schema import ERR_AUTH, ERR_INVALID_INPUT, ERR_NOT_FOUND, FailClosedError, rw_immediate_tx, utc_now_iso
 from .mcp_core_helpers import enforce_role_tool_permission
@@ -251,11 +251,12 @@ def tool_chief_seed_branch(
 
 
 _TEXT_QUERIES = {
-    ("question", "survey"): "SELECT sec1_baseline_and_instruments_md || char(10) || sec2_l3_lemma_tree_md || char(10) || sec3_avoidance_radar_md || char(10) || sec4_explicit_gaps_md AS content FROM subproblem_living_surveys WHERE question_id=? ORDER BY revision DESC LIMIT 1",
-    ("node", "manuscript"): """SELECT COALESCE(column_a_facts_md,'') || char(10) || COALESCE(column_b_hypothesis_md,'')
-                                || char(10) || COALESCE(will_md,'') AS content FROM lineage_nodes WHERE node_id=?""",
-    ("node", "will"): "SELECT COALESCE(NULLIF(explorer_will_md,''), will_md, '') AS content FROM lineage_nodes WHERE node_id=?",
-    ("node", "briefing"): "SELECT sec1_mechanism || char(10) || sec2_verified_baseline || char(10) || sec3_bottleneck || char(10) || sec4_dead_ends || char(10) || sec5_immediate_will AS content FROM lineage_briefings WHERE node_id=? ORDER BY created_at DESC LIMIT 1",
+    ("question", "archive_map"): "SELECT archive_map_md AS content FROM subproblem_archive_maps WHERE question_id=? ORDER BY revision DESC LIMIT 1",
+    ("question", "survey"): "SELECT archive_map_md AS content FROM subproblem_archive_maps WHERE question_id=? ORDER BY revision DESC LIMIT 1",
+    ("node", "readme"): """SELECT COALESCE(about_md,'') || char(10) || char(10) || COALESCE(readme_md,'') AS content FROM lineage_nodes WHERE node_id=?""",
+    ("node", "manuscript"): """SELECT COALESCE(about_md,'') || char(10) || char(10) || COALESCE(readme_md,'') || char(10) || char(10) || COALESCE(explorer_summary_md,'') AS content FROM lineage_nodes WHERE node_id=?""",
+    ("node", "summary"): "SELECT COALESCE(explorer_summary_md, '') AS content FROM lineage_nodes WHERE node_id=?",
+    ("node", "guidance"): "SELECT COALESCE(spawn_guidance_md, '') AS content FROM lineage_nodes WHERE node_id=?",
     ("conference", "minutes"): "SELECT minutes_md AS content FROM wave_conferences WHERE conference_id=?",
     ("conference", "communique"): "SELECT COALESCE(communique_public_md,'') || char(10) || char(10) || '```json' || char(10) || COALESCE(communique_json,'{}') || char(10) || '```' AS content FROM wave_conferences WHERE conference_id=?",
 }
@@ -288,8 +289,8 @@ def tool_chief_read(conn: sqlite3.Connection, caller_role: str, session_id: str,
                 if part
             )
     elif len(parts) == 3 and parts[0] == "question" and parts[2] == "dashboard":
-        dash = build_deterministic_subproblem_dashboard(conn, parts[1])
-        text = json.dumps(dash, ensure_ascii=False, indent=2)
+        dash = build_library_overview(conn, parts[1])
+        text, _ = render_library_overview_md(dash)
     elif len(parts) == 3 and parts[0] == "conference" and parts[2] == "board":
         row = conn.execute(
             "SELECT conference_id, question_id, wave_no, status, board_state_json, critiques_ledger_json FROM wave_conferences WHERE conference_id=?",

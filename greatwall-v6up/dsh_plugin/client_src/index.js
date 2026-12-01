@@ -1,4 +1,4 @@
-/** GreatWall v0.3 右侧科研指挥舱顶层容器与 DSH RC5 插件挂载入口。 */
+/** GreatWall v0.4 右侧科研指挥舱顶层容器与 DSH RC5 插件挂载入口。 */
 function GreatwallTitle() {
   return jsxs("span", {
     style: { display: "inline-flex", alignItems: "center", gap: "5px" },
@@ -124,7 +124,7 @@ function GreatwallConsoleBody({ getUiWorkspace }) {
           jsxs("div", {
             className: "gw-title-wrap",
             children: [
-              jsx("strong", { children: "GreatWall v0.3.1" }),
+              jsx("strong", { children: "GreatWall v0.4" }),
               jsx("span", { className: stateBadgeClass(poolState), title: poolState, children: readablePoolState(poolState) }),
               stage ? jsx("span", { className: "gw-badge gw-b-info", title: stage, children: readableStage(stage) }) : null
             ]
@@ -224,9 +224,9 @@ function GreatwallConsoleBody({ getUiWorkspace }) {
         className: "gw-tabs",
         children: [
           jsx("button", { className: tab === "overview" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("overview"), children: "三大问题总览" }),
-          jsx("button", { className: tab === "survey" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("survey"), children: "全局总览与圆桌" }),
+          jsx("button", { className: tab === "survey" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("survey"), children: "馆藏生态地图" }),
           jsx("button", { className: tab === "operator" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("operator"), children: "运行安排" }),
-          jsx("button", { className: tab === "branches" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("branches"), children: "分支与人工接管" })
+          jsx("button", { className: tab === "branches" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("branches"), children: "演化树与节点仓库" })
         ]
       }),
       jsx("div", {
@@ -269,7 +269,7 @@ function apply(ctx) {
     guide: [{
       order: 15,
       title: () => "长城科研指挥舱",
-      description: () => "三大问题总览・人类待拍板提案卡・1500字活体综述・45%暂停接管与会话直达",
+      description: () => "三大问题总览・待拍板提案卡・馆藏生态地图与三书架・演化树节点微仓库・暂停接管与会话直达",
       icon: GreatwallGlyph
     }]
   }), "greatwall-console: register tab type");

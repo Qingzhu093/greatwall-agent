@@ -35,7 +35,7 @@ def fetch_l3_counts_by_question(conn: sqlite3.Connection) -> tuple[dict[str, int
     any_counts: dict[str, int] = {}
     for r in conn.execute(
         """
-        SELECT question_id, goal_coverage, verified_spec_revision, publish_tier
+        SELECT question_id, goal_coverage, verified_spec_revision, entry_tier, superseded_by_entry_id
         FROM internal_research_ledger
         WHERE ledger_type = 'L3_VERIFIED' AND is_active = 1
         """
@@ -43,7 +43,10 @@ def fetch_l3_counts_by_question(conn: sqlite3.Connection) -> tuple[dict[str, int
         q = str(r["question_id"])
         any_counts[q] = any_counts.get(q, 0) + 1
         req_rev = spec_by_q.get(q, fallback_rev)
-        if r["goal_coverage"] == "FULL_GOAL" and r["publish_tier"] != "MARGINAL_NOTE" and r["verified_spec_revision"] >= req_rev:
+        is_core = (
+            str(r["entry_tier"] or "CORE") == "CORE" and not str(r["superseded_by_entry_id"] or "").strip()
+        )
+        if r["goal_coverage"] == "FULL_GOAL" and is_core and r["verified_spec_revision"] >= req_rev:
             full_counts[q] = full_counts.get(q, 0) + 1
     return full_counts, any_counts
 
@@ -56,24 +59,34 @@ def fetch_subproblem_states(conn: sqlite3.Connection) -> dict[str, dict[str, Any
 
 
 def fetch_streetlight_warning_questions(conn: sqlite3.Connection) -> set[str]:
-    return {
-        row["question_id"]
-        for row in conn.execute(
-            """
-            WITH ranked AS (
-                SELECT l.question_id, l.publish_tier, ROW_NUMBER() OVER (
-                    PARTITION BY l.question_id ORDER BY l.created_at DESC, l.entry_id DESC
-                ) AS position
-                FROM internal_research_ledger l
-                JOIN subproblem_runtime_state s USING (question_id)
-                WHERE l.ledger_type = 'L3_VERIFIED' AND l.is_active = 1
-                  AND l.verified_spec_revision >= s.active_spec_revision
-            )
-            SELECT question_id FROM ranked WHERE position <= 2
-            GROUP BY question_id HAVING SUM(publish_tier = 'MARGINAL_NOTE') = 2
-            """
+    """修 B-02 路灯警示：连续 4 个小节点无新 CORE L3，或最近 3 单结案盲审全为树内验真而无一入驻。
+
+    - 口径一：子题 completed_nodes_since_last_l3 >= 4（长期在同一探照灯下原地踏步）；
+    - 口径二：最近 3 单已结案盲审全为 CLOSED_TREE_VERIFIED 且没有任何 CLOSED_ACCEPTED。
+    """
+    warn: set[str] = set()
+    for row in conn.execute("SELECT question_id, completed_nodes_since_last_l3 FROM subproblem_runtime_state").fetchall():
+        if int(row["completed_nodes_since_last_l3"] or 0) >= 4:
+            warn.add(str(row["question_id"]))
+    for row in conn.execute(
+        """
+        WITH ranked AS (
+            SELECT question_id, review_status, ROW_NUMBER() OVER (
+                PARTITION BY question_id
+                ORDER BY COALESCE(final_locked_at, updated_at) DESC, review_id DESC
+            ) AS position
+            FROM review_queue
+            WHERE review_status IN ('CLOSED_ACCEPTED', 'CLOSED_TREE_VERIFIED')
         )
-    }
+        SELECT question_id, COUNT(*) AS cnt,
+               SUM(CASE WHEN review_status = 'CLOSED_TREE_VERIFIED' THEN 1 ELSE 0 END) AS tv_cnt
+        FROM ranked WHERE position <= 3
+        GROUP BY question_id
+        """
+    ).fetchall():
+        if int(row["cnt"] or 0) == 3 and int(row["tv_cnt"] or 0) == 3:
+            warn.add(str(row["question_id"]))
+    return warn
 
 
 def fetch_v03_queues(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -99,19 +112,21 @@ def fetch_v03_queues(conn: sqlite3.Connection) -> dict[str, Any]:
             "SELECT * FROM open_lemma_gaps WHERE status = 'OPEN' AND gap_tier = 'LOAD_BEARING' ORDER BY question_id, created_at ASC"
         ).fetchall()
     ]
-    living_surveys: dict[str, dict[str, Any]] = {}
+    archive_maps: dict[str, dict[str, Any]] = {}
     for r in conn.execute(
         """
-        SELECT s.* FROM subproblem_living_surveys s
+        SELECT s.map_id, s.question_id, s.revision, s.archive_map_md,
+               s.cited_entry_ids_json, s.trigger_reason, s.created_at
+        FROM subproblem_archive_maps s
         INNER JOIN (
             SELECT question_id, MAX(revision) AS max_rev
-            FROM subproblem_living_surveys
+            FROM subproblem_archive_maps
             GROUP BY question_id
         ) m ON s.question_id = m.question_id AND s.revision = m.max_rev
         ORDER BY s.question_id ASC
         """
     ).fetchall():
-        living_surveys[str(r["question_id"])] = dict(r)
+        archive_maps[str(r["question_id"])] = dict(r)
     pending_effects_count = int(
         conn.execute("SELECT COUNT(*) AS cnt FROM runtime_effects WHERE status IN ('PENDING','RUNNING')").fetchone()["cnt"] or 0
     )
@@ -119,7 +134,7 @@ def fetch_v03_queues(conn: sqlite3.Connection) -> dict[str, Any]:
         "pending_proposals": pending_proposals,
         "active_conferences": active_conferences,
         "open_lemma_gaps": open_lemma_gaps,
-        "living_surveys": living_surveys,
+        "archive_maps": archive_maps,
         "pending_effects_count": pending_effects_count,
     }
 
@@ -151,7 +166,8 @@ def fetch_topology_raw_data(conn: sqlite3.Connection, question_filter: str = "AL
                 """
                 SELECT node_id, question_id, branch_id, family_id, parent_node_id, generation,
                        spec_revision, node_status, worktree_abs_path, retained_snapshot_abs_path,
-                       mechanism_summary, evidence_grade, candidate_rel_path, revise_count,
+                       about_md, topics_json, readme_md, headline_summary, packages_json,
+                       tree_verified, briefing_sealed_at, evidence_grade, candidate_rel_path, revise_count,
                        inplace_repair_count, last_revision_requests_json, pending_handoff_reason,
                        pressure_tokens, effective_context_window, first_reflection_unlocked,
                        created_at, updated_at
@@ -189,7 +205,8 @@ def fetch_topology_raw_data(conn: sqlite3.Connection, question_filter: str = "AL
                 """
                 SELECT node_id, question_id, branch_id, family_id, parent_node_id, generation,
                        spec_revision, node_status, worktree_abs_path, retained_snapshot_abs_path,
-                       mechanism_summary, evidence_grade, candidate_rel_path, revise_count,
+                       about_md, topics_json, readme_md, headline_summary, packages_json,
+                       tree_verified, briefing_sealed_at, evidence_grade, candidate_rel_path, revise_count,
                        inplace_repair_count, last_revision_requests_json, pending_handoff_reason,
                        pressure_tokens, effective_context_window, first_reflection_unlocked,
                        created_at, updated_at
@@ -250,8 +267,7 @@ def fetch_closure_gate_raw_data(conn: sqlite3.Connection) -> dict[str, Any]:
         conn.execute(
             """
             SELECT COUNT(*) AS cnt FROM lineage_nodes
-            WHERE node_status IN ('AWAITING_TRIAGE','PENDING_REVIEW','BLOCKED_L4B','SEALED','CLOSED')
-               OR (column_a_facts_md IS NOT NULL AND TRIM(column_a_facts_md) != '')
+            WHERE briefing_sealed_at IS NOT NULL
             """
         ).fetchone()["cnt"]
         or 0
@@ -287,7 +303,7 @@ def fetch_snapshot_queues_and_tables(conn: sqlite3.Connection) -> dict[str, Any]
         dict(r)
         for r in conn.execute(
             """
-            SELECT node_id, question_id, branch_id, family_id, evidence_grade, mechanism_summary, control_state
+            SELECT node_id, question_id, branch_id, family_id, evidence_grade, about_md, headline_summary, control_state
             FROM lineage_nodes
             WHERE node_status = 'AWAITING_TRIAGE'
             ORDER BY updated_at ASC
@@ -305,7 +321,8 @@ def fetch_snapshot_queues_and_tables(conn: sqlite3.Connection) -> dict[str, Any]
                    n.worktree_abs_path, n.requires_json, n.premise_revoked, n.pressure_tokens,
                    n.effective_context_window, n.spec_revision, n.active_claim_md, n.intra_merge_node_ids_json,
                    n.is_pruned, n.first_reflection_unlocked, n.last_revision_requests_json, n.lane_assignment,
-                   n.will_md, n.explorer_will_md, n.pending_handoff_mode, n.pending_handoff_reason, n.updated_at,
+                   n.about_md, n.topics_json, n.spawn_guidance_md, n.readme_md, n.headline_summary,
+                   n.tree_verified, n.explorer_summary_md, n.pending_handoff_mode, n.pending_handoff_reason, n.updated_at,
                    COALESCE(f.family_status, 'ACTIVE') AS family_status,
                    COALESCE((SELECT l.lead_kind FROM tree_frontier_leads l WHERE l.claimed_by_node_id = n.node_id LIMIT 1), '') AS claimed_lead_kind
             FROM lineage_nodes n
@@ -315,23 +332,25 @@ def fetch_snapshot_queues_and_tables(conn: sqlite3.Connection) -> dict[str, Any]
             """
         ).fetchall()
     ]
-    latest_briefings: dict[str, str] = {}
+    node_micro_repos: dict[str, str] = {}
     for br in conn.execute(
         """
-        SELECT node_id, sec1_mechanism, sec2_verified_baseline, sec3_bottleneck,
-               sec4_dead_ends, sec5_immediate_will, created_at
-        FROM lineage_briefings
+        SELECT node_id, about_md, topics_json, spawn_guidance_md, readme_md,
+               headline_summary, tree_verified, created_at
+        FROM lineage_nodes
+        WHERE COALESCE(readme_md, '') != ''
         ORDER BY created_at ASC
         """
     ).fetchall():
         bnid = str(br["node_id"])
-        latest_briefings[bnid] = "\n\n".join(
+        topics = ", ".join(str(t) for t in json.loads(br["topics_json"] or "[]"))
+        node_micro_repos[bnid] = "\n\n".join(
             [
-                f"#### 1. 核心机制\n{br['sec1_mechanism']}",
-                f"#### 2. 已证实基线与返工要求\n{br['sec2_verified_baseline']}",
-                f"#### 3. 当前瓶颈\n{br['sec3_bottleneck']}",
-                f"#### 4. 关键死胡同\n{br['sec4_dead_ends']}",
-                f"#### 5. 本代首要遗嘱 (Immediate Will)\n{br['sec5_immediate_will']}",
+                f"#### About\n{br['about_md'] or ''}",
+                f"#### Topics\n{topics or '（无）'}",
+                f"#### Spawn Guidance\n{br['spawn_guidance_md'] or ''}",
+                f"#### README\n{br['readme_md'] or ''}",
+                f"#### Headline / Tree-Verified\n{br['headline_summary'] or ''} / {int(br['tree_verified'] or 0)}",
             ]
         )
 
@@ -400,7 +419,7 @@ def fetch_snapshot_queues_and_tables(conn: sqlite3.Connection) -> dict[str, Any]
     return {
         "awaiting_triage": awaiting_triage,
         "active_nodes": active_nodes,
-        "latest_briefings": latest_briefings,
+        "node_micro_repos": node_micro_repos,
         "blind_reviews": blind_reviews,
         "pending_surveys": pending_surveys,
         "open_works": open_works,

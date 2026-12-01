@@ -239,7 +239,6 @@ def preflight_validate_wave_actions(
                 SELECT entry_id FROM internal_research_ledger
                 WHERE question_id = ? AND author_family_id = ?
                   AND ledger_type = 'L3_VERIFIED' AND is_active = 1
-                  AND COALESCE(publish_tier, '') != 'MARGINAL_NOTE'
                   AND COALESCE(entry_tier, 'CORE') = 'CORE'
                   AND created_at >= ?
                 LIMIT 1
@@ -334,7 +333,6 @@ def preflight_validate_wave_actions(
                       AND ledger_type = 'L3_VERIFIED' AND is_active = 1
                       AND verified_spec_revision >= ?
                       AND rigor_score >= 7
-                      AND COALESCE(publish_tier, '') != 'MARGINAL_NOTE'
                       AND COALESCE(entry_tier, 'CORE') = 'CORE'
                     """,
                     (qid, json.dumps(entry_ids), active_rev),
@@ -390,7 +388,9 @@ def prepare_wave_growth(
 
 def enqueue_salvage_review(conn: sqlite3.Connection, node: sqlite3.Row, now: str) -> str | None:
     """将具备实证记录的停产/剪枝末端推入非阻塞抢救性盲审（不重复入队）。"""
-    if not str(node["column_a_facts_md"] or "").strip():
+    readme_text = str(node["readme_md"] or "").strip()
+    about_text = str(node["about_md"] or "").strip()
+    if (not readme_text and not about_text) or str(node["evidence_grade"] or "NONE") not in ("MEASURED", "ARTIFACT_ONLY"):
         return None
     if conn.execute(
         "SELECT 1 FROM review_queue WHERE source_node_id = ? AND review_status NOT IN ('CLOSED_REFUTED', 'CLOSED_REVISE', 'CLOSED_DUPLICATE')",
@@ -403,7 +403,8 @@ def enqueue_salvage_review(conn: sqlite3.Connection, node: sqlite3.Row, now: str
     ).fetchone() is not None:
         return None
     review_id = next_prefixed_id(conn, "review_queue", "review_id", "rev_")
-    title = str(node["mechanism_summary"] or f"抢救性引理 {node['node_id']}")[:160]
+    title = (about_text or f"抢救性引理 {node['node_id']}")[:160]
+    snapshot_body = f"## About\n{about_text}\n\n## README\n{readme_text}".strip()
     conn.execute(
         """
         INSERT INTO review_queue(
@@ -414,19 +415,10 @@ def enqueue_salvage_review(conn: sqlite3.Connection, node: sqlite3.Row, now: str
         ) VALUES (?, ?, ?, 'AUDITOR_SALVAGED_LEMMA', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            review_id,
-            node["question_id"],
-            node["node_id"],
-            node["companion_session_id"],
-            title,
-            int(node["spec_revision"] or 0),
-            node["column_a_facts_md"],
-            node["bound_obs_ids_json"] or "[]",
-            node["candidate_rel_path"],
-            node["retained_snapshot_abs_path"],
-            f"mlk_salvage_{node['node_id']}",
-            now,
-            now,
+            review_id, node["question_id"], node["node_id"], node["companion_session_id"],
+            title, int(node["spec_revision"] or 0), snapshot_body,
+            node["bound_obs_ids_json"] or "[]", node["candidate_rel_path"],
+            node["retained_snapshot_abs_path"], f"mlk_salvage_{node['node_id']}", now, now,
         ),
     )
     return review_id
@@ -511,53 +503,43 @@ def _exec_prune_branch_tip(conn: sqlite3.Connection, conf: sqlite3.Row, action: 
     nid = str(action.get("node_id") or action.get("target_node_id") or "").strip()
     reason = _action_reason(action, "PRUNED_BY_WAVE_CONFERENCE")
     target = _node(conn, qid, nid)
-    conn.execute(
-        "UPDATE lineage_nodes SET is_pruned = 1, updated_at = ? WHERE node_id = ?",
-        (now, nid),
-    )
-    # 废弃挂在该枝末端上的未认领前沿
+    conn.execute("UPDATE lineage_nodes SET is_pruned = 1, updated_at = ? WHERE node_id = ?", (now, nid))
     cur_ab = conn.execute(
-        """
-        UPDATE tree_frontier_leads
-        SET status = 'ABANDONED', updated_at = ?
-        WHERE question_id = ? AND status = 'OPEN' AND (anchor_node_id = ? OR source_node_id = ?)
-        """,
+        "UPDATE tree_frontier_leads SET status = 'DROPPED', updated_at = ? WHERE question_id = ? AND status = 'OPEN' AND (anchor_node_id = ? OR source_node_id = ?)",
         (now, qid, nid, nid),
     )
-    # 取消指定缺口
     cancelled_gaps: list[str] = []
     for gid in action.get("cancel_gap_ids") or []:
         g_clean = str(gid).strip()
         if not g_clean:
             continue
         cur_g = conn.execute(
-            "UPDATE open_lemma_gaps SET status = 'CANCELLED', updated_at = ? WHERE gap_id = ? AND question_id = ? AND status = 'OPEN'",
-            (now, g_clean, qid),
+            "UPDATE open_lemma_gaps SET status = 'CANCELLED' WHERE gap_id = ? AND question_id = ? AND status = 'OPEN'",
+            (g_clean, qid),
         )
         if cur_g.rowcount > 0:
             cancelled_gaps.append(g_clean)
-    # 若该节点自身或其直系子代恰有在途慢铲子，温和 DRAIN 并标剪除
     live_children = conn.execute(
         """
         SELECT * FROM lineage_nodes
-        WHERE question_id = ?
-          AND (node_id = ? OR parent_node_id = ?)
+        WHERE question_id = ? AND (node_id = ? OR parent_node_id = ?)
           AND node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
           AND control_state NOT IN ('HIBERNATED', 'DRAIN_AFTER_TURN')
         """,
         (qid, nid, nid),
     ).fetchall()
-    drained_ids = _drain_live_nodes(
-        conn, live_children, reason="PRUNED_BY_WAVE_CONFERENCE", now=now, mark_pruned=True
-    )
+    drained_ids = _drain_live_nodes(conn, live_children, reason="PRUNED_BY_WAVE_CONFERENCE", now=now, mark_pruned=True)
     conn.execute(
         """
         INSERT INTO node_interventions(
-            intervention_id, question_id, branch_id, node_id, actor_role, action,
-            message_md, status, created_at, consumed_at
-        ) VALUES (?, ?, ?, ?, 'conference_chair', 'TIP_PRUNED', ?, 'CONSUMED', ?, ?)
+            intervention_id, node_id, question_id, action, actor_source, cross_branch_note, details_json, created_at
+        ) VALUES (?, ?, ?, 'TIP_PRUNED', 'control_plane', ?, ?, ?)
         """,
-        (f"int_{uuid.uuid4().hex[:10]}", qid, target["branch_id"], nid, reason[:2000], now, now),
+        (
+            f"int_{uuid.uuid4().hex[:10]}", nid, qid, reason[:2000],
+            json.dumps({"conference_id": str(conf["conference_id"]), "branch_id": str(target["branch_id"])}, ensure_ascii=False),
+            now,
+        ),
     )
     return {
         "node_id": nid,
@@ -571,10 +553,7 @@ def _exec_prune_branch_tip(conn: sqlite3.Connection, conf: sqlite3.Row, action: 
 def _exec_archive_family(conn: sqlite3.Connection, conf: sqlite3.Row, action: dict[str, Any], now: str) -> dict[str, Any]:
     qid = str(conf["question_id"])
     fid = str(action["family_id"]).strip()
-    fam = conn.execute(
-        "SELECT * FROM method_families WHERE question_id = ? AND family_id = ?",
-        (qid, fid),
-    ).fetchone()
+    fam = conn.execute("SELECT * FROM method_families WHERE question_id = ? AND family_id = ?", (qid, fid)).fetchone()
     if fam is None or str(fam["family_status"]) == "ARCHIVED":
         raise FailClosedError(ERR_LOCKED, f"学派树 {fid!r} 不存在或已归档")
     if int(fam["protection_waves_left"] or 0) > 0:
@@ -583,22 +562,15 @@ def _exec_archive_family(conn: sqlite3.Connection, conf: sqlite3.Row, action: di
         """
         SELECT 1 FROM internal_research_ledger
         WHERE question_id = ? AND author_family_id = ? AND ledger_type = 'L3_VERIFIED'
-          AND is_active = 1 AND COALESCE(publish_tier, '') != 'MARGINAL_NOTE'
-          AND COALESCE(entry_tier, 'CORE') = 'CORE' AND created_at >= ?
+          AND is_active = 1 AND COALESCE(entry_tier, 'CORE') = 'CORE' AND created_at >= ?
         """,
         (qid, fid, str(conf["created_at"])),
     ).fetchone() is not None:
         raise FailClosedError(ERR_LOCKED, f"学派树 {fid!r} 开会后已出新主干 CORE L3，跳过永久归档")
 
-    conn.execute(
-        "UPDATE method_families SET family_status = 'ARCHIVED', slot_quota = 0 WHERE question_id = ? AND family_id = ?",
-        (qid, fid),
-    )
+    conn.execute("UPDATE method_families SET family_status = 'ARCHIVED', slot_quota = 0 WHERE question_id = ? AND family_id = ?", (qid, fid))
     cur_ab = conn.execute(
-        """
-        UPDATE tree_frontier_leads SET status = 'ABANDONED', updated_at = ?
-        WHERE question_id = ? AND family_id = ? AND status = 'OPEN'
-        """,
+        "UPDATE tree_frontier_leads SET status = 'DROPPED', updated_at = ? WHERE question_id = ? AND family_id = ? AND status = 'OPEN'",
         (now, qid, fid),
     )
     live_nodes = conn.execute(
@@ -625,14 +597,14 @@ def _exec_archive_family(conn: sqlite3.Connection, conf: sqlite3.Row, action: di
                 if r is not None:
                     target_rows.append(r)
         else:
-            # 自动挑选该树未剪枝末端中有实证记录且未入 L3 的最近最多 2 个代表节点
             target_rows = conn.execute(
                 """
                 SELECT n.*
                 FROM lineage_nodes n
                 WHERE n.question_id = ? AND n.family_id = ?
                   AND COALESCE(n.is_pruned, 0) = 0
-                  AND COALESCE(n.column_a_facts_md, '') != ''
+                  AND (COALESCE(n.readme_md, '') != '' OR COALESCE(n.about_md, '') != '')
+                  AND n.evidence_grade IN ('MEASURED', 'ARTIFACT_ONLY')
                   AND NOT EXISTS (
                       SELECT 1 FROM lineage_nodes c
                       WHERE c.parent_node_id = n.node_id AND COALESCE(c.is_pruned, 0) = 0
@@ -804,7 +776,7 @@ def _exec_converge(conn: sqlite3.Connection, conf: sqlite3.Row, action: dict[str
               AND entry_id IN (SELECT value FROM json_each(?))
               AND ledger_type = 'L3_VERIFIED' AND is_active = 1
               AND verified_spec_revision >= ? AND rigor_score >= 7
-              AND COALESCE(publish_tier, '') != 'MARGINAL_NOTE'
+              AND COALESCE(entry_tier, 'CORE') = 'CORE'
             """,
             (qid, ids_json, active_rev),
         ).fetchall()

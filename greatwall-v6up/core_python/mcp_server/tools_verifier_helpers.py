@@ -72,7 +72,7 @@ def build_peer_calibration_pack(conn: sqlite3.Connection, question_id: str) -> d
     papers = conn.execute(
         """
         SELECT entry_id, title, scope_md, author_family_id, rigor_score, novelty_score,
-               significance_score, overall_score, publish_tier, verified_spec_revision
+               significance_score, overall_score, entry_tier, verified_spec_revision
         FROM v_library_mini_papers_catalog
         WHERE question_id = ? AND ledger_type = 'L3_VERIFIED'
         """,
@@ -102,7 +102,8 @@ def composite_entries(conn: sqlite3.Connection, review: sqlite3.Row) -> list[dic
         """
         SELECT * FROM internal_research_ledger
         WHERE entry_id IN (SELECT value FROM json_each(?)) AND question_id = ?
-          AND ledger_type = 'L3_VERIFIED' AND is_active = 1 AND publish_tier != 'MARGINAL_NOTE'
+          AND ledger_type = 'L3_VERIFIED' AND is_active = 1
+          AND COALESCE(entry_tier, 'CORE') = 'CORE' AND superseded_by_entry_id IS NULL
           AND verified_spec_revision >= ? AND rigor_score >= 7
         ORDER BY entry_id
         """,
@@ -161,12 +162,12 @@ def archive_to_l2_and_seal(
     conn.execute(
         """
         INSERT INTO internal_research_ledger(
-            entry_id, question_id, ledger_type, l3_entry_kind, goal_coverage, publish_tier, l2_category,
+            entry_id, question_id, ledger_type, l3_entry_kind, goal_coverage, l2_category,
             title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md,
             body_proof_or_code_md, bound_obs_ids_json, verified_review_id,
             verified_spec_revision, is_active, created_at, author_node_id, author_branch_id, author_family_id,
             rigor_score, novelty_score, significance_score, reviewer_comment_md, entry_tier
-        ) VALUES (?, ?, 'L2_FAILURE_RECORD', NULL, NULL, '', ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, '')
+        ) VALUES (?, ?, 'L2_FAILURE_RECORD', NULL, NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, '')
         """,
         (
             entry_id,
@@ -477,12 +478,19 @@ def fulfill_open_gaps_and_wake_branches(
                 cleaned_reqs.append(fulfilled_by_l3_id)
 
             gap_stmt = str(gap["formal_statement_md"] or "").strip()[:300]
-            prev_will = str(blk_node["will_md"] or "").strip()
-            wake_will = (
-                f"[悬赏缺口 {gid} 已由 {fulfilled_by_l3_id} 核销唤醒]\n"
-                f"核销引理：{fulfilled_by_l3_id}（原缺口：{gap_stmt}）。请直接检索并复用 {fulfilled_by_l3_id} 继续推进。"
-                + (f"\n原节点遗嘱：{prev_will}" if prev_will else "")
-            )[:1800]
+            prev_about = str(blk_node["about_md"] or "").strip()
+            wake_about = (
+                f"[悬赏缺口 {gid} 已由 {fulfilled_by_l3_id} 核销唤醒] "
+                f"核销引理 {fulfilled_by_l3_id}（原缺口：{gap_stmt}），请直接检索并复用其结论继续推进。"
+                + (f" 原节点 About：{prev_about}" if prev_about else "")
+            )[:160]
+            prev_readme = str(blk_node["readme_md"] or "").strip()
+            wake_readme = (
+                f"# 悬赏缺口 {gid} 已核销唤醒\n\n"
+                f"- **核销引理**：{fulfilled_by_l3_id}\n"
+                f"- **原缺口**：{gap_stmt}\n\n"
+                f"{prev_readme or '（原节点无 README 正文）'}\n"
+            )[:3000]
 
             conn.execute(
                 "UPDATE lineage_nodes SET node_status = 'CLOSED', updated_at = ? WHERE node_id = ?",
@@ -492,10 +500,10 @@ def fulfill_open_gaps_and_wake_branches(
                 """
                 INSERT INTO lineage_nodes(
                     node_id, question_id, branch_id, family_id, parent_node_id, generation, node_status,
-                    worktree_abs_path, retained_snapshot_abs_path, mechanism_summary, requires_json,
+                    worktree_abs_path, retained_snapshot_abs_path, about_md, requires_json,
                     revise_count, inplace_repair_count, last_revision_requests_json, spec_revision,
                     branch_kind, protection_generations_left, branch_budget_nodes_left, companion_session_id,
-                    will_md, reopen_condition, created_at, updated_at
+                    readme_md, reopen_condition, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, 'EXPLORING', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
@@ -507,7 +515,7 @@ def fulfill_open_gaps_and_wake_branches(
                     int(blk_node["generation"]) + 1,
                     str(blk_node["worktree_abs_path"]),
                     blk_node["retained_snapshot_abs_path"],
-                    str(blk_node["mechanism_summary"] or "")[:99],
+                    wake_about,
                     json.dumps(cleaned_reqs, ensure_ascii=False),
                     int(blk_node["revise_count"] or 0),
                     str(blk_node["last_revision_requests_json"] or "[]"),
@@ -516,7 +524,7 @@ def fulfill_open_gaps_and_wake_branches(
                     max(1, int(blk_node["protection_generations_left"] or 0)),
                     blk_node["branch_budget_nodes_left"] if "branch_budget_nodes_left" in blk_node.keys() else None,
                     f"gw-comp-{next_node_id}",
-                    wake_will,
+                    wake_readme,
                     f"悬赏缺口 {gid} 已由 {fulfilled_by_l3_id} 核销唤醒",
                     now,
                     now,
@@ -544,102 +552,98 @@ def fulfill_open_gaps_and_wake_branches(
     return woken
 
 
-def apply_stage2_source_tier_and_supersedes(
+def apply_stage2_core_and_supersedes(
     conn: sqlite3.Connection,
     *,
     entry_id: str,
     question_id: str,
     rev: sqlite3.Row,
-    publish_tier: str,
-    entry_tier: str | None,
-    parent_entry_id: str | None,
     confirmed_supersedes_ids: list[str] | None,
     delivery_notes_md: str,
     session_id: str,
     now: str,
 ) -> dict[str, Any]:
-    """v0.3.4 源头三层馆藏定性与原子取代机制（唯一状态变更点，编年史官纯只读）：
-    1. 确定 entry_tier ('CORE' | 'ADDENDUM') 并绑定可选 parent_entry_id（写 ADDENDUM_OF 边）；
-    2. 对 confirmed_supersedes_ids（或回退读取手稿声明 declared_supersedes_json 中由审稿确认的同题旧 L3）
+    """入驻 CORE 后的原子取代与附记（v0.4 唯一状态变更点，编年史官纯只读）：
+
+    1. 对 confirmed_supersedes_ids（缺省回退读手稿声明的 declared_supersedes_json）
        同事务原子置 entry_tier='SUPERSEDED', superseded_by_entry_id=entry_id 并写 SUPERSEDES 边；
-    3. 写入 capsule_api_md 与非阻塞润色附记 delivery_notes_md。
+    2. 写入 capsule_api_md 与非阻塞润色附记 delivery_notes_md。
     """
-    eff_parent = str(parent_entry_id or (rev["declared_parent_entry_id"] if "declared_parent_entry_id" in rev.keys() else "") or "").strip() or None
-    raw_etier = str(entry_tier or "").strip().upper()
-    if publish_tier == "MARGINAL_NOTE" or eff_parent:
-        eff_etier = "ADDENDUM" if raw_etier != "CORE" or publish_tier == "MARGINAL_NOTE" else "CORE"
-        if eff_parent and raw_etier == "":
-            eff_etier = "ADDENDUM"
-    else:
-        eff_etier = "ADDENDUM" if raw_etier == "ADDENDUM" else "CORE"
-
-    if eff_parent:
-        p_exists = conn.execute(
-            "SELECT entry_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED'",
-            (eff_parent,),
-        ).fetchone()
-        if p_exists is None:
-            raise FailClosedError(ERR_INVALID_INPUT, f"挂载母本 parent_entry_id={eff_parent!r} 不存在或非 L3 条目")
-
     if confirmed_supersedes_ids is None:
-        raw_decl_sup = str(rev["declared_supersedes_json"] or "[]") if "declared_supersedes_json" in rev.keys() else "[]"
         try:
-            parsed_decl = json.loads(raw_decl_sup)
+            parsed_decl = json.loads(str(rev["declared_supersedes_json"] or "[]"))
             sup_candidates = [str(s).strip() for s in (parsed_decl if isinstance(parsed_decl, list) else []) if str(s).strip()]
         except Exception:
             sup_candidates = []
     else:
         sup_candidates = [str(s).strip() for s in confirmed_supersedes_ids if str(s).strip()]
-    superseded_done: list[str] = []
-    if eff_etier == "CORE":
-        for old_id in dict.fromkeys(sup_candidates):
-            if old_id == entry_id:
-                continue
-            old_row = conn.execute(
-                "SELECT entry_id, question_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1",
-                (old_id,),
-            ).fetchone()
-            if old_row is None or str(old_row["question_id"]) != question_id:
-                raise FailClosedError(ERR_INVALID_INPUT, f"待取代旧条目 {old_id!r} 不存在或不属于同子题 {question_id}")
-            conn.execute(
-                """
-                UPDATE internal_research_ledger
-                SET entry_tier = 'SUPERSEDED', superseded_by_entry_id = ?
-                WHERE entry_id = ?
-                """,
-                (entry_id, old_id),
-            )
-            conn.execute(
-                """
-                INSERT INTO epistemic_edges(edge_id, source_id, target_id, edge_track, edge_type, session_id, metadata_json, created_at)
-                VALUES (?, ?, ?, 'CLAIM_DECLARED', 'SUPERSEDES', ?, '{}', ?)
-                """,
-                (f"ce_{uuid.uuid4().hex[:12]}", entry_id, old_id, session_id, now),
-            )
-            superseded_done.append(old_id)
 
-    if eff_parent:
+    superseded_done: list[str] = []
+    for old_id in dict.fromkeys(sup_candidates):
+        if old_id == entry_id:
+            continue
+        old_row = conn.execute(
+            "SELECT entry_id, question_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1",
+            (old_id,),
+        ).fetchone()
+        if old_row is None or str(old_row["question_id"]) != question_id:
+            raise FailClosedError(ERR_INVALID_INPUT, f"待取代旧条目 {old_id!r} 不存在或不属于同子题 {question_id}")
+        conn.execute(
+            "UPDATE internal_research_ledger SET entry_tier = 'SUPERSEDED', superseded_by_entry_id = ? WHERE entry_id = ?",
+            (entry_id, old_id),
+        )
         conn.execute(
             """
             INSERT INTO epistemic_edges(edge_id, source_id, target_id, edge_track, edge_type, session_id, metadata_json, created_at)
-            VALUES (?, ?, ?, 'CLAIM_DECLARED', 'ADDENDUM_OF', ?, '{}', ?)
+            VALUES (?, ?, ?, 'CLAIM_DECLARED', 'SUPERSEDES', ?, '{}', ?)
             """,
-            (f"ce_{uuid.uuid4().hex[:12]}", entry_id, eff_parent, session_id, now),
+            (f"ce_{uuid.uuid4().hex[:12]}", entry_id, old_id, session_id, now),
         )
+        superseded_done.append(old_id)
 
     cap_api = str(rev["capsule_api_md"] or "").strip() if "capsule_api_md" in rev.keys() else ""
     d_notes = str(delivery_notes_md or "").strip()[:3000]
     conn.execute(
         """
         UPDATE internal_research_ledger
-        SET entry_tier = ?, parent_entry_id = ?, supersedes_ids_json = ?, capsule_api_md = ?, delivery_notes_md = ?
+        SET entry_tier = 'CORE', supersedes_ids_json = ?, capsule_api_md = ?, delivery_notes_md = ?
         WHERE entry_id = ?
         """,
-        (eff_etier, eff_parent, json.dumps(superseded_done, ensure_ascii=False), cap_api, d_notes, entry_id),
+        (json.dumps(superseded_done, ensure_ascii=False), cap_api, d_notes, entry_id),
     )
     return {
-        "entry_tier": eff_etier,
-        "parent_entry_id": eff_parent,
+        "entry_tier": "CORE",
         "superseded_entry_ids": superseded_done,
         "has_delivery_notes": bool(d_notes),
     }
+
+def record_verifier_ambiguous_alert(
+    conn: sqlite3.Connection, *, question_id: str, review_id: str, alert_md: str, now: str
+) -> str | None:
+    """盲审官发现题面歧义时登记合规告警并通知 gw_chief（供 Stage 1/2/3 共用）。"""
+    clean = str(alert_md or "").strip()
+    if len(clean) < 5:
+        return None
+    aid = f"ca_{uuid.uuid4().hex[:10]}"
+    conn.execute(
+        """
+        INSERT INTO compliance_alerts(alert_id, stage, status, blocking_questions_json, notes, created_at)
+        VALUES (?, 'AMBIGUOUS_SPEC_ALERT', 'ALERT_AMBIGUOUS_SPEC', ?, ?, ?)
+        """,
+        (aid, json.dumps([question_id], ensure_ascii=False), f"[library_verifier:{review_id}] {clean[:2000]}", now),
+    )
+    enqueue_runtime_effect(
+        conn,
+        effect_key=f"ambig_alert:{aid}",
+        kind="NOTIFY_CHIEF",
+        target_type="PROJECT",
+        target_id="gw-chief",
+        payload={
+            "event_type": "AMBIGUOUS_SPEC_ALERT",
+            "alert_id": aid,
+            "question_id": question_id,
+            "review_id": review_id,
+            "notes": clean[:1000],
+        },
+    )
+    return aid

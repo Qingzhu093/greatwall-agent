@@ -1,4 +1,8 @@
-"""院内专题综述与微型论文目录的权威 DDL。"""
+"""院内零外网专题文献综述请求表与纯净馆藏目录视图 DDL（v0.4）。"""
+
+from __future__ import annotations
+
+from .schema_v04 import V04_MINI_PAPERS_VIEW_SQL
 
 V032_SCHEMA_SQL = """
 -- ============================================================================
@@ -32,38 +36,4 @@ CREATE INDEX IF NOT EXISTS idx_int_survey_node
     ON internal_survey_requests(requester_node_id, created_at DESC);
 """
 
-MINI_PAPERS_VIEW_SQL = """
-DROP VIEW IF EXISTS v_library_mini_papers_catalog;
-CREATE VIEW v_library_mini_papers_catalog AS
-SELECT
-    l.entry_id,
-    l.question_id,
-    l.ledger_type,
-    l.l3_entry_kind,
-    l.goal_coverage,
-    l.publish_tier,
-    l.verified_spec_revision,
-    l.author_node_id,
-    l.author_branch_id,
-    l.author_family_id,
-    l.title,
-    l.abstract_md,
-    COALESCE(l.exact_verified_scope_md, l.exact_refuted_scope_md, '') AS scope_md,
-    l.tags_json,
-    l.cited_entries_json,
-    l.bound_obs_ids_json,
-    l.rigor_score,
-    l.novelty_score,
-    l.significance_score,
-    l.overall_score,
-    l.reviewer_comment_md,
-    CASE WHEN l.publish_tier = 'MARGINAL_NOTE' THEN 1 ELSE 0 END AS is_marginal,
-    l.created_at
-FROM internal_research_ledger l
-WHERE l.is_active = 1
-ORDER BY
-    is_marginal ASC,
-    COALESCE(l.significance_score, 5) DESC,
-    COALESCE(l.overall_score, 5.0) DESC,
-    l.created_at DESC;
-"""
+MINI_PAPERS_VIEW_SQL = V04_MINI_PAPERS_VIEW_SQL

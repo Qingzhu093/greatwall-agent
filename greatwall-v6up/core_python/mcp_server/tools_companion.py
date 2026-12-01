@@ -1,45 +1,27 @@
-"""GreatWall v0.3.3 lineage_companion（一对一分身伴随助手）4 个阶段工具。
+"""GreatWall v0.4 lineage_companion（一对一分身伴随助手）阶段工具。
 
-v0.3.3 核心升级：
-- 精确按 `parent_node_id` 回溯父看板，彻底杜绝同树多把并发铲子串台；
-- `save_lineage_briefing` 与 `submit_node_handoff` 放宽至 <=8000 字，`mechanism_summary <=200` 字；
-- 彻底移除 `triage_core.py` 脆弱脚本与 `logistics_coordinator` 依赖，由 `tree_next_action` + `proposed_frontier_leads` 驱动单树杈自治与多游标前沿池自动补槽；
-- 支持 `papers/<slug>/` 微型论文包投稿、防未改动旧目录重投、自动并入 `MOUNTED_CAPSULE` 引用审计集、自动串联 `manuscript_lineage_key` 退修链；
-- 支持 `dead_ends[].invalidates_ancestor_node_id` 实时预警同树在途后代铲子，与可选 `ambiguous_spec_alert_md` 直呈 `gw_chief`。
+v0.4 纯净净室要点：
+- 彻底废除五段式开局八股看板与自适应禁区黑名单；
+- `save_spawn_guidance` 只写 `spawn_guidance_md` + `active_claim_md` + 可选置顶公理；
+- PRE_SPAWN 返回本树多叉演化树图、父节点微仓库 About/Topics/README 与未消费审稿反馈；
+- REFLECT_37 从 `meta_reflection_categories.yaml` 随机抽 2 道不同维度外部专家镜头；
+- HANDOFF_SEAL 返回探索者亲笔总结与正式观测；CONFERENCE_PARTICIPANT 返回参会微仓库三卡。
 """
 
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any
 
-from ..evaluators.isolated_runner import sha256_file
 from .control_plane.effects_outbox import enqueue_runtime_effect
-from .control_plane.paper_capsule import collect_paper_dir_submission
-from .control_plane.tree_frontier import (
-    add_frontier_lead,
-    build_adaptive_taboo_view,
-    count_active_shovels_in_family,
-    propagate_ancestor_invalidation_alerts,
-    reconcile_tree_frontier_spawns,
-)
-from .control_plane.wave_verdict_actions import enqueue_salvage_review
-from .control_plane_service import (
-    backup_retained_candidate_snapshot,
-    check_and_open_wave_conference,
-    evaluate_subproblem_locks,
-    extract_sanitized_code_diff_md,
-    get_subproblem_active_spec_revision,
-    safe_resolve_in_worktree,
-)
-from .db.enums import ALLOWED_HOLIDAY_OUTCOMES, ALLOWED_TREE_NEXT_ACTIONS
+from .control_plane.lineage_repo_view import render_family_tree_markdown
+from .db.enums import ALLOWED_HOLIDAY_OUTCOMES, ALLOWED_TREE_NEXT_ACTIONS  # noqa: F401
 from .db_schema import (
     ALLOWED_COMPANION_MODES,
-    ALLOWED_DEAD_END_CATEGORIES,
-    ALLOWED_EVIDENCE_GRADES,
     ALLOWED_VERDICT_3STATE,
     ERR_AUTH,
     ERR_INVALID_INPUT,
@@ -54,8 +36,6 @@ from .mcp_core_helpers import (
     enforce_role_tool_permission,
     load_meta_reflection_categories,
     load_runtime_config,
-    next_prefixed_id,
-    record_fact_edge,
     resolve_effective_context_window,
 )
 
@@ -68,6 +48,14 @@ _ACTIVE_CONF_STATUSES = (
     "ROUND_2_REBUTTAL",
     "SURVEY_REFRESHING",
 )
+_FEEDBACK_REVIEW_STATUSES = (
+    "CLOSED_REVISE",
+    "CLOSED_REFUTED",
+    "CLOSED_DUPLICATE",
+    "CLOSED_TREE_VERIFIED",
+)
+_MAX_PINNED_AXIOMS = 5
+_MAX_PINNED_AXIOM_CHARS = 160
 
 
 def _record_ambiguous_spec_alert(
@@ -106,6 +94,115 @@ def _record_ambiguous_spec_alert(
     return aid
 
 
+def _loads_list(raw: Any) -> list[Any]:
+    if not raw:
+        return []
+    try:
+        val = json.loads(str(raw))
+        return val if isinstance(val, list) else []
+    except Exception:
+        return []
+
+
+def _unconsumed_review_feedback(
+    conn: sqlite3.Connection, *, question_id: str, family_id: str, node_id: str
+) -> list[dict[str, Any]]:
+    """收集本树未消费审稿反馈（含 VERIFIED_IN_TREE 的 Tree-Verified 回写提示）。"""
+    ph = ",".join("?" for _ in _FEEDBACK_REVIEW_STATUSES)
+    rows = conn.execute(
+        f"""
+        SELECT r.review_id, r.manuscript_title, r.review_status, r.final_verdict,
+               r.revision_requests_json, r.delivery_notes_md, r.manuscript_dir_rel_path,
+               r.duplicate_of_entry_id, r.source_node_id, r.updated_at
+        FROM review_queue r
+        WHERE r.feedback_consumed_at IS NULL
+          AND r.review_status IN ({ph})
+          AND (
+              r.source_node_id = ?
+              OR (? != '' AND EXISTS (
+                  SELECT 1 FROM lineage_nodes n WHERE n.node_id = r.source_node_id AND n.family_id = ?
+              ))
+              OR (? = '' AND EXISTS (
+                  SELECT 1 FROM lineage_nodes n WHERE n.node_id = r.source_node_id AND n.question_id = ?
+              ))
+          )
+        ORDER BY r.updated_at DESC LIMIT 6
+        """,
+        (*_FEEDBACK_REVIEW_STATUSES, node_id, family_id, family_id, family_id, question_id),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        status = str(r["review_status"])
+        item: dict[str, Any] = {
+            "review_id": str(r["review_id"]),
+            "manuscript_title": str(r["manuscript_title"] or ""),
+            "review_status": status,
+            "final_verdict": r["final_verdict"],
+            "manuscript_dir_rel_path": str(r["manuscript_dir_rel_path"] or ""),
+            "revision_requests": _loads_list(r["revision_requests_json"]),
+        }
+        if status == "CLOSED_TREE_VERIFIED":
+            item["hint"] = (
+                "【CLOSED_TREE_VERIFIED】本树常规推进已通过验真并原子回写 [✅ Tree-Verified] 至源节点微仓库；"
+                "未入驻中央 CORE L3，无需退修，可直接在谱系树图中查看徽章。"
+            )
+        elif status == "CLOSED_DUPLICATE":
+            item["duplicate_of_entry_id"] = r["duplicate_of_entry_id"]
+            item["hint"] = "【CLOSED_DUPLICATE】与既有在役条目实质重复：请改换科学问题或引用既有条目，勿原样重投。"
+        elif status == "CLOSED_REVISE":
+            item["hint"] = "【CLOSED_REVISE】请按 revision_requests 实质修订后通过 manuscript_submissions.revises_review_id 重投。"
+        out.append(item)
+    return out
+
+
+def _conference_payload(conn: sqlite3.Connection, qid: str, *, viewer_node_id: str = "") -> dict[str, Any] | None:
+    ph = ",".join("?" for _ in _ACTIVE_CONF_STATUSES)
+    conf = conn.execute(
+        f"""
+        SELECT conference_id, question_id, wave_no, status, critiques_ledger_json,
+               agenda_json, human_agenda_md, board_state_json, created_at
+        FROM wave_conferences
+        WHERE question_id = ? AND status IN ({ph})
+        ORDER BY wave_no DESC LIMIT 1
+        """,
+        (qid, *_ACTIVE_CONF_STATUSES),
+    ).fetchone()
+    if conf is None:
+        return None
+    status = str(conf["status"])
+    board_obj = json.loads(conf["board_state_json"] or "{}")
+    ledger_posts = json.loads(conf["critiques_ledger_json"] or "[]")
+    if isinstance(board_obj, dict) and board_obj.get("posts"):
+        ledger_posts = []
+    # v0.4 NGT 背靠背盲发协议：ROUND_1_OPEN_POSTS 期间物理隐藏其他分支 R1 发言，仅保留本人帖与人类议题注入
+    ngt_blind = status == "ROUND_1_OPEN_POSTS"
+    if ngt_blind and viewer_node_id:
+        def _visible_in_r1(post: Any) -> bool:
+            if not isinstance(post, dict):
+                return False
+            return (
+                str(post.get("node_id") or "") == viewer_node_id
+                or str(post.get("speech_act") or "") == "HUMAN_AGENDA_INJECTION"
+            )
+        if isinstance(board_obj, dict) and isinstance(board_obj.get("posts"), list):
+            board_obj = {**board_obj, "posts": [p for p in board_obj["posts"] if _visible_in_r1(p)]}
+        ledger_posts = [p for p in ledger_posts if _visible_in_r1(p)]
+    agenda_obj = json.loads(conf["agenda_json"] or "{}")
+    if isinstance(agenda_obj, dict):
+        # 修 M-20：历史旧库 agenda_json 可能嵌有未压缩 hard_ledger，严禁污染参会代表上下文
+        agenda_obj.pop("hard_ledger", None)
+    return {
+        "conference_id": str(conf["conference_id"]),
+        "wave_no": int(conf["wave_no"]),
+        "status": status,
+        "ngt_blind_round_1": ngt_blind,
+        "agenda": agenda_obj,
+        "human_agenda_md": str(conf["human_agenda_md"] or ""),
+        "board_state": board_obj,
+        "critiques_ledger": ledger_posts,
+    }
+
+
 def tool_get_companion_context(
     conn: sqlite3.Connection,
     caller_role: str,
@@ -114,7 +211,7 @@ def tool_get_companion_context(
     node_id: str,
     mode: str,
 ) -> dict[str, Any]:
-    """按阶段严格隔离返回伴随上下文：PRE_SPAWN / REFLECT_37 / HANDOFF_70 / CRASH_RECOVERY / CONFERENCE_PARTICIPANT。"""
+    """按阶段严格隔离返回伴随上下文：PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL / CRASH_RECOVERY / CONFERENCE_PARTICIPANT。"""
     enforce_role_tool_permission(conn, caller_role, "get_companion_context", session_id=session_id, node_id=node_id)
     mode_u = str(mode or "").strip().upper()
     if mode_u not in ALLOWED_COMPANION_MODES:
@@ -128,38 +225,10 @@ def tool_get_companion_context(
 
     qid = str(node["question_id"])
     fid = str(node["family_id"] or "")
-    active_spec_rev = get_subproblem_active_spec_revision(conn, qid)
 
     if mode_u == "CONFERENCE_PARTICIPANT":
         if not str(node["briefing_sealed_at"] or "").strip():
-            raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 尚未完成 70% 封存，禁止进入研讨会参会态")
-        ph = ",".join("?" for _ in _ACTIVE_CONF_STATUSES)
-        conf = conn.execute(
-            f"""
-            SELECT conference_id, question_id, wave_no, status, critiques_ledger_json,
-                   agenda_json, human_agenda_md, board_state_json, created_at
-            FROM wave_conferences
-            WHERE question_id = ? AND status IN ({ph})
-            ORDER BY wave_no DESC LIMIT 1
-            """,
-            (qid, *_ACTIVE_CONF_STATUSES),
-        ).fetchone()
-        active_conf_payload = None
-        if conf:
-            board_obj = json.loads(conf["board_state_json"] or "{}")
-            ledger_posts = json.loads(conf["critiques_ledger_json"] or "[]")
-            # 消除 board_state.posts 与 critiques_ledger 双份全量重复拷贝导致的上下文翻倍膨胀
-            if isinstance(board_obj, dict) and board_obj.get("posts"):
-                ledger_posts = []
-            active_conf_payload = {
-                "conference_id": str(conf["conference_id"]),
-                "wave_no": int(conf["wave_no"]),
-                "status": str(conf["status"]),
-                "agenda": json.loads(conf["agenda_json"] or "{}"),
-                "human_agenda_md": str(conf["human_agenda_md"] or ""),
-                "board_state": board_obj,
-                "critiques_ledger": ledger_posts,
-            }
+            raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 尚未完成封存，禁止进入研讨会参会态")
         return build_tool_receipt(
             conn=conn,
             tool_name="get_companion_context",
@@ -172,176 +241,129 @@ def tool_get_companion_context(
                 "branch_id": branch_id,
                 "family_id": fid,
                 "question_id": qid,
-                "briefing_sealed_at": str(node["briefing_sealed_at"]),
-                "mechanism_summary": str(node["mechanism_summary"] or ""),
-                "column_a_facts_md": str(node["column_a_facts_md"] or "")[:3000],
-                "bound_obs_ids": json.loads(node["bound_obs_ids_json"] or "[]"),
-                "active_conference": active_conf_payload,
+                "about_md": str(node["about_md"] or ""),
+                "topics": _loads_list(node["topics_json"]),
+                "headline_summary": str(node["headline_summary"] or ""),
+                "readme_md": str(node["readme_md"] or "")[:3000],
+                "tree_verified": bool(int(node["tree_verified"] or 0)),
+                "active_conference": _conference_payload(conn, qid, viewer_node_id=node_id),
             },
         )
 
-    # 严格按 parent_node_id 精确回溯父代看板（杜绝同树多把并发铲子按 branch_id 盲取最新行串台！）
     parent_node = (
         conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (node["parent_node_id"],)).fetchone()
         if node["parent_node_id"]
         else None
     )
-    prev_briefing = (
-        conn.execute(
-            "SELECT * FROM lineage_briefings WHERE node_id = ? ORDER BY created_at DESC LIMIT 1",
-            (str(parent_node["node_id"]),),
-        ).fetchone()
-        if parent_node is not None
-        else None
-    )
-    if fid:
-        dead_ends_total = int(
-            conn.execute(
-                "SELECT COUNT(*) AS cnt FROM lineage_dead_ends WHERE family_id = ? OR (COALESCE(family_id,'') = '' AND branch_id = ?)",
-                (fid, branch_id),
-            ).fetchone()["cnt"]
-            or 0
-        )
-    else:
-        dead_ends_total = int(
-            conn.execute("SELECT COUNT(*) AS cnt FROM lineage_dead_ends WHERE branch_id = ?", (branch_id,)).fetchone()["cnt"]
-            or 0
-        )
 
     if mode_u == "PRE_SPAWN":
-        active_instruments = [
+        return _build_pre_spawn_context(conn, node=node, parent_node=parent_node, branch_id=branch_id, node_id=node_id, qid=qid, fid=fid)
+
+    if mode_u == "REFLECT_37":
+        return _build_reflect_37_context(conn, node=node, branch_id=branch_id, node_id=node_id, qid=qid, fid=fid)
+
+    return _build_handoff_context(conn, node=node, mode_u=mode_u, node_id=node_id, qid=qid, fid=fid, branch_id=branch_id)
+
+
+def _build_pre_spawn_context(
+    conn: sqlite3.Connection,
+    *,
+    node: sqlite3.Row,
+    parent_node: sqlite3.Row | None,
+    branch_id: str,
+    node_id: str,
+    qid: str,
+    fid: str,
+) -> dict[str, Any]:
+    active_instruments = [
+        {
+            "instrument_id": str(r["instrument_id"]),
+            "version": int(r["version"]),
+            "question_id": str(r["question_id"]),
+            "instrument_role": str(r["instrument_role"]),
+            "artifact_schema": str(r["artifact_schema"] or "python_run"),
+            "purpose_one_liner": str(r["purpose_one_liner"] or "")[:140],
+            "health_status": str(r["health_status"]),
+            "manual_entry_id": f"INST:{r['instrument_id']}",
+        }
+        for r in conn.execute(
+            """
+            SELECT instrument_id, version, question_id, instrument_role, artifact_schema,
+                   purpose_one_liner, health_status
+            FROM instruments
+            WHERE is_active = 1 AND health_status = 'HEALTHY' AND (question_id = ? OR question_id = 'ALL')
+            ORDER BY instrument_id, version
+            """,
+            (qid,),
+        ).fetchall()
+    ]
+
+    wt_path = Path(str(node["worktree_abs_path"]))
+    donor_mounts = _list_subdirs(wt_path / ".greatwall_donors")
+    intra_mounts = _list_subdirs(wt_path / ".greatwall_intra_donors")
+
+    fam_row = conn.execute("SELECT * FROM method_families WHERE family_id = ?", (fid,)).fetchone() if fid else None
+    tree_mandate_md = str(fam_row["latest_tree_mandate_md"] or "") if fam_row else ""
+    lineage_tree = (
+        render_family_tree_markdown(conn, family_id=fid, focus_node_id=node_id)["tree_markdown"] if fid else ""
+    )
+
+    claimed_lead = conn.execute(
+        "SELECT * FROM tree_frontier_leads WHERE claimed_by_node_id = ? ORDER BY updated_at DESC LIMIT 1",
+        (node_id,),
+    ).fetchone()
+    sibling_claims = (
+        [
             {
-                "instrument_id": str(r["instrument_id"]),
-                "version": int(r["version"]),
-                "question_id": str(r["question_id"]),
-                "instrument_role": str(r["instrument_role"]),
-                "artifact_schema": str(r["artifact_schema"] or "python_run"),
-                "purpose_one_liner": str(r["purpose_one_liner"] or "")[:140],
-                "health_status": str(r["health_status"]),
+                "node_id": str(r["node_id"]),
+                "parent_node_id": r["parent_node_id"],
+                "active_claim_md": str(r["active_claim_md"] or ""),
             }
             for r in conn.execute(
                 """
-                SELECT instrument_id, version, question_id, instrument_role, artifact_schema, purpose_one_liner, health_status
-                FROM instruments
-                WHERE is_active = 1 AND health_status = 'HEALTHY' AND (question_id = ? OR question_id = 'ALL')
-                ORDER BY instrument_id, version
+                SELECT node_id, parent_node_id, active_claim_md
+                FROM lineage_nodes
+                WHERE family_id = ? AND node_id != ? AND node_status IN ('EXPLORING', 'ACTIVE_REVISING')
                 """,
-                (qid,),
+                (fid, node_id),
             ).fetchall()
         ]
-        wt_path = Path(str(node["worktree_abs_path"]))
-        donors_dir = wt_path / ".greatwall_donors"
-        donor_mounts = sorted(p.name for p in donors_dir.iterdir() if p.is_dir()) if donors_dir.is_dir() else []
-        intra_dir = wt_path / ".greatwall_intra_donors"
-        intra_mounts = sorted(p.name for p in intra_dir.iterdir() if p.is_dir()) if intra_dir.is_dir() else []
+        if fid
+        else []
+    )
 
-        fam_row = conn.execute("SELECT * FROM method_families WHERE family_id = ?", (fid,)).fetchone() if fid else None
-        tree_mandate_md = str(fam_row["latest_tree_mandate_md"] or "") if fam_row else ""
+    wave = conn.execute(
+        """
+        SELECT conference_id, wave_no, peer_takeaways_json, communique_json
+        FROM wave_conferences
+        WHERE question_id = ? AND status = 'COMPLETED'
+        ORDER BY wave_no DESC LIMIT 1
+        """,
+        (qid,),
+    ).fetchone()
+    wave_takeaways = None
+    if wave is not None:
+        packed = json.loads(wave["peer_takeaways_json"] or "{}")
+        comm_obj = json.loads(wave["communique_json"] or "{}")
+        node_tks = comm_obj.get("node_takeaways") if isinstance(comm_obj.get("node_takeaways"), dict) else {}
+        parent_nid = str(parent_node["node_id"]) if parent_node is not None else ""
+        wave_takeaways = {
+            "conference_id": str(wave["conference_id"]),
+            "wave_no": int(wave["wave_no"]),
+            "tree_mandate_md": tree_mandate_md,
+            "node_takeaway": node_tks.get(parent_nid) or packed.get(parent_nid) or packed.get(branch_id, []),
+        }
 
-        claimed_lead = conn.execute(
-            "SELECT * FROM tree_frontier_leads WHERE claimed_by_node_id = ? ORDER BY updated_at DESC LIMIT 1",
-            (node_id,),
-        ).fetchone()
-
-        sibling_claims = (
-            [
-                {
-                    "node_id": str(r["node_id"]),
-                    "parent_node_id": r["parent_node_id"],
-                    "active_claim_md": str(r["active_claim_md"] or ""),
-                }
-                for r in conn.execute(
-                    """
-                    SELECT node_id, parent_node_id, active_claim_md
-                    FROM lineage_nodes
-                    WHERE family_id = ? AND node_id != ? AND node_status IN ('EXPLORING', 'ACTIVE_REVISING')
-                    """,
-                    (fid, node_id),
-                ).fetchall()
-            ]
-            if fid
-            else []
-        )
-
-        # 仅返回与本节点/本树相关的公报委任与点名排雷（严禁在 0% PRE_SPAWN 泄露外树正向 L3 正文！）
-        wave = conn.execute(
-            """
-            SELECT conference_id, wave_no, peer_takeaways_json, communique_json, completed_at
-            FROM wave_conferences
-            WHERE question_id = ? AND status = 'COMPLETED'
-            ORDER BY wave_no DESC LIMIT 1
-            """,
-            (qid,),
-        ).fetchone()
-        wave_takeaways = None
-        if wave is not None:
-            packed = json.loads(wave["peer_takeaways_json"] or "{}")
-            comm_obj = json.loads(wave["communique_json"] or "{}")
-            node_tks = comm_obj.get("node_takeaways") if isinstance(comm_obj.get("node_takeaways"), dict) else {}
-            parent_nid = str(parent_node["node_id"]) if parent_node is not None else ""
-            wave_takeaways = {
-                "conference_id": str(wave["conference_id"]),
-                "wave_no": int(wave["wave_no"]),
-                "tree_mandate_md": tree_mandate_md,
-                "node_takeaway": node_tks.get(parent_nid) or packed.get(parent_nid) or packed.get(branch_id, []),
-            }
-
-        # 未消费审稿反馈（优先看 review_queue.feedback_consumed_at IS NULL + 父节点挂账）
-        feedback = [
-            item
-            for ancestor in (parent_node, node)
-            if ancestor is not None
-            for item in json.loads(ancestor["pending_review_feedback_json"] or "[]")
-        ]
-        if fid:
-            unconsumed_revs = conn.execute(
-                """
-                SELECT r.review_id, r.manuscript_title, r.review_status, r.final_verdict,
-                       r.revision_requests_json, r.manuscript_dir_rel_path, r.updated_at
-                FROM review_queue r
-                JOIN lineage_nodes n ON n.node_id = r.source_node_id
-                WHERE n.family_id = ?
-                  AND r.review_status IN ('CLOSED_REVISE', 'CLOSED_REFUTED', 'CLOSED_DUPLICATE')
-                  AND r.feedback_consumed_at IS NULL
-                ORDER BY r.updated_at DESC LIMIT 6
-                """,
-                (fid,),
-            ).fetchall()
-            seen_rids = {str(f.get("review_id") or "") for f in feedback if isinstance(f, dict)}
-            for ur in unconsumed_revs:
-                rid = str(ur["review_id"])
-                if rid in seen_rids:
-                    continue
-                feedback.append(
-                    {
-                        "review_id": rid,
-                        "manuscript_title": str(ur["manuscript_title"] or ""),
-                        "review_status": str(ur["review_status"]),
-                        "final_verdict": ur["final_verdict"],
-                        "manuscript_dir_rel_path": str(ur["manuscript_dir_rel_path"] or ""),
-                        "revision_requests": json.loads(ur["revision_requests_json"] or "[]"),
-                    }
-                )
-
-        # 仅返回本树自己发起的院内综述（防止 0% 提前灌入他树思路）
-        reports = (
-            [
-                dict(row)
-                for row in conn.execute(
-                    """
-                    SELECT r.survey_req_id, r.question_id, r.report_md, r.cited_entry_ids_json, r.cited_obs_ids_json
-                    FROM internal_survey_requests r JOIN lineage_nodes n ON n.node_id = r.requester_node_id
-                    WHERE n.family_id = ? AND r.status = 'FULFILLED'
-                    ORDER BY r.fulfilled_at DESC LIMIT 2
-                    """,
-                    (fid,),
-                ).fetchall()
-            ]
-            if fid
-            else []
-        )
-
-        payload: dict[str, Any] = {
+    return build_tool_receipt(
+        conn=conn,
+        tool_name="get_companion_context",
+        question_id=qid,
+        node_id=node_id,
+        next_step_guidance=(
+            "请结合本树演化树图、父代微仓库 About/Topics/README、同树兄弟占坑图与未消费审稿反馈执行真实认知蒸馏，"
+            "然后调 save_spawn_guidance（focus_guidance_md 10–600 字：聚焦核心科学问题与学派思想边界，严禁复读父代正文）。"
+        ),
+        data={
             "mode": "PRE_SPAWN",
             "node_id": node_id,
             "branch_id": branch_id,
@@ -349,135 +371,163 @@ def tool_get_companion_context(
             "question_id": qid,
             "generation": int(node["generation"]),
             "branch_kind": str(node["branch_kind"] or "PURE"),
-            "active_spec_revision": active_spec_rev,
             "node_status": str(node["node_status"]),
+            "active_spec_revision": int(node["spec_revision"] or 0),
             "tree_mandate_md": tree_mandate_md,
+            "lineage_tree": lineage_tree,
+            "pinned_axioms": _loads_list(fam_row["pinned_axioms_json"]) if fam_row is not None else [],
             "claimed_lead": dict(claimed_lead) if claimed_lead else None,
             "active_claim_md": str(node["active_claim_md"] or ""),
             "sibling_active_claims": sibling_claims,
             "donor_mount_dirs": donor_mounts,
             "intra_donor_mount_dirs": intra_mounts,
             "latest_wave_takeaways": wave_takeaways,
-            "pending_review_feedback": feedback,
-            "internal_survey_reports": reports,
+            "pending_review_feedback": _unconsumed_review_feedback(
+                conn, question_id=qid, family_id=fid, node_id=node_id
+            ),
             "active_instruments": active_instruments,
-            "previous_briefing": dict(prev_briefing) if prev_briefing else None,
             "latest_parent_handoff": (
                 {
                     "node_id": str(parent_node["node_id"]),
-                    "mechanism_summary": str(parent_node["mechanism_summary"] or ""),
+                    "about_md": str(parent_node["about_md"] or ""),
+                    "topics": _loads_list(parent_node["topics_json"]),
+                    "readme_md": str(parent_node["readme_md"] or ""),
+                    "headline_summary": str(parent_node["headline_summary"] or ""),
+                    "tree_verified": bool(int(parent_node["tree_verified"] or 0)),
                     "evidence_grade": str(parent_node["evidence_grade"]),
-                    "column_a_facts_md": str(parent_node["column_a_facts_md"] or ""),
-                    "will_md": str(parent_node["will_md"] or ""),
+                    "packages": _loads_list(parent_node["packages_json"]),
                 }
-                if parent_node
+                if parent_node is not None
                 else None
             ),
-            "active_revision_requests": json.loads(node["last_revision_requests_json"] or "[]"),
+            "active_revision_requests": _loads_list(node["last_revision_requests_json"]),
             "retained_snapshot_abs_path": node["retained_snapshot_abs_path"],
-            "lineage_dead_ends_count": dead_ends_total,
-            "adaptive_taboo_index": build_adaptive_taboo_view(conn, family_id=fid, branch_id=branch_id),
+        },
+    )
+
+
+def _build_reflect_37_context(
+    conn: sqlite3.Connection,
+    *,
+    node: sqlite3.Row,
+    branch_id: str,
+    node_id: str,
+    qid: str,
+    fid: str,
+) -> dict[str, Any]:
+    cfg = load_runtime_config()
+    win = resolve_effective_context_window(conn, node_window=node["effective_context_window"], cfg=cfg)
+    reflect_pct = float(cfg.get("context_reflect_hint_pct", 0.37))
+    cur_tokens = int(node["pressure_tokens"] or 0)
+    if cur_tokens / float(win) < reflect_pct:
+        raise FailClosedError(
+            ERR_LOCKED,
+            f"当前上下文水位 {cur_tokens}/{win} ({cur_tokens / win:.1%}) 未达到 {reflect_pct:.0%} 阈值，严禁提前拉取 REFLECT_37 专属馆藏目录与死胡同摘要！",
+        )
+
+    dead_ends_summary = [
+        {
+            "dead_end_id": str(r["dead_end_id"]),
+            "category": str(r["category"]),
+            "topics": _loads_list(r["topics_json"]),
+            "scope_condition_md": str(r["scope_condition_md"])[:160],
+            "failure_mechanism_md": str(r["failure_mechanism_md"])[:180],
         }
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="get_companion_context",
-            question_id=qid,
-            node_id=node_id,
-            next_step_guidance="请结合本树委任状、同树兄弟占坑图、自适应二层禁区索引与精确父看板，执行真实认知蒸馏并调 save_lineage_briefing（总长 <= 8000 字，严禁原样复读父看板）。",
-            data=payload,
-        )
+        for r in conn.execute(
+            """
+            SELECT dead_end_id, category, topics_json, scope_condition_md, failure_mechanism_md
+            FROM lineage_dead_ends
+            WHERE (? != '' AND family_id = ?) OR branch_id = ?
+            ORDER BY created_at DESC LIMIT 8
+            """,
+            (fid, fid, branch_id),
+        ).fetchall()
+    ]
+    library_catalog_preview = [
+        {
+            "entry_id": str(r["entry_id"]),
+            "ledger_type": str(r["ledger_type"]),
+            "entry_tier": str(r["entry_tier"] or "CORE"),
+            "l3_entry_kind": r["l3_entry_kind"],
+            "l2_category": r["l2_category"],
+            "author_family_id": r["author_family_id"],
+            "title": str(r["title"])[:100],
+            "abstract_preview": str(r["abstract_md"])[:150],
+        }
+        for r in conn.execute(
+            """
+            SELECT entry_id, ledger_type, entry_tier, l3_entry_kind, l2_category,
+                   author_family_id, title, abstract_md
+            FROM internal_research_ledger
+            WHERE is_active = 1 AND question_id = ?
+              AND (
+                  ledger_type = 'L2_FAILURE_RECORD'
+                  OR (ledger_type = 'L3_VERIFIED' AND COALESCE(entry_tier, 'CORE') = 'CORE')
+              )
+            ORDER BY created_at DESC LIMIT 12
+            """,
+            (qid,),
+        ).fetchall()
+    ]
+    obs_rows = [
+        {
+            "obs_id": str(r["obs_id"]),
+            "instrument_id": str(r["instrument_id"]),
+            "instrument_version": int(r["instrument_version"]),
+            "obs_status": str(r["obs_status"]),
+            "tracks": json.loads(r["tracks_json"] or "{}"),
+        }
+        for r in conn.execute(
+            "SELECT obs_id, instrument_id, instrument_version, obs_status, tracks_json FROM observations WHERE node_id = ? ORDER BY created_at ASC",
+            (node_id,),
+        ).fetchall()
+    ]
 
-    if mode_u == "REFLECT_37":
-        cfg = load_runtime_config()
-        win = resolve_effective_context_window(conn, node_window=node["effective_context_window"], cfg=cfg)
-        reflect_pct = float(cfg.get("context_reflect_hint_pct", 0.37))
-        cur_tokens = int(node["pressure_tokens"] or 0)
-        if cur_tokens / float(win) < reflect_pct:
-            raise FailClosedError(
-                ERR_LOCKED,
-                f"当前上下文水位 {cur_tokens}/{win} ({cur_tokens / win:.1%}) 未达到 {reflect_pct:.0%} 阈值，严禁提前拉取 REFLECT_37 专属馆藏目录与死胡同摘要！",
-            )
+    categories = load_meta_reflection_categories()
+    keys = sorted(categories)
+    sampled = (
+        [{"category": k, "lens_md": categories[k]} for k in random.SystemRandom().sample(keys, min(2, len(keys)))]
+        if keys
+        else []
+    )
 
-        adaptive_taboo = build_adaptive_taboo_view(conn, family_id=fid, branch_id=branch_id)
-        dead_ends_summary = [
-            {
-                "dead_end_id": str(r["dead_end_id"]),
-                "cluster_tag": str(r["cluster_tag"] or "general"),
-                "category": str(r["category"]),
-                "scope_condition_md": str(r["scope_condition_md"])[:160],
-                "failure_mechanism_md": str(r["failure_mechanism_md"])[:180],
-            }
-            for r in conn.execute(
-                """
-                SELECT dead_end_id, cluster_tag, category, scope_condition_md, failure_mechanism_md
-                FROM lineage_dead_ends
-                WHERE (? != '' AND family_id = ?) OR branch_id = ?
-                ORDER BY created_at DESC LIMIT 8
-                """,
-                (fid, fid, branch_id),
-            ).fetchall()
-        ]
-        library_catalog_preview = [
-            {
-                "entry_id": str(r["entry_id"]),
-                "ledger_type": str(r["ledger_type"]),
-                "entry_tier": str(r["entry_tier"] or "CORE"),
-                "l3_entry_kind": r["l3_entry_kind"],
-                "l2_category": r["l2_category"],
-                "author_family_id": r["author_family_id"],
-                "title": str(r["title"])[:100],
-                "abstract_preview": str(r["abstract_md"])[:150],
-            }
-            for r in conn.execute(
-                """
-                SELECT entry_id, ledger_type, entry_tier, l3_entry_kind, l2_category, author_family_id, title, abstract_md
-                FROM internal_research_ledger
-                WHERE is_active = 1 AND question_id = ? AND COALESCE(entry_tier, 'CORE') != 'SUPERSEDED'
-                  AND (ledger_type = 'L2_FAILURE_RECORD' OR COALESCE(entry_tier, 'CORE') = 'CORE')
-                ORDER BY created_at DESC LIMIT 12
-                """,
-                (qid,),
-            ).fetchall()
-        ]
-        obs_rows = [
-            {
-                "obs_id": str(r["obs_id"]),
-                "instrument_id": str(r["instrument_id"]),
-                "instrument_version": int(r["instrument_version"]),
-                "obs_status": str(r["obs_status"]),
-                "tracks": json.loads(r["tracks_json"] or "{}"),
-            }
-            for r in conn.execute(
-                "SELECT obs_id, instrument_id, instrument_version, obs_status, tracks_json FROM observations WHERE node_id = ? ORDER BY created_at ASC",
-                (node_id,),
-            ).fetchall()
-        ]
+    return build_tool_receipt(
+        conn=conn,
+        tool_name="get_companion_context",
+        question_id=qid,
+        node_id=node_id,
+        next_step_guidance=(
+            "【真实苏格拉底双拍问诊协议】第 1 拍请从 sampled_expert_lenses 的两道不同维度外部专家镜头中择一，"
+            "向探索者抛出 1–2 个直击隐含假设要害的对抗性问题（严禁自问自答编造探索者回复！）；"
+            "待宿主将探索者真实应答传回你的第 2 拍后，再调用 record_reflection_and_unlock_pull 录入真实问答、"
+            "verdict_3state、diagnosis_summary_md 与 recommended_entry_ids 解锁 37%+ 跨树馆藏。"
+        ),
+        data={
+            "mode": "REFLECT_37",
+            "node_id": node_id,
+            "branch_id": branch_id,
+            "family_id": fid,
+            "question_id": qid,
+            "pressure_tokens": int(node["pressure_tokens"] or 0),
+            "observations": obs_rows,
+            "lineage_dead_ends_summary": dead_ends_summary,
+            "central_library_l3_l2_catalog_preview": library_catalog_preview,
+            "sampled_expert_lenses": sampled,
+            "available_category_keys": keys,
+        },
+    )
 
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="get_companion_context",
-            question_id=qid,
-            node_id=node_id,
-            next_step_guidance=(
-                "【真实苏格拉底双拍问诊协议】第 1 拍请先结合盲区类别 C01–C11 向探索者抛出 1–2 个直击隐含假设要害的对抗性问题（严禁自问自答编造探索者回复！）；"
-                "待宿主将探索者真实应答传回你的第 2 拍后，再调用 record_reflection_and_unlock_pull 录入真实问答、verdict_3state、diagnosis_summary_md 与 recommended_entry_ids 解锁 TIER_2。"
-            ),
-            data={
-                "mode": "REFLECT_37",
-                "node_id": node_id,
-                "branch_id": branch_id,
-                "family_id": fid,
-                "question_id": qid,
-                "pressure_tokens": int(node["pressure_tokens"] or 0),
-                "observations": obs_rows,
-                "adaptive_taboo_index": adaptive_taboo,
-                "lineage_dead_ends_summary": dead_ends_summary,
-                "central_library_l3_l2_catalog_preview": library_catalog_preview,
-                "meta_reflection_categories": load_meta_reflection_categories(),
-            },
-        )
 
-    # HANDOFF_70 / CRASH_RECOVERY
+def _build_handoff_context(
+    conn: sqlite3.Connection,
+    *,
+    node: sqlite3.Row,
+    mode_u: str,
+    node_id: str,
+    qid: str,
+    fid: str,
+    branch_id: str,
+) -> dict[str, Any]:
     obs_rows = [
         dict(r)
         for r in conn.execute(
@@ -492,7 +542,6 @@ def tool_get_companion_context(
             (node_id,),
         ).fetchall()
     ]
-    # 扫描工作树内 papers/ 目录帮助伴随识别可投稿微型论文包
     papers_root = Path(str(node["worktree_abs_path"])) / "papers"
     discovered_paper_dirs: list[str] = []
     if papers_root.is_dir():
@@ -506,8 +555,10 @@ def tool_get_companion_context(
         question_id=qid,
         node_id=node_id,
         next_step_guidance=(
-            "请对照探索者亲笔遗嘱、Worktree 工件与客观 [Obs###] 撰写 <=8000 字 A/B 双栏手记与 <=200 字 mechanism_summary；"
-            "通过 tree_next_action (CONTINUE/WAIT_FOR_LEMMA/CONCLUDE) 与 proposed_frontier_leads 管理本树前沿池，并通过 manuscript_submissions 异步投稿，调 submit_node_handoff 封存。"
+            "请对照探索者亲笔总结（explorer_summary_md）、Worktree 工件与客观 [Obs###]，撰写一句话 About（15–160 字）、"
+            "2–4 个具体机制 topics（禁填 general）、自然学术散文 README（<=3000 字）与结构化死胡同，"
+            "通过 tree_next_action（CONTINUE / WAIT_FOR_LEMMA / CONCLUDE）与 proposed_frontier_leads 管理本树前沿池，"
+            "并通过 manuscript_submissions 异步投稿，最后调 submit_node_handoff 封存。"
         ),
         data={
             "mode": mode_u,
@@ -519,109 +570,93 @@ def tool_get_companion_context(
             "worktree_abs_path": str(node["worktree_abs_path"]),
             "discovered_paper_dirs": discovered_paper_dirs,
             "retained_snapshot_abs_path": node["retained_snapshot_abs_path"],
-            "explorer_will_md": str(node["will_md"] or node["explorer_will_md"] or ""),
+            "explorer_summary_md": str(node["explorer_summary_md"] or ""),
             "pending_handoff_mode": node["pending_handoff_mode"],
             "pending_handoff_reason": str(node["pending_handoff_reason"] or ""),
             "observations": obs_rows,
             "probe_diagnostic_logs": probes,
-            "reflections": json.loads(node["reflections_json"] or "[]"),
+            "reflections": _loads_list(node["reflections_json"]),
         },
     )
 
 
-def tool_save_lineage_briefing(
+def _list_subdirs(root: Path) -> list[str]:
+    return sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+
+
+def _clean_pinned_axioms(pinned_axioms: list[Any] | None) -> list[str]:
+    """清洗去重截断置顶公理：最多 5 条，每条 <=160 字。"""
+    if not pinned_axioms:
+        return []
+    if not isinstance(pinned_axioms, list):
+        raise FailClosedError(ERR_INVALID_INPUT, "pinned_axioms 必须为字符串数组或 null")
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in pinned_axioms:
+        if not isinstance(raw, str):
+            raise FailClosedError(ERR_INVALID_INPUT, "pinned_axioms 含非法元素类型（仅允许字符串）")
+        clean = " ".join(raw.split())[:_MAX_PINNED_AXIOM_CHARS].strip()
+        if not clean:
+            continue
+        key = clean.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(clean)
+        if len(out) >= _MAX_PINNED_AXIOMS:
+            break
+    return out
+
+
+def tool_save_spawn_guidance(
     conn: sqlite3.Connection,
     caller_role: str,
     session_id: str,
     branch_id: str,
     node_id: str,
-    sec1_mechanism: str,
-    sec2_verified_baseline: str,
-    sec3_bottleneck: str,
-    sec4_dead_ends: str,
-    sec5_immediate_will: str,
-    claimed_lead_id: str | None = None,
+    focus_guidance_md: str,
     active_claim_md: str = "",
-    taboo_clusters: dict[str, str] | None = None,
+    claimed_lead_id: str | None = None,
+    pinned_axioms: list[str] | None = None,
 ) -> dict[str, Any]:
-    """定额滚动重压缩看板：五段非空且总长 <= 8000 字，支持维护自适应二层禁区簇摘要 taboo_clusters。"""
-    enforce_role_tool_permission(conn, caller_role, "save_lineage_briefing", session_id=session_id, node_id=node_id)
-    node = conn.execute("SELECT question_id, branch_id, family_id, briefing_sealed_at, active_claim_md FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()
+    """开局战略聚焦寄语：写入节点 spawn_guidance_md / active_claim_md，并可选更新本树 <=5 条置顶公理。"""
+    enforce_role_tool_permission(conn, caller_role, "save_spawn_guidance", session_id=session_id, node_id=node_id)
+    node = conn.execute(
+        "SELECT question_id, branch_id, family_id, briefing_sealed_at, active_claim_md FROM lineage_nodes WHERE node_id = ?",
+        (node_id,),
+    ).fetchone()
     if node is None:
         raise FailClosedError(ERR_NOT_FOUND, f"节点 {node_id!r} 不存在")
     if str(node["branch_id"]) != str(branch_id):
         raise FailClosedError(ERR_AUTH, f"节点 {node_id!r} 不属于分支 {branch_id!r}")
     if str(node["briefing_sealed_at"] or "").strip():
-        raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 已封存，严禁再写行前看板")
+        raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 已封存，严禁再写开局寄语")
 
-    sections = {
-        "sec1_mechanism": str(sec1_mechanism or "").strip(),
-        "sec2_verified_baseline": str(sec2_verified_baseline or "").strip(),
-        "sec3_bottleneck": str(sec3_bottleneck or "").strip(),
-        "sec4_dead_ends": str(sec4_dead_ends or "").strip(),
-        "sec5_immediate_will": str(sec5_immediate_will or "").strip(),
-    }
-    for name, text in sections.items():
-        if not text or len(text) < 2:
-            raise FailClosedError(ERR_INVALID_INPUT, f"看板段落 {name!r} 不可为空或仅标点占位")
-
-    cfg = load_runtime_config()
-    max_total = int(cfg.get("max_briefing_chars", 8000))
-    total_chars = sum(len(v) for v in sections.values())
-    if total_chars > max_total:
+    guidance = str(focus_guidance_md or "").strip()
+    if not 10 <= len(guidance) <= 600:
         raise FailClosedError(
             ERR_INVALID_INPUT,
-            f"定额滚动重写看板总字数超限：{total_chars} > {max_total} 字！严禁静默切片，请精简后重写。",
+            f"focus_guidance_md 须为 10–600 字的核心科学聚焦寄语（实收 {len(guidance)} 字），严禁堆砌流水账",
         )
 
-    bid = f"brf_{uuid.uuid4().hex[:10]}"
-    now = utc_now_iso()
-    eff_claim = str(active_claim_md or "").strip() or str(node["active_claim_md"] or "").strip() or sections["sec5_immediate_will"][:600]
+    eff_claim = (str(active_claim_md or "").strip() or str(node["active_claim_md"] or "").strip() or guidance)[:2000]
     fid = str(node["family_id"] or "").strip()
+    axioms = _clean_pinned_axioms(pinned_axioms)
+    now = utc_now_iso()
+    claimed_lead_applied = False
 
     with rw_immediate_tx(conn):
         conn.execute(
-            """
-            INSERT INTO lineage_briefings(
-                briefing_id, branch_id, node_id,
-                sec1_mechanism, sec2_verified_baseline, sec3_bottleneck, sec4_dead_ends, sec5_immediate_will,
-                total_chars, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                bid,
-                branch_id,
-                node_id,
-                sections["sec1_mechanism"],
-                sections["sec2_verified_baseline"],
-                sections["sec3_bottleneck"],
-                sections["sec4_dead_ends"],
-                sections["sec5_immediate_will"],
-                total_chars,
-                now,
-            ),
+            "UPDATE lineage_nodes SET spawn_guidance_md = ?, active_claim_md = ?, updated_at = ? WHERE node_id = ?",
+            (guidance, eff_claim, now, node_id),
         )
-        conn.execute(
-            "UPDATE lineage_nodes SET active_claim_md = ?, updated_at = ? WHERE node_id = ?",
-            (eff_claim[:2000], now, node_id),
-        )
-        if fid and isinstance(taboo_clusters, dict) and taboo_clusters:
-            frow = conn.execute("SELECT taboo_clusters_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
-            try:
-                cur_tc = json.loads(frow["taboo_clusters_json"] or "{}") if frow else {}
-                if not isinstance(cur_tc, dict):
-                    cur_tc = {}
-            except Exception:
-                cur_tc = {}
-            for k, v in taboo_clusters.items():
-                if str(k).strip() and str(v).strip():
-                    cur_tc[str(k).strip()[:60]] = str(v).strip()[:240]
+        if axioms and fid:
             conn.execute(
-                "UPDATE method_families SET taboo_clusters_json = ? WHERE family_id = ?",
-                (json.dumps(cur_tc, ensure_ascii=False), fid),
+                "UPDATE method_families SET pinned_axioms_json = ? WHERE family_id = ?",
+                (json.dumps(axioms, ensure_ascii=False), fid),
             )
         if claimed_lead_id and str(claimed_lead_id).strip():
-            conn.execute(
+            cur = conn.execute(
                 """
                 UPDATE tree_frontier_leads
                 SET status = 'CLAIMED', claimed_by_node_id = ?, updated_at = ?
@@ -629,14 +664,26 @@ def tool_save_lineage_briefing(
                 """,
                 (node_id, now, str(claimed_lead_id).strip()),
             )
+            claimed_lead_applied = cur.rowcount > 0
 
     return build_tool_receipt(
         conn=conn,
-        tool_name="save_lineage_briefing",
+        tool_name="save_spawn_guidance",
         question_id=str(node["question_id"]),
         node_id=node_id,
-        next_step_guidance=f"看板 {bid} 已落库（总长 {total_chars}/{max_total} 字，占坑声明已公示），探索者现已就绪启动。",
-        data={"briefing_id": bid, "total_chars": total_chars, "max_briefing_chars": max_total, "active_claim_md": eff_claim[:400]},
+        next_step_guidance=(
+            f"开局聚焦寄语已落库（{len(guidance)}/600 字，占坑声明已公示）"
+            + (f"，本树置顶公理更新为 {len(axioms)} 条" if axioms else "")
+            + "，探索者现已就绪启动。"
+        ),
+        data={
+            "node_id": node_id,
+            "focus_guidance_chars": len(guidance),
+            "active_claim_md": eff_claim[:400],
+            "pinned_axioms": axioms,
+            "claimed_lead_id": str(claimed_lead_id or "") or None,
+            "claimed_lead_applied": claimed_lead_applied,
+        },
     )
 
 
@@ -667,22 +714,22 @@ def tool_record_reflection_and_unlock_pull(
     if pressure / float(max(1, window)) < reflect_pct:
         raise FailClosedError(
             ERR_LOCKED,
-            f"当前上下文水位 {pressure}/{window} ({pressure / window:.1%}) 未达到 {reflect_pct:.0%} 反思阈值，严禁提前解锁内藏！",
+            f"当前上下文水位 {pressure}/{window} ({pressure / window:.1%}) 未达到 {reflect_pct:.0%} 反思阈值，严禁提前解锁馆藏！",
         )
 
     categories = load_meta_reflection_categories()
     if (
         not isinstance(selected_categories, list)
         or len(selected_categories) not in (1, 2)
-        or any(not isinstance(category, str) or category not in categories for category in selected_categories)
+        or any(not isinstance(c, str) or c not in categories for c in selected_categories)
         or len(set(selected_categories)) != len(selected_categories)
     ):
-        raise FailClosedError(ERR_INVALID_INPUT, "selected_categories 须从 C01–C11 选择 1–2 个不同类别")
+        raise FailClosedError(ERR_INVALID_INPUT, "selected_categories 须从题库中选择 1–2 个不同维度类别")
     if holiday_prompt_id is not None and (type(holiday_prompt_id) is not int or not 1 <= holiday_prompt_id <= 28):
         raise FailClosedError(ERR_INVALID_INPUT, "兼容字段 holiday_prompt_id 仅允许 1–28 或 null")
 
     max_turns = int(cfg.get("reflection_max_turns", 2))
-    max_chars_turn = int(cfg.get("reflection_max_chars_per_turn", 600))
+    max_chars_turn = int(cfg.get("reflection_max_chars_per_turn", 1500))
     if not isinstance(turns, list) or len(turns) == 0 or len(turns) > max_turns:
         raise FailClosedError(ERR_INVALID_INPUT, f"turns 必须包含 1 到 {max_turns} 轮精简问答")
     for idx, t in enumerate(turns):
@@ -699,7 +746,7 @@ def tool_record_reflection_and_unlock_pull(
     diag_clean = str(diagnosis_summary_md or "").strip()[:1200]
     rec_ids = list(dict.fromkeys(str(x).strip() for x in (recommended_entry_ids or []) if str(x).strip()))[:4]
 
-    existing = json.loads(node["reflections_json"] or "[]")
+    existing = _loads_list(node["reflections_json"])
     now = utc_now_iso()
     existing.append(
         {
@@ -723,7 +770,7 @@ def tool_record_reflection_and_unlock_pull(
         tool_name="record_reflection_and_unlock_pull",
         question_id=str(node["question_id"]),
         node_id=node_id,
-        next_step_guidance="37% 元反思已落库并当场置位 first_reflection_unlocked = 1！诊断结论与推荐馆藏将同步推送至探索者。",
+        next_step_guidance="37% 外部专家镜头反思已落库并当场置位 first_reflection_unlocked = 1！跨树 L3/L2 馆藏已解锁。",
         data={
             "node_id": node_id,
             "first_reflection_unlocked": 1,
@@ -732,7 +779,6 @@ def tool_record_reflection_and_unlock_pull(
             "recommended_entry_ids": rec_ids,
         },
     )
-
 
 
 from .tools_companion_handoff import (  # noqa: F401, E402

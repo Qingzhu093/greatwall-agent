@@ -239,7 +239,16 @@ window.__ModuleLoader__.load({
 		}
 
 		// --- module: client_src/components/ThreeQuestionsView.js ---
-		/** GreatWall v0.3 领域总览视图：一屏直答「正在做什么 / 卡在哪里与待拍板卡 / 已证实基线」。 */
+		/** GreatWall v0.4 领域总览视图：一屏直答「正在做什么 / 卡在哪里与待拍板卡 / 已证实基线」。 */
+		/** v0.4 馆藏分层正名：entry_tier（CORE / SUPERSEDED）与 tree_verified 客观徽章。 */
+		function gwLedgerTier(item) {
+		  return String(item?.entry_tier || "").toUpperCase() === "SUPERSEDED" ? "SUPERSEDED" : "CORE";
+		}
+
+		function gwLedgerTreeVerified(item) {
+		  return Boolean(Number(item?.tree_verified || 0));
+		}
+
 		function ThreeQuestionsView({ data, busy, onControl, getUiWorkspace }) {
 		  const status = data?.status || {};
 		  const insp = data?.inspector || {};
@@ -251,6 +260,7 @@ window.__ModuleLoader__.load({
 		  const subproblems = Array.isArray(rawSubs) ? rawSubs : Object.values(rawSubs || {});
 		  const proposals = insp.pending_proposals || [];
 		  const l3List = (insp.internal_ledger || []).filter((x) => x.ledger_type === "L3_VERIFIED" && Number(x.is_active ?? 1) === 1);
+		  const coreL3Count = l3List.filter((x) => gwLedgerTier(x) === "CORE").length;
 		  const autonomyMode = status.autonomyMode || insp.snapshot?.autonomy_mode || "WAVE_CONFIRM";
 
 		  const emptyProposalHint = isClosed
@@ -432,7 +442,7 @@ window.__ModuleLoader__.load({
 		          jsxs("div", {
 		            className: "gw-card-hd",
 		            children: [
-		              jsx("span", { children: `③ 已证实知识基线 L3 (${l3List.length})` }),
+		              jsx("span", { children: `③ 已证实知识基线 L3（在役 CORE ${coreL3Count} / 共 ${l3List.length}）` }),
 		              jsx("span", { className: "gw-muted", children: `全局口径 v${status.latestSpecRevision || 0}` })
 		            ]
 		          }),
@@ -458,8 +468,9 @@ window.__ModuleLoader__.load({
 		                              ? jsx("span", { className: "gw-badge gw-b-ok", title: item.capsule_dir_abs_path, children: `胶囊(${capCount || "已固化"})` })
 		                              : null,
 		                            jsx("span", {
-		                              className: stateBadgeClass(item.goal_coverage === "FULL_GOAL" ? "STOPPED_SOLVED" : "INFO"),
-		                              children: `${item.goal_coverage || item.l3_entry_kind}${item.publish_tier === "MARGINAL_NOTE" ? " · 边缘" : (item.publish_tier === "VERIFIED_INCREMENTAL" ? " · 增量" : " · 基线")}`
+		                              className: stateBadgeClass(gwLedgerTier(item) === "CORE" ? "STOPPED_SOLVED" : "INFO"),
+		                              title: `entry_tier=${gwLedgerTier(item)} · tree_verified=${gwLedgerTreeVerified(item) ? "1" : "0"}`,
+		                              children: `🏆 ${gwLedgerTier(item)}${gwLedgerTreeVerified(item) ? " · Tree-Verified" : ""}`
 		                            })
 		                          ]
 		                        })
@@ -477,17 +488,63 @@ window.__ModuleLoader__.load({
 		}
 
 		// --- module: client_src/components/LivingSurveyView.js ---
-		/** 子题活体总览、承重缺口与波次圆桌视图。 */
-		function LivingSurveyView({ data }) {
-		  const [expandedWaves, setExpandedWaves] = (typeof React !== "undefined" && typeof React.useState === "function")
-		    ? React.useState({})
-		    : [{}, () => {}];
+		/** 客观《馆藏生态地图》（Archive Map）与纯净三书架：在役 CORE L3 典藏架 / L2 跨树反例架 / R### 经典文献架。 */
+		function gwAsArray(raw) {
+		  if (Array.isArray(raw)) return raw;
+		  if (raw && typeof raw === "object") return Object.values(raw);
+		  return [];
+		}
+
+		function gwParseList(raw) {
+		  if (Array.isArray(raw)) return raw;
+		  if (typeof raw !== "string" || !raw.trim()) return [];
+		  try {
+		    const parsed = JSON.parse(raw);
+		    return Array.isArray(parsed) ? parsed : [];
+		  } catch {
+		    return [];
+		  }
+		}
+
+		function gwArchiveMapsOf(data) {
 		  const insp = data?.inspector || {};
-		  const rawSurveys = insp.living_surveys_list || insp.living_surveys || [];
-		  const surveys = Array.isArray(rawSurveys) ? rawSurveys : Object.values(rawSurveys || {});
-		  const gaps = (insp.open_lemma_gaps || []).filter((g) => g.status === "OPEN");
-		  const waves = insp.wave_conferences || [];
-		  const extCards = insp.external_literature_cards || [];
+		  const primary = insp.archive_maps_list || insp.archive_maps;
+		  if (primary) return gwAsArray(primary);
+		  return gwAsArray(insp.living_surveys_list || insp.living_surveys);
+		}
+
+		function gwEntryTier(entry) {
+		  return String(entry?.entry_tier || "").toUpperCase() === "SUPERSEDED" ? "SUPERSEDED" : "CORE";
+		}
+
+		function LivingSurveyView({ data }) {
+		  const insp = data?.inspector || {};
+		  const maps = gwArchiveMapsOf(data);
+		  const ledger = gwAsArray(insp.internal_ledger);
+		  const coreShelf = ledger.filter(
+		    (e) => String(e?.ledger_type || "").toUpperCase() === "L3_VERIFIED" && gwEntryTier(e) === "CORE"
+		  );
+		  const counterShelf = ledger.filter((e) => {
+		    const lt = String(e?.ledger_type || "").toUpperCase();
+		    return lt === "L2_FAILURE_RECORD" || lt.startsWith("L2") || Boolean(e?.l2_category);
+		  });
+		  const classics = gwAsArray(insp.external_literature_cards);
+
+		  const shelfItem = (key, heading, badge, body, muted) =>
+		    jsxs("div", {
+		      className: "gw-item",
+		      children: [
+		        jsxs("div", {
+		          className: "gw-row",
+		          children: [
+		            jsx("strong", { className: "gw-mono", children: heading }),
+		            badge ? jsx("span", { className: badge.cls, children: badge.text }) : null
+		          ]
+		        }),
+		        body ? jsx("div", { children: body }) : null,
+		        muted ? jsx("div", { className: "gw-muted", children: String(muted).slice(0, 220) }) : null
+		      ]
+		    }, key);
 
 		  return jsxs("div", {
 		    style: { display: "flex", flexDirection: "column", gap: "9px" },
@@ -495,138 +552,94 @@ window.__ModuleLoader__.load({
 		      jsxs("div", {
 		        className: "gw-card",
 		        children: [
-		          jsx("div", { className: "gw-card-hd", children: `左翼外藏文献卡 R###（共 ${extCards.length} 张）` }),
-		          extCards.length === 0
-		            ? jsx("div", { className: "gw-muted", children: "尚无外藏文献卡，Stage 1 对外采编完成后将自动呈现。" })
-		            : extCards.map((c) =>
-		                jsxs("div", {
-		                  className: "gw-item",
-		                  children: [
-		                    jsxs("div", {
-		                      className: "gw-row",
-		                      children: [
-		                        jsx("strong", { className: "gw-mono", children: `${c.ref_id} (${c.question_id})` }),
-		                        c.read_depth ? jsx("span", { className: "gw-badge gw-b-info", children: c.read_depth }) : null
-		                      ]
-		                    }),
-		                    jsx("div", { children: c.title }),
-		                    c.abstract_md ? jsx("div", { className: "gw-muted", children: String(c.abstract_md).slice(0, 220) }) : null
-		                  ]
-		                }, c.ref_id)
-		              )
-		        ]
-		      }),
-		      jsxs("div", {
-		        className: "gw-card",
-		        children: [
-		          jsx("div", { className: "gw-card-hd", children: `右翼内藏 · 子题全局总览（<=4000 字阶段总览，共 ${surveys.length} 份）` }),
-		          surveys.length === 0
-		            ? jsx("div", { className: "gw-muted", children: "尚无已发布的《子题全局总览》，首个波次圆桌完成后将自动呈现。" })
-		            : surveys.map((sv) =>
-		                jsxs("div", {
-		                  className: "gw-item",
-		                  children: [
-		                    jsxs("div", {
-		                      className: "gw-row",
-		                      children: [
-		                        jsx("strong", { children: `${sv.question_id} · r${sv.revision} (${sv.total_chars}/4000 字)` }),
-		                        jsx("span", { className: "gw-badge gw-b-info", children: sv.trigger_reason || "WAVE" })
-		                      ]
-		                    }),
-		                    jsx("pre", {
-		                      className: "gw-pre",
-		                      children: [
-		                        `[1. 基线与仪器]\n${sv.sec1_baseline_and_instruments_md || ""}`,
-		                        `[2. L3 引理树]\n${sv.sec2_l3_lemma_tree_md || ""}`,
-		                        `[3. 排雷雷达]\n${sv.sec3_avoidance_radar_md || ""}`,
-		                        `[4. 明确缺口]\n${sv.sec4_explicit_gaps_md || ""}`
-		                      ].join("\n\n")
-		                    }),
-		                    sv.marginal_notes_md ? jsxs("details", {
-		                      children: [
-		                        jsx("summary", { children: "边缘研究注记" }),
-		                        jsx("pre", { className: "gw-pre", children: sv.marginal_notes_md })
-		                      ]
-		                    }) : null
-		                  ]
-		                }, sv.survey_id)
-		              )
-		        ]
-		      }),
-		      jsxs("div", {
-		        className: "gw-card",
-		        children: [
-		          jsx("div", { className: "gw-card-hd", children: `全馆 OPEN 引理悬赏榜 (${gaps.length})` }),
-		          gaps.length === 0
-		            ? jsx("div", { className: "gw-muted", children: "当前无未核销的引理悬赏缺口。" })
-		            : gaps.map((g) =>
-		                jsxs("div", {
-		                  className: "gw-item",
-		                  children: [
-		                    jsxs("div", {
-		                      className: "gw-row",
-		                      children: [
-		                        jsx("strong", { className: "gw-mono", children: `${g.gap_id} (${g.question_id})` }),
-		                        jsx("span", {
-		                          className: "gw-badge gw-b-warn",
-		                          children: g.blocked_node_id ? `阻塞节点 ${g.blocked_node_id}` : `来源 ${g.created_by_source || "composite/chief"}`
-		                        })
-		                      ]
-		                    }),
-		                    jsx("div", { children: g.formal_statement_md })
-		                  ]
-		                }, g.gap_id)
-		              )
-		        ]
-		      }),
-		      jsxs("div", {
-		        className: "gw-card",
-		        children: [
-		          jsx("div", { className: "gw-card-hd", children: `脉冲研讨会看板与《研讨会公报》流 (${waves.length})` }),
-		          waves.length === 0
-		            ? jsx("div", { className: "gw-muted", children: "尚未触发脉冲研讨会。" })
-		            : waves.slice(0, 6).map((w) => {
-		                let boardPosts = [];
-		                let followupUsed = 0;
-		                try {
-		                  const bs = typeof w.board_state_json === "string" ? JSON.parse(w.board_state_json || "{}") : (w.board_state || {});
-		                  boardPosts = Array.isArray(bs.posts) ? bs.posts : [];
-		                  followupUsed = Number(bs.followup_rounds_used || 0);
-		                } catch {}
-		                const commText = String(w.communique_public_md || w.minutes_md || "").trim();
+		          jsxs("div", {
+		            className: "gw-card-hd",
+		            children: [
+		              jsx("span", { children: `馆藏生态地图 Archive Map（客观事实地图，共 ${maps.length} 份）` }),
+		              jsx("span", { className: "gw-muted", children: "只陈述已证事实、边界、反例与缺口" })
+		            ]
+		          }),
+		          maps.length === 0
+		            ? jsx("div", { className: "gw-muted", children: "尚未发布《馆藏生态地图》；圆桌裁定后综述终稿官将发布 <= 2000 字客观地图。" })
+		            : maps.map((m) => {
+		                const mapId = m.map_id || m.survey_id || `${m.question_id || "Q"}-r${m.revision || 1}`;
+		                const bodyMd = String(m.archive_map_md || "");
+		                const cited = gwParseList(m.cited_entry_ids_json || m.cited_entry_ids);
 		                return jsxs("div", {
 		                  className: "gw-item",
 		                  children: [
 		                    jsxs("div", {
 		                      className: "gw-row",
 		                      children: [
-		                        jsx("strong", { className: "gw-mono", children: `${w.question_id} Wave ${w.wave_no} (${w.conference_id})` }),
-		                        jsx("span", { className: stateBadgeClass(w.status), children: w.status })
-		                      ]
-		                    }),
-		                    jsx("div", { className: "gw-muted", children: `看板帖数 ${boardPosts.length} · 动态追辩 ${followupUsed}/3 轮` }),
-		                    commText
-		                      ? jsxs("div", {
+		                        jsx("strong", { className: "gw-mono", children: `${m.question_id || "?"} · r${m.revision || 1}` }),
+		                        jsxs("div", {
+		                          className: "gw-actions",
 		                          children: [
-		                            jsx("div", {
-		                              className: "gw-summary",
-		                              children: expandedWaves[w.conference_id] || commText.length <= 220
-		                                ? commText
-		                                : `${commText.slice(0, 220)}…`
-		                            }),
-		                            commText.length > 220
-		                              ? jsx("button", {
-		                                  className: "gw-link-btn",
-		                                  onClick: () => setExpandedWaves((prev) => ({ ...prev, [w.conference_id]: !prev[w.conference_id] })),
-		                                  children: expandedWaves[w.conference_id] ? "收起公报" : "展开完整公报"
-		                                })
-		                              : null
+		                            jsx("span", { className: "gw-badge gw-b-info", children: m.trigger_reason || "MANUAL" }),
+		                            jsx("span", { className: "gw-badge", children: `${bodyMd.length} 字` }),
+		                            cited.length ? jsx("span", { className: "gw-badge gw-b-run", children: `引用 ${cited.length} 条` }) : null
 		                          ]
 		                        })
-		                      : null
+		                      ]
+		                    }),
+		                    bodyMd
+		                      ? jsx("pre", { className: "gw-pre", children: bodyMd })
+		                      : jsx("div", { className: "gw-muted", children: "该地图正文缺失，等待综述终稿官重新发布。" }),
+		                    jsx("div", { className: "gw-muted", children: `map_id: ${mapId}` })
 		                  ]
-		                }, w.conference_id);
+		                }, mapId);
 		              })
+		        ]
+		      }),
+		      jsxs("div", {
+		        className: "gw-card",
+		        children: [
+		          jsx("div", { className: "gw-card-hd", children: `在役 CORE L3 典藏架（${coreShelf.length}）` }),
+		          coreShelf.length === 0
+		            ? jsx("div", { className: "gw-muted", children: "尚无在役 CORE L3 典藏（经两阶段独立盲审并 tree_verified 的承重结论）。" })
+		            : coreShelf.map((e) =>
+		                shelfItem(
+		                  e.entry_id,
+		                  `${e.entry_id} (${e.question_id || "?"}/v${e.verified_spec_revision || 0})`,
+		                  { cls: "gw-badge gw-b-run", text: "🏆 CORE L3" },
+		                  e.title,
+		                  e.exact_verified_scope_md || e.abstract_md
+		                )
+		              )
+		        ]
+		      }),
+		      jsxs("div", {
+		        className: "gw-card",
+		        children: [
+		          jsx("div", { className: "gw-card-hd", children: `L2 跨树反例架（${counterShelf.length}）` }),
+		          counterShelf.length === 0
+		            ? jsx("div", { className: "gw-muted", children: "尚无跨树失败记录（精确适用条件 + 失败机制的反例边界会沉淀于此）。" })
+		            : counterShelf.map((e) =>
+		                shelfItem(
+		                  e.entry_id,
+		                  `${e.entry_id} (${e.question_id || "?"})`,
+		                  { cls: "gw-badge gw-b-warn", text: e.l2_category || "L2 反例" },
+		                  e.title,
+		                  e.exact_refuted_scope_md || e.abstract_md
+		                )
+		              )
+		        ]
+		      }),
+		      jsxs("div", {
+		        className: "gw-card",
+		        children: [
+		          jsx("div", { className: "gw-card-hd", children: `R### 经典文献架（${classics.length}）` }),
+		          classics.length === 0
+		            ? jsx("div", { className: "gw-muted", children: "尚无外藏经典文献卡，Stage 1 对外采编完成后自动呈现。" })
+		            : classics.map((c) =>
+		                shelfItem(
+		                  c.ref_id,
+		                  `${c.ref_id} (${c.question_id || "ALL"})`,
+		                  c.read_depth ? { cls: "gw-badge gw-b-info", text: c.read_depth } : null,
+		                  c.title,
+		                  c.abstract_md
+		                )
+		              )
 		        ]
 		      })
 		    ]
@@ -634,7 +647,7 @@ window.__ModuleLoader__.load({
 		}
 
 		// --- module: client_src/components/BranchDetailDrawer.js ---
-		/** GreatWall v0.3 轻量谱系树状图（子题 -> 学派 -> 分支代次）与 45% 人工接管面板（裁决四）。 */
+		/** GreatWall v0.4 学派演化树与类 GitHub 节点微仓库抽屉（子题 -> 学派 -> 代次 + 人工接管面板）。 */
 		function formatElapsedLabel(startedAt) {
 		  if (!startedAt) return "";
 		  const ms = Date.now() - Date.parse(startedAt);
@@ -666,6 +679,29 @@ window.__ModuleLoader__.load({
 		  return s || "未知";
 		}
 
+		function gwNodeList(raw) {
+		  if (Array.isArray(raw)) return raw;
+		  if (typeof raw !== "string" || !raw.trim()) return [];
+		  try {
+		    const parsed = JSON.parse(raw);
+		    return Array.isArray(parsed) ? parsed : [];
+		  } catch {
+		    return [];
+		  }
+		}
+
+		function gwRepoSection(title, text, mono) {
+		  if (!text) return null;
+		  return jsxs("details", {
+		    children: [
+		      jsx("summary", { children: title }),
+		      mono
+		        ? jsx("pre", { className: "gw-pre", children: text })
+		        : jsx("div", { className: "gw-summary", children: text })
+		    ]
+		  });
+		}
+
 		function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
 		  const [expandedNodes, setExpandedNodes] = React.useState({});
 		  const [showHistorical, setShowHistorical] = React.useState(false);
@@ -692,9 +728,7 @@ window.__ModuleLoader__.load({
 
 		  const familyMetaMap = {};
 		  for (const f of families) {
-		    if (f?.family_id) {
-		      familyMetaMap[f.family_id] = f;
-		    }
+		    if (f?.family_id) familyMetaMap[f.family_id] = f;
 		  }
 		  const openLeadsByFamily = {};
 		  for (const lead of insp.tree_frontier_leads || []) {
@@ -732,7 +766,7 @@ window.__ModuleLoader__.load({
 		          jsxs("div", {
 		            className: "gw-card-hd",
 		            children: [
-		              jsx("span", { children: `谱系树状图 (${visibleNodes.length} / 总计 ${nodes.length} 代)` }),
+		              jsx("span", { children: `学派演化树 (${visibleNodes.length} / 总计 ${nodes.length} 代)` }),
 		              jsx("button", {
 		                className: "gw-btn",
 		                onClick: () => setShowHistorical((v) => !v),
@@ -793,15 +827,23 @@ window.__ModuleLoader__.load({
 		                            const liveInfo = liveByNode[n.node_id] || null;
 		                            const isTrulyRunning = Boolean(liveInfo && ctrlSt === "AUTO_RUNNING" && poolState === "running");
 		                            const elapsed = isTrulyRunning ? formatElapsedLabel(liveInfo.startedAt) : "";
-		                            const summary = String(n.mechanism_summary || "").trim();
-		                            const isExpanded = Boolean(expandedNodes[n.node_id]);
-		                            const needsToggle = summary.length > 90;
-		                            const displaySummary = needsToggle && !isExpanded ? `${summary.slice(0, 90)}…` : summary;
 		                            const draining = drainingIds.has(n.node_id);
 		                            const canResume = canIntervene && ["HUMAN_ACTIVE", "PAUSE_DRAINING", "HIBERNATED"].includes(ctrlSt);
 		                            const intervene = (mode, extra = {}) => onControl("operator_command", {
 		                              operation: "node_intervene", node_action: { node_ids: [n.node_id], mode, ...extra },
 		                            });
+
+		                            // 类 GitHub 节点微仓库：客观徽章 + Topics + 一句话 About + 三件套正文 + Packages
+		                            const aboutMd = String(n.about_md || "").trim();
+		                            const topics = gwNodeList(n.topics_json || n.topics);
+		                            const packages = gwNodeList(n.packages_json || n.packages);
+		                            const spawnGuidanceMd = String(n.spawn_guidance_md || "").trim();
+		                            const readmeMd = String(n.readme_md || "").trim();
+		                            const explorerSummaryMd = String(n.explorer_summary_md || "").trim();
+		                            const verifierReceiptMd = String(n.verifier_receipt_md || "").trim();
+		                            const treeVerified = Boolean(Number(n.tree_verified || 0));
+		                            const coreL3Ids = gwNodeList(n.core_l3_entry_ids || n.core_l3_ids);
+		                            const isExpanded = Boolean(expandedNodes[n.node_id]);
 
 		                            const expExists = !knownSessions || Boolean(knownSessions[expSid]) || Boolean(liveInfo);
 		                            const compExists = !knownSessions || Boolean(knownSessions[compSid]);
@@ -842,10 +884,7 @@ window.__ModuleLoader__.load({
 		                                    jsxs("div", {
 		                                      className: "gw-actions",
 		                                      children: [
-		                                        jsx("span", {
-		                                          className: stateBadgeClass(badgeStatusKey),
-		                                          children: badgeLabel
-		                                        }),
+		                                        jsx("span", { className: stateBadgeClass(badgeStatusKey), children: badgeLabel }),
 		                                        draining || (ctrlSt !== "AUTO_RUNNING" && n.node_status !== "RETIRED")
 		                                          ? jsx("span", { className: stateBadgeClass(draining ? "DRAINING" : ctrlSt), children: draining ? "收尾退场 · 占槽" : readableControlState(ctrlSt) })
 		                                          : null
@@ -862,20 +901,74 @@ window.__ModuleLoader__.load({
 		                                  className: "gw-bar",
 		                                  children: jsx("div", { className: "gw-bar-fill", style: { width: `${pct}%` } })
 		                                }),
-		                                summary
-		                                  ? jsxs("div", {
+		                                jsxs("div", {
+		                                  className: "gw-item",
+		                                  style: { padding: "6px 7px" },
+		                                  children: [
+		                                    jsxs("div", {
+		                                      className: "gw-row",
 		                                      children: [
-		                                        jsx("div", { className: "gw-summary", children: displaySummary }),
-		                                        needsToggle
-		                                          ? jsx("button", {
-		                                              className: "gw-link-btn",
-		                                              onClick: () => toggleExpand(n.node_id),
-		                                              children: isExpanded ? "收起完整思路" : "展开完整思路"
-		                                            })
-		                                          : null
+		                                        jsx("strong", { children: "📦 节点微仓库" }),
+		                                        jsxs("div", {
+		                                          className: "gw-actions",
+		                                          children: [
+		                                            coreL3Ids.length
+		                                              ? jsx("span", { className: "gw-badge gw-b-run", children: `🏆 CORE ${coreL3Ids.slice(0, 2).join(", ")}` })
+		                                              : null,
+		                                            treeVerified
+		                                              ? jsx("span", { className: "gw-badge gw-b-run", children: "✅ Tree-Verified" })
+		                                              : null,
+		                                            jsx("span", { className: "gw-badge", children: `${packages.length} packages` })
+		                                          ]
+		                                        })
 		                                      ]
-		                                    })
-		                                  : null,
+		                                    }),
+		                                    topics.length
+		                                      ? jsx("div", {
+		                                          className: "gw-actions",
+		                                          children: topics.slice(0, 6).map((t) =>
+		                                            jsx("span", { className: "gw-badge gw-b-info", children: `#${String(t).slice(0, 24)}` }, `${n.node_id}-topic-${t}`)
+		                                          )
+		                                        })
+		                                      : null,
+		                                    jsx("div", { className: "gw-muted", children: "About" }),
+		                                    aboutMd
+		                                      ? jsx("div", { className: "gw-summary", children: aboutMd })
+		                                      : jsx("div", { className: "gw-muted", children: "该代尚未写入一句话 About（SEALED 时由伴随导师封存）。" }),
+		                                    packages.length
+		                                      ? jsx("div", { className: "gw-muted gw-mono", children: `Packages: ${packages.slice(0, 4).join(", ")}${packages.length > 4 ? " …" : ""}` })
+		                                      : null,
+		                                    jsx("button", {
+		                                      className: "gw-link-btn",
+		                                      onClick: () => toggleExpand(n.node_id),
+		                                      children: isExpanded ? "收起微仓库正文" : "展开微仓库正文（寄语 / README / 总结 / 回执）"
+		                                    }),
+		                                    isExpanded
+		                                      ? jsxs("div", {
+		                                          style: { display: "flex", flexDirection: "column", gap: "5px" },
+		                                          children: [
+		                                            gwRepoSection(`导师战略寄语（${spawnGuidanceMd.length}/600 字）`, spawnGuidanceMd, false),
+		                                            gwRepoSection("README.md（动机 → 推导/实测 → 边界死胡同 → 正式观测）", readmeMd, true),
+		                                            gwRepoSection("探索者总结（本代亲笔）", explorerSummaryMd, false),
+		                                            gwRepoSection("盲审回执（verifier_receipt_md）", verifierReceiptMd, true),
+		                                            packages.length
+		                                              ? jsxs("details", {
+		                                                  children: [
+		                                                    jsx("summary", { children: `Packages 资产清单（${packages.length}）` }),
+		                                                    jsx("ul", {
+		                                                      style: { margin: "4px 0 4px 16px", padding: 0 },
+		                                                      children: packages.map((p) =>
+		                                                        jsx("li", { className: "gw-mono", children: String(p) }, `${n.node_id}-pkg-${p}`)
+		                                                      )
+		                                                    })
+		                                                  ]
+		                                                })
+		                                              : null
+		                                          ]
+		                                        })
+		                                      : null
+		                                  ]
+		                                }),
 		                                jsxs("div", {
 		                                  className: "gw-actions",
 		                                  children: [
@@ -1204,7 +1297,7 @@ window.__ModuleLoader__.load({
 		}
 
 		// --- module: client_src/index.js ---
-		/** GreatWall v0.3 右侧科研指挥舱顶层容器与 DSH RC5 插件挂载入口。 */
+		/** GreatWall v0.4 右侧科研指挥舱顶层容器与 DSH RC5 插件挂载入口。 */
 		function GreatwallTitle() {
 		  return jsxs("span", {
 		    style: { display: "inline-flex", alignItems: "center", gap: "5px" },
@@ -1330,7 +1423,7 @@ window.__ModuleLoader__.load({
 		          jsxs("div", {
 		            className: "gw-title-wrap",
 		            children: [
-		              jsx("strong", { children: "GreatWall v0.3.1" }),
+		              jsx("strong", { children: "GreatWall v0.4" }),
 		              jsx("span", { className: stateBadgeClass(poolState), title: poolState, children: readablePoolState(poolState) }),
 		              stage ? jsx("span", { className: "gw-badge gw-b-info", title: stage, children: readableStage(stage) }) : null
 		            ]
@@ -1430,9 +1523,9 @@ window.__ModuleLoader__.load({
 		        className: "gw-tabs",
 		        children: [
 		          jsx("button", { className: tab === "overview" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("overview"), children: "三大问题总览" }),
-		          jsx("button", { className: tab === "survey" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("survey"), children: "全局总览与圆桌" }),
+		          jsx("button", { className: tab === "survey" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("survey"), children: "馆藏生态地图" }),
 		          jsx("button", { className: tab === "operator" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("operator"), children: "运行安排" }),
-		          jsx("button", { className: tab === "branches" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("branches"), children: "分支与人工接管" })
+		          jsx("button", { className: tab === "branches" ? "gw-tab gw-tab-on" : "gw-tab", onClick: () => setTab("branches"), children: "演化树与节点仓库" })
 		        ]
 		      }),
 		      jsx("div", {
@@ -1475,7 +1568,7 @@ window.__ModuleLoader__.load({
 		    guide: [{
 		      order: 15,
 		      title: () => "长城科研指挥舱",
-		      description: () => "三大问题总览・人类待拍板提案卡・1500字活体综述・45%暂停接管与会话直达",
+		      description: () => "三大问题总览・待拍板提案卡・馆藏生态地图与三书架・演化树节点微仓库・暂停接管与会话直达",
 		      icon: GreatwallGlyph
 		    }]
 		  }), "greatwall-console: register tab type");

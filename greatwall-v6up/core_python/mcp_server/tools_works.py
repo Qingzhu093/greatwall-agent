@@ -14,7 +14,6 @@ from typing import Any
 from ..evaluators.isolated_runner import (
     RequestCancelledError,
     run_calibration_suite,
-    run_stage_b_revaluation,
     sha256_file,
 )
 
@@ -25,6 +24,7 @@ from .db_schema import (
     ERR_CONFLICT,
     ERR_INVALID_INPUT,
     ERR_INVARIANT,
+    ERR_LOCKED,
     ERR_NOT_FOUND,
     FailClosedError,
     propagate_dependency_recheck,
@@ -36,8 +36,8 @@ from .mcp_core_helpers import (
     build_tool_receipt,
     core_python_root,
     enforce_role_tool_permission,
-    next_prefixed_id,
 )
+from .works_revalidation import execute_recompute_stage_b_only
 from .works_discriminator_eval import (
     freeze_instrument_snapshot as _freeze_instrument_snapshot,
     norm_rel_path as _norm_rel_path,
@@ -299,7 +299,37 @@ def tool_upgrade_instrument_with_calibration(
     if str(cur["question_id"]) != str(question_id):
         raise FailClosedError(ERR_INVALID_INPUT, f"仪器 {instrument_id!r} 归属 {cur['question_id']!r} 而非 {question_id!r}")
 
-    role_u = str(cur["instrument_role"])
+    role_u = str(cur["instrument_role"]).upper()
+    ticket_ids = list(dict.fromkeys(str(t).strip() for t in (resolved_ticket_ids or []) if str(t).strip()))
+
+    # v0.4 运行期稳定性门禁：STAGE2_EVOLVE 下对健康主判据仪器（VERDICT / ENV）升版，必须绑定真实故障或漏洞工单
+    p0_row = conn.execute("SELECT stage FROM parse0_contract WHERE contract_id = 'active'").fetchone()
+    cur_stage = str(p0_row["stage"] or "") if p0_row is not None else ""
+    cur_health = str(cur["health_status"] or "HEALTHY").upper()
+    if cur_stage == "STAGE2_EVOLVE" and role_u in ("VERDICT", "ENV") and cur_health == "HEALTHY":
+        has_valid_trigger_ticket = False
+        for tid in ticket_ids:
+            trow = conn.execute(
+                """
+                SELECT ticket_id FROM works_engineering_queue
+                WHERE ticket_id = ? AND status = 'OPEN'
+                  AND ticket_type IN ('INSTRUMENT_ERROR', 'EXPLOIT')
+                  AND (question_id = ? OR question_id = 'ALL')
+                  AND (instrument_id = ? OR instrument_id IS NULL)
+                LIMIT 1
+                """,
+                (tid, question_id, instrument_id),
+            ).fetchone()
+            if trow is not None:
+                has_valid_trigger_ticket = True
+                break
+        if not has_valid_trigger_ticket:
+            raise FailClosedError(
+                ERR_LOCKED,
+                f"STAGE2_EVOLVE 仪器运行期稳定性门禁：健康 {role_u} 仪器 {instrument_id!r} 禁止无故升版重评；"
+                "必须绑定至少 1 张 OPEN 状态的 INSTRUMENT_ERROR 或 EXPLOIT 真实工单（需要新增诊断功能请注册独立 PROBE 仪器）。",
+            )
+
     art_schema = str(artifact_schema).strip() if (artifact_schema and str(artifact_schema).strip()) else str(cur["artifact_schema"])
     prev_one_liner = str(cur["purpose_one_liner"] or "") if "purpose_one_liner" in cur.keys() else ""
     prev_manual = str(cur["usage_manual_md"] or "") if "usage_manual_md" in cur.keys() else ""
@@ -315,7 +345,6 @@ def tool_upgrade_instrument_with_calibration(
         fallback_manual=prev_manual,
     )
 
-    ticket_ids = list(dict.fromkeys(resolved_ticket_ids or []))
     summary = upgrade_summary_md.strip()
     if ticket_ids and not summary:
         raise FailClosedError(ERR_INVALID_INPUT, "结案 resolved_ticket_ids 时必须提供非空 upgrade_summary_md")
@@ -435,7 +464,7 @@ def tool_upgrade_instrument_with_calibration(
                 """
                 UPDATE works_engineering_queue
                 SET status = 'RESOLVED', resolution_note = ?, resolved_by_version = ?, updated_at = ?
-                WHERE ticket_id = ? AND question_id = ? AND (instrument_id = ? OR instrument_id IS NULL) AND status = 'OPEN'
+                WHERE ticket_id = ? AND (question_id = ? OR question_id = 'ALL') AND (instrument_id = ? OR instrument_id IS NULL) AND status = 'OPEN'
                 """,
                 (f"[Instrument v{new_ver} 校准通过自动结案] {summary}", new_ver, now,
                  ticket_id, question_id, instrument_id),
@@ -476,297 +505,12 @@ def tool_recompute_stage_b_only(
 ) -> dict[str, Any]:
     """诚实重评：永久保留旧 [Obs###] 不覆盖，成功则生成绑定新版的新 [Obs###] 并按精确 target_version 结案队列；缺字段诚实标 INCOMPATIBLE。"""
     enforce_role_tool_permission(conn, caller_role, "recompute_stage_b_only", session_id=session_id)
-    obs = conn.execute("SELECT * FROM observations WHERE obs_id = ?", (obs_id,)).fetchone()
-    if obs is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"观测 {obs_id!r} 不存在")
-    if str(obs["question_id"]) != str(question_id):
-        raise FailClosedError(ERR_INVALID_INPUT, f"观测 {obs_id!r} 不属于子题 {question_id!r}")
-
-    inst_id = str(obs["instrument_id"])
-    # 优先严格按待重评队列登记的 target_version 执行，避免跨版升版时错位重评与误关队列
-    pending_q = conn.execute(
-        """
-        SELECT queue_id, target_instrument_id, target_version
-        FROM pending_revalidation_queue
-        WHERE obs_id = ? AND status = 'PENDING'
-        ORDER BY created_at ASC LIMIT 1
-        """,
-        (obs_id,),
-    ).fetchone()
-    if pending_q is not None:
-        target_inst_id = str(pending_q["target_instrument_id"] or inst_id)
-        target_ver = int(pending_q["target_version"])
-        new_inst = conn.execute(
-            "SELECT * FROM instruments WHERE instrument_id = ? AND version = ?",
-            (target_inst_id, target_ver),
-        ).fetchone()
-        inst_id = target_inst_id
-    else:
-        new_inst = conn.execute(
-            "SELECT * FROM instruments WHERE instrument_id = ? AND is_active = 1 ORDER BY version DESC LIMIT 1",
-            (inst_id,),
-        ).fetchone()
-    if new_inst is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"仪器 {inst_id!r} 缺少目标版本")
-
-    stage_a_path = str(obs["stage_a_artifact_path"] or "").strip()
-    if not stage_a_path or not Path(stage_a_path).is_file():
-        snap_candidate = Path(str(obs["frozen_code_snapshot_path"] or "")).parent / "stage_a_output.json"
-        if str(obs["frozen_code_snapshot_path"] or "").strip() and snap_candidate.is_file():
-            stage_a_path = str(snap_candidate)
-        else:
-            now_incomp = utc_now_iso()
-            target_queue_id_incomp = str(pending_q["queue_id"]) if pending_q is not None else None
-            run_ver_incomp = int(new_inst["version"])
-            with rw_immediate_tx(conn):
-                if target_queue_id_incomp:
-                    conn.execute(
-                        "UPDATE pending_revalidation_queue SET status = 'INCOMPATIBLE', updated_at = ? WHERE queue_id = ? AND status = 'PENDING'",
-                        (now_incomp, target_queue_id_incomp),
-                    )
-                else:
-                    conn.execute(
-                        "UPDATE pending_revalidation_queue SET status = 'INCOMPATIBLE', updated_at = ? WHERE obs_id = ? AND status = 'PENDING'",
-                        (now_incomp, obs_id),
-                    )
-                conn.execute(
-                    "UPDATE observations SET obs_status = 'INCOMPATIBLE', details_text = ?, updated_at = ? WHERE obs_id = ?",
-                    ("[INCOMPATIBLE] 旧观测缺少持久化 stage_a_output.json，已诚实归档不兼容并结案重评队列", now_incomp, obs_id),
-                )
-            return build_tool_receipt(
-                conn=conn,
-                tool_name="recompute_stage_b_only",
-                question_id=question_id,
-                next_step_guidance=f"旧观测 {obs_id} 无持久化 Stage A 产物，已诚实标记为 INCOMPATIBLE 并结案对应重评队列（无需重复调用）。",
-                data={
-                    "old_obs_id": obs_id,
-                    "new_obs_id": None,
-                    "status": "INCOMPATIBLE",
-                    "target_version": run_ver_incomp,
-                    "details": "missing stage_a_output.json",
-                },
-            )
-
-    # 优先加载该版本冻结的不可变仪器源码快照，并强制比对 SHA-256 杜绝同路径覆写错版！
-    frozen_snap_raw = str(new_inst["frozen_snapshot_path"] or "").strip() if "frozen_snapshot_path" in new_inst.keys() else ""
-    inst_abs: Path | None = Path(frozen_snap_raw) if (frozen_snap_raw and Path(frozen_snap_raw).is_file()) else None
-    if inst_abs is None:
-        inst_abs = _resolve_ws_or_core_file(workspace_root, str(new_inst["instrument_rel_path"]))
-    expected_sha = str(new_inst["instrument_sha256"] or "").strip()
-    actual_sha = sha256_file(inst_abs)
-    if expected_sha and actual_sha != expected_sha:
-        raise FailClosedError(
-            ERR_INVARIANT,
-            f"仪器 {inst_id} v{new_inst['version']} 源码哈希校验失败（预期 {expected_sha[:12]}，实际 {actual_sha[:12]}）：目标路径已被其他版本覆写，拒绝产出版本失真的重评收据！",
-        )
-    spec = json.loads(obs["spec_json"] or "{}")
-    if not isinstance(spec, dict):
-        spec = {}
-    run_ver = int(new_inst["version"])
-    spec["instrument_version"] = run_ver
-
-    reval = run_stage_b_revaluation(
-        instrument_path=inst_abs,
-        instrument_role=str(new_inst["instrument_role"]),
-        stage_a_output_path=stage_a_path,
-        code_snapshot_path=obs["frozen_code_snapshot_path"],
-        spec=spec,
-        tier=str(obs["tier"]),
-        cancel_event=cancel_event,
-    )
-    now = utc_now_iso()
-    target_queue_id = str(pending_q["queue_id"]) if pending_q is not None else None
-
-    # 严格区分：① 旧产物缺字段/结构不兼容 -> 诚实标 INCOMPATIBLE；② 新版仪器自身故障 -> 保留队列不甩锅给历史证据！
-    if reval.get("incompatible"):
-        superseded_by_newer = False
-        with rw_immediate_tx(conn):
-            if cancel_event is not None and cancel_event.is_set():
-                raise RequestCancelledError(f"Stage B 重评 {obs_id!r} 已取消，拒绝落库")
-            active_inst = conn.execute(
-                "SELECT version FROM instruments WHERE instrument_id = ? AND is_active = 1 ORDER BY version DESC LIMIT 1",
-                (inst_id,),
-            ).fetchone()
-            active_ver = int(active_inst["version"]) if active_inst is not None else run_ver
-            if target_queue_id:
-                cur_q = conn.execute(
-                    """
-                    UPDATE pending_revalidation_queue
-                    SET status = 'INCOMPATIBLE', updated_at = ?
-                    WHERE queue_id = ? AND target_version = ? AND status = 'PENDING'
-                    """,
-                    (now, target_queue_id, run_ver),
-                )
-                superseded_by_newer = cur_q.rowcount == 0 and active_ver > run_ver
-            else:
-                conn.execute(
-                    "UPDATE pending_revalidation_queue SET status = 'INCOMPATIBLE', updated_at = ? WHERE obs_id = ? AND target_version = ? AND status = 'PENDING'",
-                    (now, obs_id, run_ver),
-                )
-                superseded_by_newer = active_ver > run_ver
-            if not superseded_by_newer:
-                conn.execute(
-                    "UPDATE observations SET obs_status = 'INCOMPATIBLE', details_text = ?, updated_at = ? WHERE obs_id = ?",
-                    (f"[INCOMPATIBLE] {reval.get('details', '')}", now, obs_id),
-                )
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="recompute_stage_b_only",
-            question_id=question_id,
-            next_step_guidance=(
-                f"重评期间仪器 {inst_id} 已升版至更高版本，旧 v{run_ver} 不兼容结果未误关新版待重评队列。"
-                if superseded_by_newer
-                else f"旧观测 {obs_id} 缺少新版仪器 {inst_id} v{run_ver} 所需字段，已诚实标记为 INCOMPATIBLE 并结案对应重评队列。"
-            ),
-            data={
-                "old_obs_id": obs_id,
-                "new_obs_id": None,
-                "status": "SUPERSEDED_BY_NEWER_INSTRUMENT" if superseded_by_newer else "INCOMPATIBLE",
-                "target_version": run_ver,
-                "details": str(reval.get("details") or ""),
-            },
-        )
-
-    if reval.get("status") in ("INSTRUMENT_ERROR", "INFRA_ERROR"):
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="recompute_stage_b_only",
-            question_id=question_id,
-            next_step_guidance=f"新版仪器 {inst_id} v{run_ver} 自身运行时故障（{reval.get('status')}），未误判旧观测 {obs_id} 为 INCOMPATIBLE，请先修复仪器后重试重评。",
-            data={
-                "old_obs_id": obs_id,
-                "new_obs_id": None,
-                "status": str(reval.get("status")),
-                "target_version": run_ver,
-                "details": str(reval.get("details") or ""),
-            },
-        )
-
-    # 重评成功：在单写者事务内统一分配新 Obs 编号、检查并发升版、按精确 target_version 结案队列！
-    raw_new_obs_status = str(reval["obs_status"])
-    stale_due_to_upgrade = False
-    active_ver = run_ver
-    with rw_immediate_tx(conn):
-        if cancel_event is not None and cancel_event.is_set():
-            raise RequestCancelledError(f"Stage B 重评 {obs_id!r} 已取消，拒绝入库")
-        active_inst = conn.execute(
-            "SELECT version FROM instruments WHERE instrument_id = ? AND is_active = 1 ORDER BY version DESC LIMIT 1",
-            (inst_id,),
-        ).fetchone()
-        active_ver = int(active_inst["version"]) if active_inst is not None else run_ver
-        stale_due_to_upgrade = active_ver > run_ver and raw_new_obs_status in (
-            "VALID_PASS",
-            "MEASURED_REJECTION",
-            "VALID_UNDECIDED",
-        )
-        # 若原 obs_id 已有指向更新版本 active_ver 的 PENDING 队列，说明本条 run_ver 结果一出生就已被取代：
-        # 直接记为 SUPERSEDED_REVALIDATED，绝不制造无待办的 PENDING_REVALIDATION 孤儿观测！
-        still_pending = (
-            conn.execute(
-                """
-                SELECT 1 FROM pending_revalidation_queue
-                WHERE obs_id = ? AND target_instrument_id = ? AND target_version = ? AND status = 'PENDING'
-                LIMIT 1
-                """,
-                (obs_id, inst_id, active_ver),
-            ).fetchone()
-            if stale_due_to_upgrade
-            else None
-        )
-        if stale_due_to_upgrade:
-            new_obs_status = "SUPERSEDED_REVALIDATED" if still_pending is not None else "PENDING_REVALIDATION"
-        else:
-            new_obs_status = raw_new_obs_status
-        new_obs_id = next_prefixed_id(conn, "observations", "obs_id", "Obs-")
-        conn.execute(
-            """
-            INSERT INTO observations(
-                obs_id, question_id, branch_id, node_id, instrument_id, instrument_version, tier,
-                candidate_entry_sha256, tools_dir_sha256, spec_sha256, instrument_sha256, cache_key,
-                frozen_code_snapshot_path, stage_a_artifact_path, revalidated_from_obs_id, obs_status, tracks_json,
-                details_text, linguistic_prediction, spec_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                new_obs_id,
-                question_id,
-                str(obs["branch_id"]),
-                str(obs["node_id"]),
-                inst_id,
-                run_ver,
-                str(obs["tier"]),
-                str(obs["candidate_entry_sha256"]),
-                str(obs["tools_dir_sha256"]),
-                str(obs["spec_sha256"]),
-                str(new_inst["instrument_sha256"]),
-                obs["frozen_code_snapshot_path"],
-                stage_a_path,
-                obs_id,
-                new_obs_status,
-                json.dumps(reval.get("tracks") or {}, ensure_ascii=False),
-                str(reval.get("details") or ""),
-                str(obs["linguistic_prediction"] or ""),
-                json.dumps(spec, ensure_ascii=False),
-                now,
-                now,
-            ),
-        )
-        if target_queue_id:
-            conn.execute(
-                """
-                UPDATE pending_revalidation_queue
-                SET status = 'DONE', updated_at = ?
-                WHERE queue_id = ? AND target_version = ? AND status = 'PENDING'
-                """,
-                (now, target_queue_id, run_ver),
-            )
-        else:
-            conn.execute(
-                """
-                UPDATE pending_revalidation_queue
-                SET status = 'DONE', updated_at = ?
-                WHERE obs_id = ? AND target_version = ? AND status = 'PENDING'
-                """,
-                (now, obs_id, run_ver),
-            )
-
-        if not stale_due_to_upgrade:
-            conn.execute(
-                "UPDATE observations SET obs_status = 'SUPERSEDED_REVALIDATED', updated_at = ? WHERE obs_id = ?",
-                (now, obs_id),
-            )
-        elif still_pending is None:
-            # 仅当不存在指向 active_ver 的待办时，才给标记为 PENDING_REVALIDATION 的 new_obs_id 补挂对应待办（1:1 严格配对）
-            conn.execute(
-                """
-                INSERT INTO pending_revalidation_queue(
-                    queue_id, obs_id, question_id, target_instrument_id, target_version, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?)
-                """,
-                (f"reval_{uuid.uuid4().hex[:10]}", new_obs_id, question_id, inst_id, active_ver, now, now),
-            )
-
-    return build_tool_receipt(
-        conn=conn,
-        tool_name="recompute_stage_b_only",
+    return execute_recompute_stage_b_only(
+        conn,
+        workspace_root=workspace_root,
+        obs_id=obs_id,
         question_id=question_id,
-        next_step_guidance=(
-            f"重评期间仪器 {inst_id} 已升至 v{active_ver}：已记录绑定 v{run_ver} 的历史收据 {new_obs_id} (PENDING_REVALIDATION)，并保留指向 v{active_ver} 的待重评队列。"
-            if stale_due_to_upgrade
-            else f"已免重跑 Stage A 完成重评：旧收据 {obs_id} 保留为 SUPERSEDED_REVALIDATED，已生成绑定 v{run_ver} 的新收据 {new_obs_id} ({new_obs_status})。"
-        ),
-        data={
-            "old_obs_id": obs_id,
-            "old_obs_status": str(obs["obs_status"]) if stale_due_to_upgrade else "SUPERSEDED_REVALIDATED",
-            "new_obs_id": new_obs_id,
-            "new_obs_status": new_obs_status,
-            "instrument_id": inst_id,
-            "instrument_version": run_ver,
-            "active_instrument_version": active_ver,
-            "stale_due_to_upgrade": stale_due_to_upgrade,
-            "tracks": reval.get("tracks") or {},
-            "details": str(reval.get("details") or ""),
-        },
+        cancel_event=cancel_event,
     )
 
 
@@ -933,13 +677,36 @@ def tool_resolve_works_ticket(
                 tid,
             ),
         )
+        # 一次性判别器防熵增：对冻结快照直测出报告后自动退役（不误退 ENV 或全局通用仪器），历史手册仍可凭 INST:<id> 溯源查阅
+        retired_discriminator = False
+        if (
+            str(row["ticket_type"]).upper() == "DISCRIMINATOR"
+            and res_u == "RESOLVED"
+            and eff_inst_id
+            and disc_report is not None
+            and disc_report.get("executed")
+        ):
+            cur_ret = conn.execute(
+                """
+                UPDATE instruments SET is_active = 0, updated_at = ?
+                WHERE instrument_id = ? AND is_active = 1
+                  AND question_id != 'ALL' AND instrument_role != 'ENV'
+                """,
+                (now, eff_inst_id),
+            )
+            retired_discriminator = int(cur_ret.rowcount or 0) > 0
 
     return build_tool_receipt(
         conn=conn,
         tool_name="resolve_works_ticket",
         question_id=str(row["question_id"]),
         next_step_guidance=f"工单 {tid} ({row['ticket_type']}) 已结案（{res_u}）"
-        + (f"，已完成对 {len(disc_report.get('results') or [])} 个冻结节点的判别直测对比。" if disc_report and disc_report.get("executed") else "。"),
+        + (
+            f"，已完成对 {len(disc_report.get('results') or [])} 个冻结节点的判别直测对比"
+            + ("，并已自动退役该一次性判别器（手册仍可凭 INST:<id> 溯源）。" if retired_discriminator else "。")
+            if disc_report and disc_report.get("executed")
+            else "。"
+        ),
         data={
             "ticket_id": tid,
             "ticket_type": str(row["ticket_type"]),
@@ -948,6 +715,7 @@ def tool_resolve_works_ticket(
             "resolution": res_u,
             "resolution_note": note,
             "discriminator_eval_report": disc_report,
+            "discriminator_retired": retired_discriminator,
         },
     )
 

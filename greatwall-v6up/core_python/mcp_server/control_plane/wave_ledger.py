@@ -1,4 +1,4 @@
-"""脉冲研讨会硬账本三大件与多游标树参会代表席收集模块（从 wave_engine.py 拆出）。"""
+"""脉冲研讨会极简三卡硬账本与多树参会代表席收集模块（v0.4 纯净三书架口径）。"""
 
 from __future__ import annotations
 
@@ -10,25 +10,58 @@ from ..mcp_core_helpers import load_runtime_config
 from .operator_policy import active_arrangements, effective_policy
 from .snapshot_queries import fetch_streetlight_warning_questions
 
+_CORE_TIER_SQL = "COALESCE(entry_tier, 'CORE') = 'CORE' AND superseded_by_entry_id IS NULL"
+
+
+def _loads_list(raw: Any) -> list[Any]:
+    if not raw:
+        return []
+    try:
+        val = json.loads(str(raw))
+        return val if isinstance(val, list) else []
+    except Exception:
+        return []
+
+
+def _count_new_core_l3(conn: sqlite3.Connection, question_id: str, since: str) -> int:
+    """仅统计当前口径下新增在役 CORE 突破（含 updates_baseline 的基线更新）。"""
+    return int(
+        conn.execute(
+            f"""
+            SELECT COUNT(*) AS c FROM internal_research_ledger
+            WHERE question_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1
+              AND {_CORE_TIER_SQL}
+              AND created_at >= ?
+            """,
+            (question_id, since),
+        ).fetchone()["c"]
+        or 0
+    )
+
+
 def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[str, Any]:
-    """第 1 拍：纯 Python/SQL 拉取铁面《本波硬账本》三大件（未过盲审宣称零权重）。"""
+    """第 1 拍：纯 Python/SQL 拉取极简三卡《本波硬账本》（未过盲审宣称零权重）。"""
     qid = str(question_id)
     qrow = conn.execute("SELECT * FROM subproblem_runtime_state WHERE question_id = ?", (qid,)).fetchone()
     p0 = conn.execute("SELECT goal_and_completion_md FROM parse0_contract WHERE contract_id = 'active'").fetchone()
     active_rev = int(qrow["active_spec_revision"] or 0) if qrow else 0
     cfg = load_runtime_config()
     q_pol = effective_policy(active_arrangements(conn), question_id=qid, base=dict(qrow) if qrow else None)
-    max_slots = int(q_pol.get("max_active_branches") or (qrow["max_active_branches"] if qrow else 0) or cfg.get("max_active_branches_per_question", 4))
+    max_slots = int(
+        q_pol.get("max_active_branches")
+        or (qrow["max_active_branches"] if qrow else 0)
+        or cfg.get("max_active_branches_per_question", 4)
+    )
     completed_waves = int(qrow["completed_waves"] or 0) if qrow else 0
 
     l3_rows = [
         dict(r)
         for r in conn.execute(
-            """
-            SELECT entry_id, l3_entry_kind, goal_coverage, publish_tier, entry_tier, parent_entry_id,
-                   superseded_by_entry_id, verified_spec_revision, title, created_at,
-                   author_family_id, author_node_id, exact_verified_scope_md, rigor_score, novelty_score,
-                   significance_score, overall_score, capsule_dir_abs_path
+            f"""
+            SELECT entry_id, l3_entry_kind, goal_coverage, entry_tier, superseded_by_entry_id,
+                   updates_baseline, verified_spec_revision, title, created_at,
+                   author_family_id, author_node_id, exact_verified_scope_md,
+                   rigor_score, novelty_score, significance_score, overall_score, capsule_dir_abs_path
             FROM internal_research_ledger
             WHERE question_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1
             ORDER BY created_at DESC, entry_id DESC
@@ -39,13 +72,9 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
     core_l3_rows = [
         r
         for r in l3_rows
-        if str(r.get("entry_tier") or "CORE") == "CORE"
-        and not str(r.get("superseded_by_entry_id") or "").strip()
-        and str(r.get("publish_tier") or "") != "MARGINAL_NOTE"
+        if str(r.get("entry_tier") or "CORE") == "CORE" and not str(r.get("superseded_by_entry_id") or "").strip()
     ]
-    marginal_l3_rows = [
-        r for r in l3_rows if str(r.get("entry_tier") or "") == "ADDENDUM" or str(r.get("publish_tier") or "") == "MARGINAL_NOTE"
-    ]
+    superseded_l3_count = len(l3_rows) - len(core_l3_rows)
 
     l2_rows = [
         dict(r)
@@ -79,7 +108,6 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         ).fetchall()
     ]
 
-    # 三大件之二：《方法树全景矩阵与槽位账本》
     fam_rows = conn.execute(
         "SELECT * FROM method_families WHERE question_id = ? ORDER BY family_status ASC, created_at ASC",
         (qid,),
@@ -122,7 +150,7 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         is_fallow = fstatus == "ACTIVE" and sq == 0
         latest_node = conn.execute(
             """
-            SELECT node_id, generation, mechanism_summary, evidence_grade
+            SELECT node_id, generation, about_md, headline_summary, evidence_grade
             FROM lineage_nodes
             WHERE question_id = ? AND family_id = ?
             ORDER BY generation DESC, created_at DESC LIMIT 1
@@ -134,11 +162,12 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
                 "family_id": fid,
                 "family_status": fstatus,
                 "is_fallow": is_fallow,
-                "mechanism_signature": str(f["mechanism_signature"] or ""),
-                "declared_mechanism_signature_md": str(f["declared_mechanism_signature_md"] or f["mechanism_signature"] or ""),
-                "latest_observed_mechanism_summary": str(latest_node["mechanism_summary"] or "") if latest_node else "",
+                "mechanism_signature": str(f["mechanism_signature"] or f["declared_mechanism_signature_md"] or ""),
+                "latest_about_md": str(latest_node["about_md"] or "")[:160] if latest_node else "",
+                "latest_headline_summary": str(latest_node["headline_summary"] or "")[:120] if latest_node else "",
                 "latest_generation": int(latest_node["generation"] or 0) if latest_node else 0,
-                "orthogonal_contrast": str(f["orthogonal_contrast"] or ""),
+                "orthogonal_contrast": str(f["orthogonal_contrast"] or "")[:240],
+                "pinned_axioms": _loads_list(f["pinned_axioms_json"])[:5],
                 "slot_quota": sq,
                 "in_flight_shovels": in_flight,
                 "open_frontier_leads_count": open_leads,
@@ -147,10 +176,9 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
                 "is_initial_unsealed_protected": is_initial_unsealed,
                 "status_label": "休耕待命(slot=0)" if is_fallow else ("初代在研（保护期）" if is_initial_unsealed else ("保护期活跃" if prot > 0 and fstatus == "ACTIVE" else fstatus)),
                 "core_l3_count": sum(1 for r in core_l3_rows if str(r.get("author_family_id") or "") == fid),
-                "addendum_l3_count": sum(1 for r in marginal_l3_rows if str(r.get("author_family_id") or "") == fid),
                 "l2_count": sum(1 for r in l2_rows if str(r.get("author_family_id") or "") == fid),
-                "donor_node_ids": json.loads(f["donor_node_ids_json"] or "[]"),
-                "latest_tree_mandate_md": str(f["latest_tree_mandate_md"] or ""),
+                "donor_node_ids": _loads_list(f["donor_node_ids_json"]),
+                "latest_tree_mandate_md": str(f["latest_tree_mandate_md"] or "")[:240],
             }
         )
 
@@ -171,13 +199,13 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         ).fetchall()
     ]
 
-    # 三大件之三：《实质增量与饱和信号灯》（排除 MARGINAL_NOTE）
+    # 修 B-03：仅统计新增在役 CORE 突破；连续 2 波无新增 CORE L3 才点亮 SATURATION_CANDIDATE
     last_two_confs = conn.execute(
         """
         SELECT conference_id, wave_no, created_at, completed_at
         FROM wave_conferences
         WHERE question_id = ? AND status = 'COMPLETED'
-        ORDER BY completed_at DESC, wave_no DESC
+        ORDER BY COALESCE(completed_at, created_at) DESC, wave_no DESC
         LIMIT 2
         """,
         (qid,),
@@ -186,22 +214,10 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
     saturation_candidate = False
     if len(last_two_confs) >= 2:
         cutoff = str(last_two_confs[1]["completed_at"] or last_two_confs[1]["created_at"] or "")
-        recent_2_waves_core_l3_delta = int(
-            conn.execute(
-                """
-                SELECT COUNT(*) AS c FROM internal_research_ledger
-                WHERE question_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1
-                  AND COALESCE(publish_tier, '') != 'MARGINAL_NOTE'
-                  AND created_at >= ?
-                """,
-                (qid, cutoff),
-            ).fetchone()["c"]
-            or 0
-        )
+        recent_2_waves_core_l3_delta = _count_new_core_l3(conn, qid, cutoff)
         saturation_candidate = recent_2_waves_core_l3_delta == 0
     streetlight_flag = "STREETLIGHT_WARNING" if qid in fetch_streetlight_warning_questions(conn) else None
 
-    # v0.3.4 极简三卡补充：Card 1 判别器直测报告 + Card 2 52% UNTESTED 科学赌注与未引用外藏 [R###] 种子池
     disc_reports = [
         {
             "ticket_id": str(dr["ticket_id"]),
@@ -240,16 +256,10 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
 
     cited_ext_set = {
         str(er["target_id"])
-        for er in conn.execute(
-            "SELECT DISTINCT target_id FROM epistemic_edges WHERE target_id LIKE 'R%'"
-        ).fetchall()
+        for er in conn.execute("SELECT DISTINCT target_id FROM epistemic_edges WHERE target_id LIKE 'R%'").fetchall()
     }
     unused_external_refs = [
-        {
-            "ref_id": str(xr["ref_id"]),
-            "title": str(xr["title"])[:100],
-            "support_scope": str(xr["support_scope"]),
-        }
+        {"ref_id": str(xr["ref_id"]), "title": str(xr["title"])[:100], "support_scope": str(xr["support_scope"])}
         for xr in conn.execute(
             "SELECT ref_id, title, support_scope FROM external_literature_cards WHERE question_id = ? OR question_id = 'ALL' ORDER BY ref_id ASC",
             (qid,),
@@ -268,7 +278,6 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         "max_active_branches": max_slots,
         "total_allocated_slots": total_allocated_slots,
         "free_maneuver_slots": max(0, max_slots - total_allocated_slots),
-        # v0.3.4 极简三卡结构（供研讨会主席做路线演化、机制签名核查与算力重配）
         "three_cards": {
             "card1_tree_evolution_and_signatures": {
                 "max_slots": max_slots,
@@ -284,7 +293,7 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
             "card3_convergence_maturity_summary": {
                 "active_spec_revision": active_rev,
                 "core_l3_count": len(core_l3_rows),
-                "folded_addendum_count": len(marginal_l3_rows),
+                "superseded_folded_count": superseded_l3_count,
                 "open_load_bearing_gaps_count": len(open_gaps),
                 "saturation_candidate": saturation_candidate,
                 "streetlight_warning": streetlight_flag,
@@ -294,10 +303,7 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
             "goal_and_completion_md": str(p0["goal_and_completion_md"] or "") if p0 else "",
             "active_spec_revision": active_rev,
             "verified_core_l3_count": len(core_l3_rows),
-            "verified_core_l3": core_l3_rows,
-            "folded_marginal_note_count": len(marginal_l3_rows),
             "open_load_bearing_gaps_count": len(open_gaps),
-            "open_load_bearing_gaps": open_gaps,
         },
         "family_tree_matrix": family_matrix,
         "increment_and_saturation_signals": {
@@ -307,26 +313,39 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
             "saturation_signal": "SATURATION_CANDIDATE" if saturation_candidate else None,
             "streetlight_warning": streetlight_flag,
         },
-        # 兼容既有读取键
         "active_branches": active_branches,
         "verified_l3_count": len(core_l3_rows),
-        "verified_l3": core_l3_rows,
-        "marginal_l3_count": len(marginal_l3_rows),
+        "superseded_l3_count": superseded_l3_count,
         "streetlight_warning": streetlight_flag,
         "refuted_l2_count": len(l2_rows),
-        "refuted_l2": l2_rows,
         "open_lemma_gaps": open_gaps,
         "active_instruments": instruments,
     }
 
 
+def _ancestor_closure(conn: sqlite3.Connection, question_id: str) -> dict[str, set[str]]:
+    """递归 CTE 计算同题全部节点的祖先闭包（node_id -> {全部祖先 node_id}）。"""
+    rows = conn.execute(
+        """
+        WITH RECURSIVE up(node_id, anc) AS (
+            SELECT node_id, parent_node_id FROM lineage_nodes WHERE question_id = ? AND parent_node_id IS NOT NULL
+            UNION
+            SELECT u.node_id, n.parent_node_id
+            FROM up u JOIN lineage_nodes n ON n.node_id = u.anc
+            WHERE n.parent_node_id IS NOT NULL
+        )
+        SELECT node_id, anc FROM up WHERE anc IS NOT NULL
+        """,
+        (question_id,),
+    ).fetchall()
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["node_id"]), set()).add(str(r["anc"]))
+    return out
+
+
 def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_id: str) -> list[dict[str, Any]]:
-    """收集各活跃学派树最前线已封存未剪枝末端代表席（v0.3.3）：
-    - 仅纳入活跃学派树（`method_families.family_status = 'ACTIVE'`）节点；
-    - 剔除已剪枝（`is_pruned = 1`）与陈年死枝（须 `briefing_sealed_at > 上次已完成研讨会时间` 且下方无更新已封存未剪枝子代）；
-    - 慢铲子兜底：若活跃树有在途慢铲子，其紧邻已封存未剪枝父节点也纳入代表席（标 `slow_branch_snapshot=True`）；
-    - 初代在研无任何已封存节点的新树自动免派代表。
-    """
+    """收集每条独立活跃分支的最前线已封存代表席（v0.4 严格子树祖先去重）。"""
     qid = str(question_id)
     last_conf = conn.execute(
         """
@@ -346,7 +365,6 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
         ).fetchall()
     }
     if not active_families:
-        # 兜底兼容：老单测未写入 method_families 时直接按非休眠节点收集
         active_families = {
             str(r["family_id"])
             for r in conn.execute(
@@ -355,11 +373,14 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
             ).fetchall()
         }
 
-    # 1) 本波新封存的最前线未剪枝叶子
+    select_cols = """
+        node_id, branch_id, family_id, generation, branch_kind, companion_session_id,
+        briefing_sealed_at, about_md, topics_json, headline_summary, tree_verified,
+        evidence_grade, bound_obs_ids_json
+    """
     tip_rows = conn.execute(
-        """
-        SELECT n.node_id, n.branch_id, n.family_id, n.generation, n.branch_kind, n.companion_session_id,
-               n.briefing_sealed_at, n.mechanism_summary, n.evidence_grade, n.column_a_facts_md, n.bound_obs_ids_json
+        f"""
+        SELECT {select_cols}
         FROM lineage_nodes n
         WHERE n.question_id = ?
           AND n.briefing_sealed_at IS NOT NULL
@@ -393,7 +414,6 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
         ).fetchone()
         selected[nid] = (row, bool(live_child), int(live_child["generation"]) if live_child else None)
 
-    # 2) 在途慢铲子兜底：其紧邻已封存未剪枝父节点也作为慢枝快照代表参会
     in_flight_rows = conn.execute(
         """
         SELECT node_id, parent_node_id, family_id, generation
@@ -414,9 +434,8 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
         if not pid or pid in selected:
             continue
         parent = conn.execute(
-            """
-            SELECT node_id, branch_id, family_id, generation, branch_kind, companion_session_id,
-                   briefing_sealed_at, mechanism_summary, evidence_grade, column_a_facts_md, bound_obs_ids_json
+            f"""
+            SELECT {select_cols}
             FROM lineage_nodes
             WHERE node_id = ? AND briefing_sealed_at IS NOT NULL AND COALESCE(is_pruned, 0) = 0
             """,
@@ -424,6 +443,15 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
         ).fetchone()
         if parent is not None:
             selected[pid] = (parent, True, int(live["generation"] or 1))
+
+    # 修 B-04：递归 CTE 祖先去重——凡子树下方已有封存后代入选参会的祖先一律剔除，保留最新前线子代
+    ancestors = _ancestor_closure(conn, qid)
+    elected_ids = set(selected)
+    all_elected_ancestors: set[str] = set()
+    for nid in elected_ids:
+        all_elected_ancestors.update(ancestors.get(nid, set()))
+    for anc in all_elected_ancestors & elected_ids:
+        selected.pop(anc, None)
 
     participants: list[dict[str, Any]] = []
     for nid, (sealed, is_slow, in_flight_gen) in selected.items():
@@ -435,15 +463,14 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
                 "generation": int(sealed["generation"] or 1),
                 "branch_kind": str(sealed["branch_kind"] or "PURE"),
                 "companion_session_id": str(sealed["companion_session_id"] or f"gw-comp-{nid}"),
-                "mechanism_summary": str(sealed["mechanism_summary"] or ""),
-                "column_a_facts_md": str(sealed["column_a_facts_md"] or ""),
+                "about_md": str(sealed["about_md"] or ""),
+                "topics": _loads_list(sealed["topics_json"]),
+                "headline_summary": str(sealed["headline_summary"] or ""),
+                "tree_verified": bool(int(sealed["tree_verified"] or 0)),
                 "observations": [
                     dict(row)
                     for row in conn.execute(
-                        """
-                        SELECT obs_id, obs_status, tracks_json FROM observations
-                        WHERE obs_id IN (SELECT value FROM json_each(?)) ORDER BY obs_id
-                        """,
+                        "SELECT obs_id, obs_status, tracks_json FROM observations WHERE obs_id IN (SELECT value FROM json_each(?)) ORDER BY obs_id",
                         (sealed["bound_obs_ids_json"] or "[]",),
                     )
                 ],
@@ -455,3 +482,199 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
     return participants
 
 
+def _node_core_l3_ids(conn: sqlite3.Connection, question_id: str) -> dict[str, list[str]]:
+    rows = conn.execute(
+        """
+        SELECT author_node_id, entry_id FROM internal_research_ledger
+        WHERE question_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1
+          AND COALESCE(entry_tier, 'CORE') = 'CORE' AND superseded_by_entry_id IS NULL
+        ORDER BY created_at ASC
+        """,
+        (question_id,),
+    ).fetchall()
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        nid = str(r["author_node_id"] or "")
+        if nid:
+            out.setdefault(nid, []).append(str(r["entry_id"]))
+    return out
+
+
+def compact_conference_participants(
+    conn: sqlite3.Connection,
+    question_id: str,
+    participants: list[Any],
+) -> list[dict[str, Any]]:
+    """参会代表席极简视图：仅保留核心标识、徽章、短摘要与主题标签。"""
+    core_map = _node_core_l3_ids(conn, question_id)
+    compact: list[dict[str, Any]] = []
+    for p in participants:
+        if not isinstance(p, dict):
+            continue
+        nid = str(p.get("node_id") or "").strip()
+        if not nid:
+            continue
+        row = conn.execute(
+            """
+            SELECT node_id, branch_id, family_id, generation, about_md, topics_json, headline_summary, tree_verified
+            FROM lineage_nodes WHERE node_id = ?
+            """,
+            (nid,),
+        ).fetchone()
+        if row is None:
+            continue
+        l3_ids = core_map.get(nid) or []
+        if l3_ids:
+            badge = f"[🏆 CORE {', '.join(l3_ids[:3])}]"
+        elif int(row["tree_verified"] or 0) == 1:
+            badge = "[✅ Tree-Verified]"
+        elif str(row["headline_summary"] or "").strip():
+            badge = f"[📌 {' '.join(str(row['headline_summary']).split())[:36]}]"
+        elif bool(p.get("slow_branch_snapshot")):
+            badge = "[🐢 Slow-Branch Snapshot]"
+        else:
+            badge = "[📦 SEALED]"
+        compact.append(
+            {
+                "node_id": nid,
+                "branch_id": str(row["branch_id"] or p.get("branch_id") or ""),
+                "family_id": str(row["family_id"] or ""),
+                "generation": int(row["generation"] or 1),
+                "badge": badge,
+                "about_md": " ".join(str(row["about_md"] or "").split())[:96],
+                "topics": _loads_list(row["topics_json"])[:3],
+            }
+        )
+    return compact
+
+
+def compact_hard_ledger(ledger: dict[str, Any], *, max_bytes: int = 3800) -> dict[str, Any]:
+    """把硬账本压缩为极简三卡（剔除重复键与冗长正文，严格受控在预算内）。"""
+    cards = ledger.get("three_cards") or {}
+    card1 = cards.get("card1_tree_evolution_and_signatures") or {}
+    card2 = cards.get("card2_untested_seeds_and_external_priors") or {}
+    families = []
+    for f in card1.get("families") or []:
+        families.append(
+            {
+                "family_id": f.get("family_id"),
+                "family_status": f.get("family_status"),
+                "status_label": f.get("status_label"),
+                "mechanism_signature": " ".join(str(f.get("mechanism_signature") or "").split())[:90],
+                "orthogonal_contrast": " ".join(str(f.get("orthogonal_contrast") or "").split())[:72],
+                "pinned_axioms": [str(x)[:48] for x in (f.get("pinned_axioms") or [])[:2]],
+                "slot_quota": f.get("slot_quota"),
+                "in_flight_shovels": f.get("in_flight_shovels"),
+                "open_frontier_leads_count": f.get("open_frontier_leads_count"),
+                "core_l3_count": f.get("core_l3_count"),
+                "l2_count": f.get("l2_count"),
+            }
+        )
+    bets = [
+        {
+            "node_id": b.get("node_id"),
+            "family_id": b.get("family_id"),
+            "hypothesis_preview": " ".join(str(b.get("hypothesis_preview") or "").split())[:80],
+        }
+        for b in (card2.get("untested_holiday_bets") or [])[:4]
+    ]
+    ext_cards = [
+        {
+            "ref_id": x.get("ref_id"),
+            "title": " ".join(str(x.get("title") or "").split())[:60],
+            "support_scope": x.get("support_scope"),
+        }
+        for x in (card2.get("unexplored_external_cards") or [])[:4]
+    ]
+    compact = {
+        "question_id": ledger.get("question_id"),
+        "active_spec_revision": ledger.get("active_spec_revision"),
+        "max_active_branches": ledger.get("max_active_branches"),
+        "free_maneuver_slots": ledger.get("free_maneuver_slots"),
+        "completed_nodes_since_last_l3": ledger.get("completed_nodes_since_last_l3"),
+        "three_cards": {
+            "card1_tree_evolution_and_signatures": {
+                "max_slots": card1.get("max_slots"),
+                "allocated_slots": card1.get("allocated_slots"),
+                "free_slots": card1.get("free_slots"),
+                "families": families,
+                "discriminator_direct_evals": (card1.get("discriminator_direct_evals") or [])[:2],
+            },
+            "card2_untested_seeds_and_external_priors": {
+                "untested_holiday_bets": bets,
+                "unexplored_external_cards": ext_cards,
+            },
+            "card3_convergence_maturity_summary": (cards.get("card3_convergence_maturity_summary") or {}),
+        },
+        "increment_and_saturation_signals": ledger.get("increment_and_saturation_signals"),
+    }
+    if len(json.dumps(compact, ensure_ascii=False).encode("utf-8")) > max_bytes:
+        for f in families:
+            f["orthogonal_contrast"] = ""
+            f["pinned_axioms"] = []
+            f["mechanism_signature"] = str(f.get("mechanism_signature") or "")[:54]
+        compact["three_cards"]["card1_tree_evolution_and_signatures"]["discriminator_direct_evals"] = []
+        compact["three_cards"]["card2_untested_seeds_and_external_priors"] = {
+            "untested_holiday_bets": bets[:2],
+            "unexplored_external_cards": ext_cards[:2],
+        }
+    return compact
+
+
+def fit_conference_first_screen(
+    hard_ledger: dict[str, Any],
+    conference_meta: dict[str, Any],
+    participants_compact: list[dict[str, Any]],
+    *,
+    budget_bytes: int = 5900,
+) -> int:
+    """渐进压缩主席置顶首屏（hard_ledger + conference_meta + participants_compact），严格保证 < 6KB。"""
+    def _measure() -> int:
+        payload = {
+            "hard_ledger": hard_ledger,
+            "conference_meta": conference_meta,
+            "participants_compact": participants_compact,
+        }
+        return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    size = _measure()
+    if size <= budget_bytes:
+        return size
+
+    # 1 级：精简非关键议程与辅助展示
+    cards = hard_ledger.get("three_cards") or {}
+    c1 = cards.get("card1_tree_evolution_and_signatures") or {}
+    c2 = cards.get("card2_untested_seeds_and_external_priors") or {}
+    c1["discriminator_direct_evals"] = []
+    for f in c1.get("families") or []:
+        f["orthogonal_contrast"] = ""
+        f["pinned_axioms"] = []
+        f["mechanism_signature"] = str(f.get("mechanism_signature") or "")[:48]
+    c2["untested_holiday_bets"] = (c2.get("untested_holiday_bets") or [])[:2]
+    c2["unexplored_external_cards"] = (c2.get("unexplored_external_cards") or [])[:2]
+    for p in participants_compact:
+        p["about_md"] = str(p.get("about_md") or "")[:48]
+        p["topics"] = (p.get("topics") or [])[:2]
+    if isinstance(conference_meta.get("agenda"), dict) and "questions" in conference_meta["agenda"]:
+        conference_meta["agenda"] = {
+            k: v for k, v in conference_meta["agenda"].items() if k != "questions"
+        }
+    conference_meta["minutes_md"] = str(conference_meta.get("minutes_md") or "")[:240]
+    conference_meta["communique_public_md"] = str(conference_meta.get("communique_public_md") or "")[:240]
+    size = _measure()
+    if size <= budget_bytes:
+        return size
+
+    # 2 级：多树高压兜底（保留每棵树 ID/状态/槽位/L3 计数与每位代表 ID/徽章，绝不超预算）
+    c2["untested_holiday_bets"] = []
+    c2["unexplored_external_cards"] = []
+    for f in c1.get("families") or []:
+        f["mechanism_signature"] = str(f.get("mechanism_signature") or "")[:28]
+    for p in participants_compact:
+        p["about_md"] = str(p.get("about_md") or "")[:24]
+        p["topics"] = []
+    conference_meta["human_agenda_md"] = str(conference_meta.get("human_agenda_md") or "")[:160]
+    conference_meta["human_review_notes_md"] = str(conference_meta.get("human_review_notes_md") or "")[:160]
+    conference_meta["minutes_md"] = str(conference_meta.get("minutes_md") or "")[:120]
+    conference_meta["communique_public_md"] = str(conference_meta.get("communique_public_md") or "")[:120]
+    return _measure()

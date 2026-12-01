@@ -1,17 +1,18 @@
 /**
- * GreatWall v0.3 Outbox (`runtime_effects`) 租约消费者。
+ * GreatWall v0.4 Outbox (`runtime_effects`) 租约消费者。
  *
  * 核心不变量：
  * 1. 按 `ownerInstanceId` 批量领取 PENDING 或租约已过期的崩溃残留 RUNNING 副作用；
  * 2. 消费期间维持租约续租（默认每 20s 续 60s），严禁并发双执行；
  * 3. `NOTIFY_POLICY_CHANGED` 通过 `agent.inject()` 温和热注入在途探索者，绝不强杀旧口径在途分支；
  * 4. `DRAIN_AND_STOP_NODE` / `CANCEL_NODE_SESSION` 与 `humanTakeover` 联动安全让权；
- * 5. `NOTIFY_CHIEF` 路由至 `ChiefRuntime` 高信噪比事件收件箱。
+ * 5. `NOTIFY_CHIEF` 路由至 `ChiefRuntime` 高信噪比事件收件箱；
+ * 6. `REFRESH_ARCHIVE_MAP` 不再空转，真实拉起一次无状态 `library_chronicler` 会话重算并发布客观《馆藏生态地图》。
  * @module dsh-greatwall-v6up/runtime/effects_consumer
  */
 
 const CONTROL_SLOW_KINDS = ['DRAIN_AND_STOP_NODE']
-const WORK_SLOW_KINDS = ['REFRESH_LIVING_SURVEY', 'RUN_WAVE_CONFERENCE', 'RUN_INTERNAL_SURVEY']
+const WORK_SLOW_KINDS = ['REFRESH_ARCHIVE_MAP', 'RUN_WAVE_CONFERENCE', 'RUN_INTERNAL_SURVEY']
 const SLOW_KINDS = [...CONTROL_SLOW_KINDS, ...WORK_SLOW_KINDS]
 const FAST_KINDS = [
   'NOTIFY_CHIEF', 'CANCEL_NODE_SESSION', 'NOTIFY_POLICY_CHANGED',
@@ -149,6 +150,41 @@ export class RuntimeEffectsConsumer {
       renewTimer = null
     }
   }
+}
+
+/** `DELIVER_BRANCH_NOTE` / `DELIVER_HANDBACK_RECEIPT`：在线即温和热注入，离线则落库排队等下次唤醒。 */
+export async function deliverBranchNote({ host, bridge, workspaceRoot, runningSessionId, effect, payload = {} }) {
+  const nodeId = String(effect?.target_id || '')
+  const noteId = String(payload.note_id || effect?.effect_key || '')
+  // B-09：跨层字段错位根治，统一走 note_md → message 兼容链
+  const text = String(payload.note_md || payload.message || '')
+  const sessionId = runningSessionId || `gw-exp-${nodeId}`
+  if (host?.injectPolicyChange?.(sessionId, `[${noteId}] ${text}`)?.injected) return
+  const queued = await bridge.control('control_plane/operator_queue_note', {
+    workspace_root: workspaceRoot, node_id: nodeId, note: { id: noteId, text },
+  })
+  if (!queued?.ok) throw new Error(queued?.error || '便签入队失败')
+}
+
+/** `REFRESH_ARCHIVE_MAP`：拉起一次无状态 `library_chronicler` 会话，针对 `target_id` 子题重算客观《馆藏生态地图》。 */
+export async function runArchiveMapRefresh(spawnAndRunAgent, effect, payload = {}, { signal } = {}) {
+  const targetId = String(payload.question_id || effect?.target_id || '').trim()
+  if (!targetId) throw new Error('REFRESH_ARCHIVE_MAP 缺少目标子题 target_id')
+  const trigger = String(payload.trigger_reason || payload.reason || 'WAVE_ADJUDICATED')
+  const result = await spawnAndRunAgent({
+    role: 'library_chronicler',
+    questionId: targetId,
+    uiLabel: `[馆藏生态地图] ${targetId}`,
+    shortTransaction: true, archiveOnComplete: true, signal,
+    prompt: `请调用 get_chronicler_snapshot(question_id="${targetId}") 精读该子题三书架馆藏（在役 CORE L3 典藏架 / L2 跨树反例架 / R### 经典文献架）与学派演化树前沿，` +
+      `随后调用 publish_archive_map(question_id="${targetId}", trigger_reason="${trigger}", archive_map_md="...") 发布 <= 2000 字客观《馆藏生态地图》：` +
+      '只陈述已证事实、适用边界、反例与明确缺口，逐条标注条目编号（L3-### / L2-### / R###），不评价路线优劣、不向探索者下达路线指令、不做排名。',
+  })
+  const published = (result?.turnSignals || []).some(
+    ({ toolName, receipt }) => toolName === 'publish_archive_map' && receipt?.ok !== false,
+  )
+  if (!published) throw new Error(`馆藏生态地图 ${targetId} 会话结束时未调用 publish_archive_map`)
+  return { externalHandleId: result?.sessionId || `gw-chron-${targetId}` }
 }
 
 export async function runInternalSurvey(spawnAndRunAgent, effect, { survey_req_id: surveyId }, { signal }) {

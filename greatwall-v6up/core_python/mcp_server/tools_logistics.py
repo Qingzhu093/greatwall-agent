@@ -85,9 +85,9 @@ def tool_get_logistics_dashboard(
         dict(r)
         for r in conn.execute(
             f"""
-            SELECT node_id, question_id, branch_id, family_id, generation, spec_revision, mechanism_summary,
+            SELECT node_id, question_id, branch_id, family_id, generation, spec_revision, about_md,
                    evidence_grade, candidate_rel_path, bound_obs_ids_json, revise_count,
-                   inplace_repair_count, premise_revoked, column_a_facts_md, will_md
+                   inplace_repair_count, premise_revoked, readme_md, explorer_summary_md
             FROM lineage_nodes
             WHERE node_status = 'AWAITING_TRIAGE' {where_q_and}
             ORDER BY updated_at ASC
@@ -453,7 +453,7 @@ def tool_fork_branch(
             """
             INSERT INTO lineage_nodes(
                 node_id, question_id, branch_id, family_id, parent_node_id, generation, node_status,
-                worktree_abs_path, retained_snapshot_abs_path, mechanism_summary, requires_json,
+                worktree_abs_path, retained_snapshot_abs_path, about_md, requires_json,
                 revise_count, last_revision_requests_json, spec_revision,
                 branch_kind, protection_generations_left, companion_session_id,
                 created_at, updated_at
@@ -468,7 +468,7 @@ def tool_fork_branch(
                 initial_status,
                 str(wt_dir),
                 inherited_snap_path,
-                str(new_mechanism_note or (pnode["mechanism_summary"] if pnode else "") or "")[:99],
+                str(new_mechanism_note or (pnode["about_md"] if pnode else "") or "")[:160],
                 json.dumps(clean_reqs, ensure_ascii=False),
                 inherited_revise_count,
                 inherited_rev_reqs_json,

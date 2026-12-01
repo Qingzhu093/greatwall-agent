@@ -546,6 +546,61 @@ def _safe_copy_file(src: str | Path, dst: str | Path) -> str:
     return str(out)
 
 
+def hardlink_or_copy_readonly_tree(
+    src_dir: str | Path,
+    dst_dir: str | Path,
+    *,
+    skip_names: frozenset[str] = frozenset(),
+) -> int:
+    """使用同卷硬链接 `os.link`（跨卷自动回退文件拷贝）将源目录树挂载为 `0o444` 只读抽屉（兼容 fs.realpathSync 沙箱且毫秒级完成）。"""
+    src = Path(os.path.realpath(str(src_dir)))
+    dst = Path(dst_dir)
+    if not src.is_dir():
+        return 0
+    default_skip = frozenset(
+        {
+            ".git",
+            "__pycache__",
+            ".venv",
+            "venv",
+            "node_modules",
+            "inputs",
+            ".parent_archive",
+            ".greatwall_donors",
+            ".greatwall_intra_donors",
+            ".greatwall_library",
+        }
+    ) | skip_names
+    dst.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in default_skip]
+        rel_root = Path(root).relative_to(src)
+        out_root = dst / rel_root
+        out_root.mkdir(parents=True, exist_ok=True)
+        for fname in files:
+            if fname.endswith(".pyc"):
+                continue
+            s_fp = Path(root) / fname
+            d_fp = out_root / fname
+            if d_fp.exists():
+                try:
+                    os.chmod(d_fp, stat.S_IWRITE | stat.S_IREAD)
+                    d_fp.unlink()
+                except OSError:
+                    pass
+            try:
+                os.link(s_fp, d_fp)
+            except OSError:
+                shutil.copy2(s_fp, d_fp)
+            try:
+                os.chmod(d_fp, 0o444)
+            except OSError:
+                pass
+            count += 1
+    return count
+
+
 def backup_retained_candidate_snapshot(
     *,
     workspace_root: str,
@@ -554,9 +609,11 @@ def backup_retained_candidate_snapshot(
     candidate_rel_path: str | None = None,
     review_id: str | None = None,
 ) -> str:
-    """将分支当前最佳候选、`<worktree>/tools/`、`papers/` 及受控 `runs/` 文本摘要（<=5MB）物理快照备份至受控快照目录。
+    """将分支当前最佳候选、`<worktree>/tools/`、`papers/` 及受控 `runs/` 文本摘要（<=5MB）单次轻量快照至受控快照目录。
 
-    传入 `review_id` 时使用按审稿单隔离的独立不可变子目录，防止退修重投覆盖历史审稿单快照。
+    v0.4 性能优化（根治 B-05）：
+    1. 显式跳过 `.parent_archive` 与各类挂载抽屉，永不跨代套娃膨胀；
+    2. 消除对 `tools/` 与 `papers/` 的重复二次遍历拷贝，支持同卷硬链接极速归档。
     """
     paths = resolve_storage_paths(workspace_root)
     if review_id:
@@ -568,6 +625,22 @@ def backup_retained_candidate_snapshot(
         _force_remove_tree(snap_dir)
     snap_dir.mkdir(parents=True, exist_ok=True)
 
+    skip_top = frozenset(
+        {
+            ".git",
+            "__pycache__",
+            ".venv",
+            "venv",
+            "node_modules",
+            "inputs",
+            "runs",
+            ".parent_archive",
+            ".greatwall_donors",
+            ".greatwall_intra_donors",
+            ".greatwall_library",
+        }
+    )
+
     wt = Path(os.path.realpath(worktree_abs_path))
     if wt.is_dir():
         if candidate_rel_path:
@@ -575,33 +648,32 @@ def backup_retained_candidate_snapshot(
             if src.is_file():
                 dst = snap_dir / Path(candidate_rel_path)
                 _safe_copy_file(src, dst)
+            for sub_name in ("tools", "papers"):
+                sub_src = wt / sub_name
+                if sub_src.is_dir():
+                    shutil.copytree(
+                        sub_src,
+                        snap_dir / sub_name,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"),
+                        copy_function=_safe_copy_file,
+                        dirs_exist_ok=True,
+                    )
         else:
             for item in wt.iterdir():
-                if item.name in (".git", "__pycache__", ".venv", "inputs", "runs", ".greatwall_donors", ".greatwall_intra_donors", ".greatwall_library"):
+                if item.name in skip_top:
                     continue
                 dst = snap_dir / item.name
                 if item.is_dir():
-                    shutil.copytree(item, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"), copy_function=_safe_copy_file, dirs_exist_ok=True)
+                    shutil.copytree(
+                        item,
+                        dst,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"),
+                        copy_function=_safe_copy_file,
+                        dirs_exist_ok=True,
+                    )
                 elif item.is_file():
                     _safe_copy_file(item, dst)
-        tools_src = wt / "tools"
-        if tools_src.is_dir():
-            shutil.copytree(
-                tools_src,
-                snap_dir / "tools",
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-                copy_function=_safe_copy_file,
-                dirs_exist_ok=True,
-            )
-        papers_src = wt / "papers"
-        if papers_src.is_dir():
-            shutil.copytree(
-                papers_src,
-                snap_dir / "papers",
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-                copy_function=_safe_copy_file,
-                dirs_exist_ok=True,
-            )
+
         runs_src = wt / "runs"
         if runs_src.is_dir():
             runs_total = 0

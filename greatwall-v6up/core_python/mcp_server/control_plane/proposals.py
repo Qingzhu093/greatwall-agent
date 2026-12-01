@@ -347,7 +347,7 @@ def _execute_seed_human_branch(
             INSERT INTO lineage_nodes(
                 node_id, question_id, branch_id, family_id, parent_node_id, generation,
                 branch_kind, protection_generations_left, companion_session_id,
-                node_status, worktree_abs_path, mechanism_summary, will_md, spec_revision,
+                node_status, worktree_abs_path, about_md, spawn_guidance_md, spec_revision,
                 created_at, updated_at, session_epoch_id
             ) VALUES (?, ?, ?, ?, NULL, 1, 'HUMAN_SEEDED', 2, ?, 'EXPLORING', ?, ?, ?, ?, ?, ?, ?)
             """,
@@ -358,7 +358,7 @@ def _execute_seed_human_branch(
                 fid,
                 f"gw-comp-{new_nid}",
                 str(wt_dir),
-                seed_idea[:99],
+                seed_idea[:160],
                 "[Human-Seeded Prior] 完整蓝图见 inputs/human_seed_blueprint.md",
                 spec_rev,
                 now,

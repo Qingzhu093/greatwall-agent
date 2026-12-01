@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sqlite3
 import uuid
@@ -90,14 +91,87 @@ def load_holiday_prompts() -> list[dict[str, Any]]:
     return items
 
 
+def _parse_yaml_scalar(raw: str) -> str:
+    """把带引号或裸标量的 YAML 值统一还原为字符串（纯标准库，零 PyYAML 依赖）。"""
+    item = str(raw or "").strip()
+    if len(item) >= 2 and item[0] == item[-1] and item[0] in ("'", '"'):
+        try:
+            return str(json.loads(item)) if item[0] == '"' else item[1:-1].replace("''", "'")
+        except Exception:
+            return item[1:-1]
+    return item
+
+
 @lru_cache(maxsize=1)
 def load_meta_reflection_categories() -> dict[str, str]:
+    """兼容加载 meta_reflection_categories.yaml 的映射式（顶层或 categories: 缩进下）与列表式两种 YAML 结构。
+
+    映射式：
+      categories:
+        S01_DEEP_UNDERSTANDING_VS_CHASING_METRICS: "..."
+    列表式：
+      - id: S01_...
+        lens: "..."
+    """
     resource = core_python_root() / "prompts" / "meta_reflection_categories.yaml"
-    return {
-        key.strip(): json.loads(value.strip())
-        for line in resource.read_text(encoding="utf-8").splitlines()[1:]
-        for key, value in [line.split(":", 1)]
-    }
+    if not resource.is_file():
+        return {}
+    items: dict[str, str] = {}
+    cur_key: str | None = None
+    in_root_mapping = False
+    sub_fields = {"lens", "text", "question", "prompt", "desc", "description", "detail"}
+    for raw_line in resource.read_text(encoding="utf-8").splitlines():
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped in ("categories:", "lenses:", "dimensions:"):
+            in_root_mapping = True
+            cur_key = None
+            continue
+        m_list_id = re.match(r"^-\s*(?:id|key|category)\s*:\s*(.*)$", stripped, re.IGNORECASE)
+        if m_list_id:
+            cur_key = _parse_yaml_scalar(m_list_id.group(1)).strip()
+            in_root_mapping = False
+            continue
+        m_item = re.match(r"^-\s*([A-Za-z0-9_]+)\s*:\s*(.*)$", stripped)
+        if m_item:
+            cur_key = m_item.group(1).strip()
+            val = _parse_yaml_scalar(m_item.group(2))
+            if val:
+                items[cur_key] = val
+            in_root_mapping = False
+            continue
+        m_pair = re.match(r"^([A-Za-z0-9_]+)\s*:\s*(.*)$", stripped)
+        if m_pair:
+            key = m_pair.group(1).strip()
+            val = _parse_yaml_scalar(m_pair.group(2))
+            is_indented = line.startswith((" ", "\t"))
+            if is_indented and cur_key and key.lower() in sub_fields:
+                if val:
+                    items[cur_key] = val
+                continue
+            if (not is_indented) or in_root_mapping:
+                cur_key = key
+                if val:
+                    items[cur_key] = val
+                continue
+        if stripped.startswith("-") and cur_key:
+            extra = _parse_yaml_scalar(stripped[1:])
+            if extra:
+                items[cur_key] = (items.get(cur_key, "") + " " + extra).strip()
+    return {k: v for k, v in items.items() if k and v}
+
+
+def sample_expert_lenses(count: int = 2) -> list[dict[str, str]]:
+    """从外部专家反思题库随机抽取 count 道不同维度的镜头题（SystemRandom 防可预测）。"""
+    cats = load_meta_reflection_categories()
+    keys = sorted(cats)
+    if not keys:
+        return []
+    want = max(1, min(int(count or 2), len(keys)))
+    picked = random.SystemRandom().sample(keys, want)
+    return [{"category": k, "lens_md": cats[k]} for k in picked]
 
 
 def next_prefixed_id(conn: sqlite3.Connection, table: str, id_col: str, prefix: str, width: int = 3) -> str:
@@ -251,12 +325,12 @@ def compute_clock_signal(
     raw_win = effective_context_window if effective_context_window is not None else context_window_tokens
     window = min(cap, int(raw_win)) if raw_win and int(raw_win) > 0 else cap
     reflect_pct = float(c.get("context_reflect_hint_pct", 0.37))
-    handoff_pct = float(c.get("context_handoff_pct", 0.70))
+    handoff_pct = float(c.get("context_handoff_pct", 0.85))
     pct = float(pressure_tokens) / float(max(1, window))
 
     trigger = None
     if pct >= handoff_pct:
-        trigger = "HANDOFF_70"
+        trigger = "HANDOFF_SEAL"
     elif pct >= reflect_pct and int(first_reflection_unlocked or 0) == 0:
         trigger = "REFLECT_37"
 

@@ -77,7 +77,10 @@ def get_ui_full_inspector_payload(
                    spec_revision, node_status, control_state, control_generation,
                    personal_turn_active, human_modified, artifact_dirty_since_last_obs,
                    worktree_abs_path, retained_snapshot_abs_path,
-                   mechanism_summary, evidence_grade, candidate_rel_path, bound_obs_ids_json,
+                   about_md, topics_json, packages_json, headline_summary,
+                   spawn_guidance_md, readme_md, explorer_summary_md,
+                   tree_verified, verifier_receipt_md, verified_review_id,
+                   evidence_grade, candidate_rel_path, bound_obs_ids_json,
                    revise_count, inplace_repair_count, pressure_tokens, effective_context_window,
                    first_reflection_unlocked, pending_handoff_mode, pending_handoff_reason,
                    is_pruned, active_claim_md, intra_merge_node_ids_json,
@@ -87,11 +90,20 @@ def get_ui_full_inspector_payload(
             """
         ).fetchall()
     ]
+    core_l3_by_node: dict[str, list[str]] = {}
+    for row_l3 in conn.execute(
+        """
+        SELECT author_node_id, entry_id FROM internal_research_ledger
+        WHERE ledger_type = 'L3_VERIFIED' AND is_active = 1 AND entry_tier = 'CORE' AND COALESCE(author_node_id, '') != ''
+        """
+    ).fetchall():
+        core_l3_by_node.setdefault(str(row_l3["author_node_id"]), []).append(str(row_l3["entry_id"]))
     for nd in all_nodes:
         try:
             nd["bound_obs_ids"] = json.loads(nd.get("bound_obs_ids_json") or "[]")
         except Exception:
             nd["bound_obs_ids"] = []
+        nd["core_l3_entry_ids"] = core_l3_by_node.get(str(nd["node_id"]), [])
         win = max(1, int(nd.get("effective_context_window") or 360000))
         tok = int(nd.get("pressure_tokens") or 0)
         nd["pressure_pct"] = round((tok / float(win)) * 100.0, 1)
@@ -138,7 +150,9 @@ def get_ui_full_inspector_payload(
                    l2_category, author_family_id, title, substr(abstract_md, 1, 400) AS abstract_preview,
                    substr(abstract_md, 1, 400) AS abstract_md,
                    exact_verified_scope_md, exact_refuted_scope_md, verified_review_id,
-                   verified_spec_revision, publish_tier, capsule_dir_abs_path, capsule_manifest_json,
+                   verified_spec_revision, entry_tier, updates_baseline,
+                   rigor_score, novelty_score, significance_score, overall_score,
+                   capsule_dir_abs_path, capsule_manifest_json,
                    is_active, created_at
             FROM internal_research_ledger
             WHERE is_active = 1
@@ -204,13 +218,6 @@ def get_ui_full_inspector_payload(
         nrow = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (target_nid,)).fetchone()
         if nrow is not None:
             nd_full = dict(nrow)
-            briefings = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT * FROM lineage_briefings WHERE node_id = ? OR branch_id = ? ORDER BY created_at DESC LIMIT 5",
-                    (target_nid, nd_full["branch_id"]),
-                ).fetchall()
-            ]
             dead_ends = [
                 dict(r)
                 for r in conn.execute(
@@ -284,23 +291,28 @@ def get_ui_full_inspector_payload(
                 "pressure_tokens": int(nd_full.get("pressure_tokens") or 0),
                 "effective_context_window": int(nd_full.get("effective_context_window") or 360000),
                 "first_reflection_unlocked": int(nd_full.get("first_reflection_unlocked") or 0),
-                "mechanism_summary": str(nd_full.get("mechanism_summary") or ""),
+                "about_md": str(nd_full.get("about_md") or ""),
+                "topics": json.loads(nd_full.get("topics_json") or "[]"),
+                "packages": json.loads(nd_full.get("packages_json") or "[]"),
+                "headline_summary": str(nd_full.get("headline_summary") or ""),
+                "spawn_guidance_md": str(nd_full.get("spawn_guidance_md") or ""),
+                "readme_md": str(nd_full.get("readme_md") or ""),
+                "explorer_summary_md": str(nd_full.get("explorer_summary_md") or ""),
+                "tree_verified": bool(int(nd_full.get("tree_verified") or 0)),
+                "verifier_receipt_md": str(nd_full.get("verifier_receipt_md") or ""),
+                "verified_review_id": nd_full.get("verified_review_id"),
+                "core_l3_entry_ids": core_l3_by_node.get(target_nid, []),
                 "evidence_grade": str(nd_full.get("evidence_grade") or "NONE"),
                 "candidate_rel_path": nd_full.get("candidate_rel_path"),
                 "worktree_abs_path": wt_abs,
                 "retained_snapshot_abs_path": nd_full.get("retained_snapshot_abs_path"),
-                "explorer_will_md": str(nd_full.get("explorer_will_md") or nd_full.get("will_md") or ""),
-                "will_md": str(nd_full.get("will_md") or ""),
                 "is_pruned": bool(int(nd_full.get("is_pruned") or 0)) if "is_pruned" in nd_full else False,
                 "active_claim_md": str(nd_full.get("active_claim_md") or ""),
                 "intra_merge_node_ids": json.loads(nd_full.get("intra_merge_node_ids_json") or "[]"),
                 "peer_takeaways": json.loads(nd_full.get("peer_takeaways_json") or "[]"),
-                "column_a_facts_md": str(nd_full.get("column_a_facts_md") or ""),
-                "column_b_hypothesis_md": str(nd_full.get("column_b_hypothesis_md") or ""),
                 "sanitized_code_diff_md": str(nd_full.get("sanitized_code_diff_md") or "")[:12000],
                 "reflections": reflections_parsed,
                 "active_revision_requests": rev_reqs_parsed,
-                "briefings": briefings,
                 "dead_ends": dead_ends,
                 "observations": node_obs,
                 "reviews": node_reviews,
@@ -313,19 +325,30 @@ def get_ui_full_inspector_payload(
     sub_list = snap.get("subproblem_runtime_state")
     if not isinstance(sub_list, list):
         sub_list = [sub_dict[q] for q in sorted(sub_dict.keys())]
-    surveys_dict = snap.get("living_surveys") or {}
-    surveys_list = snap.get("living_surveys_list")
-    if not isinstance(surveys_list, list):
-        surveys_list = [surveys_dict[q] for q in sorted(surveys_dict.keys())]
+    maps_dict = snap.get("archive_maps") or {}
+    if not maps_dict:
+        for mr in conn.execute(
+            """
+            SELECT m.* FROM subproblem_archive_maps m
+            JOIN (
+                SELECT question_id, MAX(revision) AS max_rev FROM subproblem_archive_maps GROUP BY question_id
+            ) latest ON m.question_id = latest.question_id AND m.revision = latest.max_rev
+            ORDER BY m.question_id ASC
+            """
+        ).fetchall():
+            maps_dict[str(mr["question_id"])] = dict(mr)
+    maps_list = [maps_dict[q] for q in sorted(maps_dict.keys())]
 
     return {
         "snapshot": snap,
         "topology_health": topo,
         "subproblem_states": sub_dict,
         "subproblem_runtime_state": sub_list,
-        "autonomy_mode": snap.get("autonomy_mode") or "WAVE_CONFIRM",
-        "living_surveys": surveys_dict,
-        "living_surveys_list": surveys_list,
+        "autonomy_mode": snap.get("autonomy_mode") or "AUTOPILOT",
+        "archive_maps": maps_dict,
+        "archive_maps_list": maps_list,
+        "living_surveys": maps_dict,
+        "living_surveys_list": maps_list,
         "pending_proposals": snap.get("pending_proposals") or [],
         "proposals": proposals,
         "wave_conferences": conferences,

@@ -1,13 +1,13 @@
-"""GreatWall v0.3 中央图书馆四角色窄工具聚合导出。"""
+"""GreatWall v0.4 中央图书馆四角色窄工具聚合导出。"""
 
 from .tools_library_roles import (  # noqa: F401
     tool_export_stage3_final_delivery,
     tool_get_chronicler_snapshot,
     tool_get_conference_dossier,
     tool_get_survey_requests,
+    tool_moderate_conference_round,
+    tool_publish_archive_map,
     tool_publish_external_literature_card,
-    tool_publish_living_survey,
-    tool_record_conference_minutes,
     tool_submit_conference_statement,
     tool_submit_conference_verdict,
 )
@@ -26,10 +26,10 @@ __all__ = [
     "tool_get_survey_requests",
     "tool_publish_external_literature_card",
     "tool_get_chronicler_snapshot",
-    "tool_publish_living_survey",
+    "tool_publish_archive_map",
     "tool_export_stage3_final_delivery",
     "tool_get_conference_dossier",
-    "tool_record_conference_minutes",
+    "tool_moderate_conference_round",
     "tool_submit_conference_verdict",
     "tool_submit_conference_statement",
     "tool_get_blind_manuscript",

@@ -1,4 +1,4 @@
-"""GreatWall v0.3.4 共享三层渐进式馆藏 Pull（L0/L1/L2）、自适应二层禁区谱系图、仪器手册查询与脱敏查新工具。"""
+"""GreatWall v0.4 纯净三书架图书馆 Pull、仪器手册查询、谱系微仓库检出与脱敏查新工具。"""
 
 from __future__ import annotations
 
@@ -9,13 +9,17 @@ import uuid
 from typing import Any
 
 from .control_plane.effects_outbox import enqueue_runtime_effect
+from .control_plane.lineage_repo_view import execute_pull_lineage
 from .control_plane.paper_capsule import (
-    build_deterministic_subproblem_dashboard,
+    build_library_overview,
     mount_capsule_to_worktree,
     read_capsule_attachment,
+    render_library_overview_md,
+    trim_summary_to_bytes,
 )
-from .control_plane.tree_frontier import build_adaptive_taboo_view, resolve_library_access_tier
+from .control_plane.tree_frontier import resolve_library_access_tier
 from .db_schema import (
+    ALLOWED_LIBRARY_DETAIL_LEVELS,
     ERR_AUTH,
     ERR_INVALID_INPUT,
     ERR_LOCKED,
@@ -35,6 +39,8 @@ from .mcp_core_helpers import (
 _INTERNAL_LEAK_RE = re.compile(
     r"\b(?:node_[a-zA-Z0-9_-]+|fam_[a-zA-Z0-9_-]+|branch_[a-zA-Z0-9_-]+|L[23]-\d+|Obs-?\d+|obs_[a-zA-Z0-9_-]+)\b"
 )
+_SUMMARY_MAX_BYTES = 3600
+_OVERVIEW_MAX_BYTES = 16000
 
 
 def _fetch_node_if_needed(conn: sqlite3.Connection, caller_role: str, node_id: str) -> sqlite3.Row | None:
@@ -49,7 +55,11 @@ def _fetch_node_if_needed(conn: sqlite3.Connection, caller_role: str, node_id: s
     return node
 
 
-def tool_get_living_survey(
+def _trim_to_bytes(payload: dict[str, Any], limit: int, *, shrink_key: str) -> tuple[dict[str, Any], int]:
+    return trim_summary_to_bytes(payload, limit, shrink_key=shrink_key)
+
+
+def tool_get_library_overview(
     conn: sqlite3.Connection,
     caller_role: str,
     session_id: str,
@@ -58,65 +68,81 @@ def tool_get_living_survey(
     conference_id: str = "",
     limit: int = 12,
 ) -> dict[str, Any]:
-    """v0.3.4 纯 SQL 确定性子题全局状态盘（L0 <= 4KB；纯血日常未过 37% 硬拦 ERR_LOCKED）。"""
+    """纯净三书架馆藏概览：极简 JSON 元数据壳 + Python 确定性渲染的纯净 Markdown 阅读视图（绝不阉割题面与生态地图）。"""
     enforce_role_tool_permission(
-        conn,
-        caller_role,
-        "get_living_survey",
-        session_id=session_id,
-        node_id=node_id or None,
+        conn, caller_role, "get_library_overview", session_id=session_id, node_id=node_id or None
     )
     node = _fetch_node_if_needed(conn, caller_role, node_id)
     access = resolve_library_access_tier(
-        conn,
-        caller_role=caller_role,
-        node_row=node,
-        conference_id=conference_id,
+        conn, caller_role=caller_role, node_row=node, conference_id=conference_id
     )
-    if not access["allow_living_survey"]:
-        raise FailClosedError(
-            ERR_LOCKED,
-            f"当前查馆层级为 {access['tier']}，物理锁定全院《子题全局状态盘》（防过早锚定）；完成 37% 伴随元反思或进入研讨会参会态后立即解锁！",
-        )
-
     qid = str(question_id or (node["question_id"] if node is not None else "")).strip()
     if not qid:
         raise FailClosedError(ERR_INVALID_INPUT, "question_id 不能为空")
 
-    dashboard = build_deterministic_subproblem_dashboard(
+    full = bool(access["allow_full_overview"])
+    overview = build_library_overview(
         conn,
         qid,
+        access_tier=str(access["tier"]),
+        allow_full_overview=full,
         allowed_l3_family_ids=access["allowed_l3_family_ids"],
+        donor_family_ids=access.get("allowed_donor_family_ids") or set(),
+        node_row=node,
         limit=limit,
     )
-    legacy_survey = conn.execute(
-        """
-        SELECT survey_id, question_id, revision, trigger_reason,
-               sec1_baseline_and_instruments_md, sec2_l3_lemma_tree_md,
-               sec3_avoidance_radar_md, sec4_explicit_gaps_md, marginal_notes_md, total_chars, created_at
-        FROM subproblem_living_surveys
-        WHERE question_id = ?
-        ORDER BY revision DESC LIMIT 1
-        """,
-        (qid,),
-    ).fetchone()
+    overview_md, md_bytes = render_library_overview_md(overview, max_bytes=_OVERVIEW_MAX_BYTES)
+    warnings = [] if full else [str(overview.get("trimmed_notice") or "")]
+    core_items = overview.get("core_l3_catalog") or []
+    l2_items = overview.get("l2_counterexample_catalog") or []
+    ext_items = overview.get("external_classics_menu") or []
+    inst_items = overview.get("active_instruments") or []
+    gaps = overview.get("open_lemma_gaps") or []
+    amap = overview.get("latest_archive_map") or {}
 
+    guidance = (
+        f"已返回 {qid} 纯净三书架 Markdown 概览（口径 v{overview['active_spec_revision']}，在役 CORE L3="
+        f"{len(core_items)}，已折叠 SUPERSEDED={int(overview.get('superseded_folded_count') or 0)}，"
+        f"L2 反例={len(l2_items)}，外藏 R###={len(ext_items)}，OPEN 悬赏={len(gaps)}，"
+        f"生态地图 v{amap.get('revision', '—')}）。"
+        "精读条目或仪器手册请调 get_library_entry；关键词检索请调 query_library_catalog；谱系微仓库请调 pull_lineage。"
+        if full
+        else (
+            f"当前查馆层级 {access['tier']}：已温和裁剪为本题判据 + 活跃仪器名录 + 全部外藏 [R###] 菜单（未报错、未泄露跨树 L3/L2）。"
+            "完成 37% 外部专家镜头反思后即可解锁在役 CORE L3、L2 反例与完整《馆藏生态地图》。"
+        )
+    )
+    data = {
+        "question_id": qid,
+        "access_tier": str(access["tier"]),
+        "full_overview_unlocked": full,
+        "active_spec_revision": int(overview["active_spec_revision"]),
+        "counts": {
+            "instruments": len(inst_items),
+            "external_r": len(ext_items),
+            "core_l3": len(core_items),
+            "superseded_l3_folded": int(overview.get("superseded_folded_count") or 0),
+            "l2_counterexamples": len(l2_items),
+            "open_lemma_gaps": len(gaps),
+            "archive_map_revision": int(amap.get("revision") or 0),
+        },
+        "entry_ids": {
+            "core_l3": [str(x["entry_id"]) for x in core_items],
+            "l2": [str(x["entry_id"]) for x in l2_items],
+            "external_r": [str(x["entry_id"]) for x in ext_items],
+            "instruments": [str(x["instrument_id"]) for x in inst_items],
+        },
+        "overview_bytes": md_bytes,
+        "overview_md": overview_md,
+    }
     return build_tool_receipt(
         conn=conn,
-        tool_name="get_living_survey",
+        tool_name="get_library_overview",
         question_id=qid,
         node_id=node_id or None,
-        next_step_guidance=(
-            f"已返回 {qid} L0 状态盘（口径 v{dashboard['active_spec_revision']}，主干 CORE L3={len(dashboard['core_l3_catalog'])}，折叠附页={dashboard['marginal_notes_folded_count']}，已取代={dashboard['superseded_folded_count']}，OPEN 悬赏={len(dashboard['open_lemma_gaps'])}）；"
-            "查手册或精读/挂载胶囊请调 get_library_entry。"
-        ),
-        data={
-            "question_id": qid,
-            "access_tier": access["tier"],
-            "dashboard": dashboard,
-            "survey": dict(legacy_survey) if legacy_survey else None,
-            "open_lemma_gaps": dashboard["open_lemma_gaps"],
-        },
+        warnings=[w for w in warnings if w],
+        next_step_guidance=guidance,
+        data=data,
     )
 
 
@@ -125,10 +151,7 @@ def _resolve_related_entry_ids(conn: sqlite3.Connection, anchor_id: str) -> set[
     if not aid:
         return set()
     rows = conn.execute(
-        """
-        SELECT source_id, target_id FROM epistemic_edges
-        WHERE source_id = ? OR target_id = ?
-        """,
+        "SELECT source_id, target_id FROM epistemic_edges WHERE source_id = ? OR target_id = ?",
         (aid, aid),
     ).fetchall()
     out: set[str] = set()
@@ -137,12 +160,12 @@ def _resolve_related_entry_ids(conn: sqlite3.Connection, anchor_id: str) -> set[
             out.add(str(r["source_id"]))
         if str(r["target_id"]) != aid:
             out.add(str(r["target_id"]))
-    child_rows = conn.execute(
-        "SELECT entry_id, parent_entry_id, superseded_by_entry_id FROM internal_research_ledger WHERE entry_id = ? OR parent_entry_id = ? OR superseded_by_entry_id = ?",
-        (aid, aid, aid),
+    supersede_rows = conn.execute(
+        "SELECT entry_id, superseded_by_entry_id FROM internal_research_ledger WHERE entry_id = ? OR superseded_by_entry_id = ?",
+        (aid, aid),
     ).fetchall()
-    for cr in child_rows:
-        for k in ("entry_id", "parent_entry_id", "superseded_by_entry_id"):
+    for cr in supersede_rows:
+        for k in ("entry_id", "superseded_by_entry_id"):
             val = str(cr[k] or "").strip()
             if val and val != aid:
                 out.add(val)
@@ -158,28 +181,20 @@ def tool_query_library_catalog(
     keyword: str = "",
     node_id: str = "",
     conference_id: str = "",
-    entry_tier_filter: str = "CORE_AND_ADDENDUM",
     include_superseded: bool = False,
     related_to_entry_id: str = "",
     limit: int = 12,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """L1 目录卡分页与关系漫游检索（支持 entry_tier_filter、include_superseded 与 related_to_entry_id 1-hop 过滤）。"""
+    """三书架目录卡分页与 1-hop 知识图谱漫游（include_superseded 控制 CORE / SUPERSEDED）。"""
     enforce_role_tool_permission(
-        conn,
-        caller_role,
-        "query_library_catalog",
-        session_id=session_id,
-        node_id=node_id or None,
+        conn, caller_role, "query_library_catalog", session_id=session_id, node_id=node_id or None
     )
     node = _fetch_node_if_needed(conn, caller_role, node_id)
     access = resolve_library_access_tier(
-        conn,
-        caller_role=caller_role,
-        node_row=node,
-        conference_id=conference_id,
+        conn, caller_role=caller_role, node_row=node, conference_id=conference_id
     )
-    tier = access["tier"]
+    tier = str(access["tier"])
     allow_l2 = bool(access["allow_l2"])
     allow_all_l3 = bool(access["allow_all_l3"])
     allowed_l3_fams: set[str] | None = access["allowed_l3_family_ids"]
@@ -190,18 +205,17 @@ def tool_query_library_catalog(
             ERR_INVALID_INPUT,
             f"非法 scope={scope!r}，仅允许 ['ALL', 'AVOIDANCE_RADAR', 'EXTERNAL_R', 'INTERNAL_L2', 'INTERNAL_L3']",
         )
-    et_filter = str(entry_tier_filter or "CORE_AND_ADDENDUM").strip().upper()
     eff_limit = max(1, min(30, int(limit or 12)))
     eff_offset = max(0, int(offset or 0))
+    include_sup = bool(include_superseded)
     related_set = _resolve_related_entry_ids(conn, related_to_entry_id) if str(related_to_entry_id or "").strip() else None
-
     fts_q = sanitize_fts5_query(keyword)
     cards: list[dict[str, Any]] = []
     warnings: list[str] = []
 
     if scope_u == "AVOIDANCE_RADAR":
         if not allow_l2:
-            raise FailClosedError(ERR_LOCKED, f"当前层级 {tier} 物理锁定内部排雷视图，完成 37% 伴随元反思后开放")
+            raise FailClosedError(ERR_LOCKED, f"当前层级 {tier} 物理锁定内部排雷视图，完成 37% 陪伴元反思后开放")
         kw_s = str(keyword or "").strip()
         rows = conn.execute(
             """
@@ -227,15 +241,14 @@ def tool_query_library_catalog(
                     "abstract_preview": str(r["scope_md"] or "")[:150],
                 }
             )
-        total_cnt = len(cards)
         paged = cards[eff_offset : eff_offset + eff_limit]
         return build_tool_receipt(
             conn=conn,
             tool_name="query_library_catalog",
             question_id=question_id,
             node_id=node_id or None,
-            next_step_guidance=f"已检索排雷视图 {len(paged)}/{total_cnt} 条（offset={eff_offset}）。",
-            data={"unlocked": True, "access_tier": tier, "total_count": total_cnt, "offset": eff_offset, "limit": eff_limit, "cards": paged},
+            next_step_guidance=f"已检索排雷视图 {len(paged)}/{len(cards)} 条（offset={eff_offset}）。",
+            data={"unlocked": True, "access_tier": tier, "total_count": len(cards), "offset": eff_offset, "limit": eff_limit, "cards": paged},
         )
 
     if scope_u in ("EXTERNAL_R", "ALL"):
@@ -281,8 +294,8 @@ def tool_query_library_catalog(
     if scope_u in ("INTERNAL_L3", "INTERNAL_L2", "ALL"):
         if tier == "TIER_0":
             if scope_u in ("INTERNAL_L3", "INTERNAL_L2"):
-                raise FailClosedError(ERR_LOCKED, "0-37% 净室独思期物理锁定内藏 L3/L2，完成 37% 伴随元反思后立即可读")
-            warnings.append("当前处于 0-37% 独思净室期（TIER_0），本次仅返回左翼外藏 [R###]；完成 37% 元反思后将解锁内藏 L3/L2。")
+                raise FailClosedError(ERR_LOCKED, "0–37% 净室独思期物理锁定内藏 L3/L2，完成 37% 陪伴元反思后立即可读")
+            warnings.append("当前处于 0–37% 独思净室期（TIER_0），本次仅返回左翼外藏 [R###]；完成 37% 反思后将解锁内藏书架。")
         else:
             ltypes: list[str] = []
             if scope_u in ("INTERNAL_L3", "ALL"):
@@ -290,12 +303,10 @@ def tool_query_library_catalog(
                     ltypes.append("L3_VERIFIED")
             if scope_u in ("INTERNAL_L2", "ALL") and allow_l2:
                 ltypes.append("L2_FAILURE_RECORD")
-
             if tier in ("TIER_1", "TIER_2_SYN"):
                 warnings.append(
                     f"当前查馆层级 {tier}：已自动过滤外树正向 L3（仅放行允许学派树 {sorted(allowed_l3_fams or set())} 的 L3 与全院 L2 避坑雷达）。"
                 )
-
             if ltypes:
                 ph = ",".join("?" for _ in ltypes)
                 fts_clause = (
@@ -303,19 +314,13 @@ def tool_query_library_catalog(
                     if fts_q
                     else ""
                 )
-                addenda_counts = {
-                    str(ar["parent_entry_id"]): int(ar["cnt"] or 0)
-                    for ar in conn.execute(
-                        "SELECT parent_entry_id, COUNT(*) AS cnt FROM internal_research_ledger WHERE parent_entry_id IS NOT NULL AND is_active = 1 GROUP BY parent_entry_id"
-                    ).fetchall()
-                }
                 rows = conn.execute(
                     f"""
                     SELECT c.*, l.l2_category
                     FROM v_library_mini_papers_catalog c JOIN internal_research_ledger l ON l.entry_id = c.entry_id
                     WHERE c.ledger_type IN ({ph}) AND (? = 'ALL' OR c.question_id = ?) {fts_clause}
                     ORDER BY
-                        CASE WHEN c.entry_tier = 'CORE' THEN 0 WHEN c.entry_tier = 'ADDENDUM' THEN 1 ELSE 2 END ASC,
+                        CASE WHEN c.entry_tier = 'CORE' THEN 0 ELSE 1 END ASC,
                         COALESCE(c.significance_score, 5) DESC,
                         COALESCE(c.overall_score, 5.0) DESC, c.created_at DESC, c.entry_id
                     """,
@@ -328,9 +333,7 @@ def tool_query_library_catalog(
                     etier = str(r["entry_tier"] or "CORE").upper()
                     is_superseded = etier == "SUPERSEDED" or bool(str(r["superseded_by_entry_id"] or "").strip())
                     if str(r["ledger_type"]) == "L3_VERIFIED":
-                        if is_superseded and not include_superseded and et_filter != "ALL":
-                            continue
-                        if et_filter == "CORE_ONLY" and etier != "CORE":
+                        if is_superseded and not include_sup:
                             continue
                         if not allow_all_l3:
                             is_pos = str(r["l3_entry_kind"] or "POS_THEOREM") == "POS_THEOREM"
@@ -344,10 +347,7 @@ def tool_query_library_catalog(
                             "l3_entry_kind": r["l3_entry_kind"],
                             "goal_coverage": r["goal_coverage"],
                             "entry_tier": etier,
-                            "parent_entry_id": r["parent_entry_id"],
                             "superseded_by_entry_id": r["superseded_by_entry_id"],
-                            "addendum_count": addenda_counts.get(eid, 0),
-                            "publish_tier": r["publish_tier"],
                             "verified_spec_revision": int(r["verified_spec_revision"] or 0),
                             "l2_category": r["l2_category"],
                             "title": str(r["title"])[:110],
@@ -356,11 +356,9 @@ def tool_query_library_catalog(
                             "has_capsule": bool(str(r["capsule_dir_abs_path"] or "").strip()),
                             "has_capsule_api": bool(r["has_capsule_api"]),
                             "overall_score": r["overall_score"],
-                            "is_marginal": bool(r["is_marginal"]),
                         }
                     )
 
-    total_cnt = len(cards)
     paged = cards[eff_offset : eff_offset + eff_limit]
     return build_tool_receipt(
         conn=conn,
@@ -368,9 +366,19 @@ def tool_query_library_catalog(
         question_id=question_id,
         node_id=node_id or None,
         warnings=warnings,
-        next_step_guidance=f"共匹配 {total_cnt} 张目录卡，当前返回 {len(paged)} 张（offset={eff_offset}, limit={eff_limit}, 层级={tier}）；选定条目调 get_library_entry 拉取全文、API 卡或挂载胶囊。",
-        data={"unlocked": tier != "TIER_0", "access_tier": tier, "total_count": total_cnt, "offset": eff_offset, "limit": eff_limit, "cards": paged},
+        next_step_guidance=(
+            f"共匹配 {len(cards)} 张目录卡，当前返回 {len(paged)} 张（offset={eff_offset}, limit={eff_limit}, 层级={tier}, "
+            f"include_superseded={include_sup}）；选定条目调 get_library_entry 拉取 API 卡、全文或挂载胶囊。"
+        ),
+        data={"unlocked": tier != "TIER_0", "access_tier": tier, "total_count": len(cards), "offset": eff_offset, "limit": eff_limit, "cards": paged},
     )
+
+
+def _capsule_file_list(capsule_manifest: dict[str, Any], limit: int = 24) -> list[str]:
+    files = capsule_manifest.get("files") if isinstance(capsule_manifest, dict) else None
+    if not isinstance(files, list):
+        return []
+    return [str(f.get("rel_path") or "") for f in files if isinstance(f, dict)][:limit]
 
 
 def tool_get_library_entry(
@@ -381,40 +389,47 @@ def tool_get_library_entry(
     node_id: str = "",
     review_id: str = "",
     conference_id: str = "",
+    detail_level: str = "",
     attachment_rel_path: str = "",
     mount_to_worktree: bool = False,
     workspace_root: str = "",
 ) -> dict[str, Any]:
-    """L2 单点精读：支持 INST:<id> 仪器使用手册（0% 全开放）、[R###] 外藏卡、L3/L2 全文及胶囊挂载。"""
+    """馆藏单点精读/挂载：支持 INST:<id> 仪器手册、[R###] 外藏卡与 L3/L2 条目，detail_level 控制轻量或全文。"""
     _ = workspace_root
     enforce_role_tool_permission(
-        conn,
-        caller_role,
-        "get_library_entry",
-        session_id=session_id,
-        node_id=node_id or None,
+        conn, caller_role, "get_library_entry", session_id=session_id, node_id=node_id or None
     )
     eid_clean = str(entry_id or "").strip()
+    detail = str(detail_level or "").strip().lower()
+    if detail and detail not in ALLOWED_LIBRARY_DETAIL_LEVELS:
+        raise FailClosedError(
+            ERR_INVALID_INPUT,
+            f"非法 detail_level={detail_level!r}，仅允许 {sorted(ALLOWED_LIBRARY_DETAIL_LEVELS)} 或空字符串",
+        )
 
-    # 1. 活跃科研仪器使用手册（INST:<instrument_id>）：全角色 0% 起无锁秒查！
     if eid_clean.upper().startswith("INST:"):
         inst_id = eid_clean.split(":", 1)[1].strip()
         inst = conn.execute(
-            "SELECT * FROM instruments WHERE instrument_id = ? AND is_active = 1 ORDER BY version DESC LIMIT 1",
+            "SELECT * FROM instruments WHERE instrument_id = ? ORDER BY is_active DESC, version DESC LIMIT 1",
             (inst_id,),
         ).fetchone()
         if inst is None:
-            raise FailClosedError(ERR_NOT_FOUND, f"活跃科研仪器 {inst_id!r} 不存在")
+            raise FailClosedError(ERR_NOT_FOUND, f"科研仪器 {inst_id!r} 不存在")
         try:
             def_spec = json.loads(inst["default_spec_json"] or "{}")
         except Exception:
             def_spec = {}
+        active_flag = bool(int(inst["is_active"] or 0))
         return build_tool_receipt(
             conn=conn,
             tool_name="get_library_entry",
             question_id=str(inst["question_id"]),
             node_id=node_id or None,
-            next_step_guidance=f"已拉取仪器 {inst_id} v{inst['version']} ({inst['instrument_role']}) 的《仪器使用手册》与默认规格。",
+            next_step_guidance=(
+                f"已拉取仪器 {inst_id} v{inst['version']} ({inst['instrument_role']}"
+                + ("" if active_flag else " · 已退役归档")
+                + ") 的《仪器使用手册》与默认规格。"
+            ),
             data={
                 "wing": "INSTRUMENT_MANUAL",
                 "entry": {
@@ -425,6 +440,7 @@ def tool_get_library_entry(
                     "instrument_role": str(inst["instrument_role"]),
                     "artifact_schema": str(inst["artifact_schema"] or "python_run"),
                     "health_status": str(inst["health_status"]),
+                    "is_active": active_flag,
                     "purpose_one_liner": str(inst["purpose_one_liner"] or ""),
                     "usage_manual_md": str(inst["usage_manual_md"] or ""),
                     "default_spec": def_spec,
@@ -434,13 +450,9 @@ def tool_get_library_entry(
 
     node = _fetch_node_if_needed(conn, caller_role, node_id)
     access = resolve_library_access_tier(
-        conn,
-        caller_role=caller_role,
-        node_row=node,
-        conference_id=conference_id,
-        review_id=review_id,
+        conn, caller_role=caller_role, node_row=node, conference_id=conference_id, review_id=review_id
     )
-    tier = access["tier"]
+    tier = str(access["tier"])
     fact_source = str(node_id or review_id or conference_id or session_id or caller_role)
 
     ext = conn.execute("SELECT * FROM external_literature_cards WHERE ref_id = ?", (eid_clean,)).fetchone()
@@ -459,115 +471,146 @@ def tool_get_library_entry(
             tool_name="get_library_entry",
             question_id=str(ext["question_id"]),
             node_id=node_id or None,
-            next_step_guidance=f"已拉取外藏参考卡 {eid_clean}（若 read_depth='abstract_only' 需要全文公式，可调 request_literature_survey 传 deepen_ref_id={eid_clean!r} 定向深化）。",
+            next_step_guidance=(
+                f"已拉取外藏参考卡 {eid_clean}（若 read_depth='abstract_only' 需要全文公式，"
+                f"可调 request_literature_survey 传 deepen_ref_id={eid_clean!r} 定向深化）。"
+            ),
             data={"wing": "EXTERNAL_R", "access_tier": tier, "entry": dict(ext)},
         )
 
     led = conn.execute("SELECT * FROM internal_research_ledger WHERE entry_id = ?", (eid_clean,)).fetchone()
-    if led is not None:
-        if tier == "TIER_0":
-            raise FailClosedError(ERR_LOCKED, f"0-37% 独思期（TIER_0）物理锁定内藏条目 {eid_clean!r}，完成 37% 反思后开放")
-        if str(led["ledger_type"]) == "L3_VERIFIED" and not access["allow_all_l3"]:
-            is_pos = str(led["l3_entry_kind"] or "POS_THEOREM") == "POS_THEOREM"
-            allowed_fams = access["allowed_l3_family_ids"] or set()
-            if is_pos and str(led["author_family_id"] or "") not in allowed_fams:
-                raise FailClosedError(
-                    ERR_LOCKED,
-                    f"查馆隔离拦截（{tier}）：条目 {eid_clean!r} 隶属他树 {led['author_family_id']!r}，当前仅允许读取 {sorted(allowed_fams)} 的正向 L3 胶囊与全院 L2 避坑记录！",
-                )
+    if led is None:
+        raise FailClosedError(ERR_NOT_FOUND, f"图书馆条目 {eid_clean!r} 不存在")
+    if tier == "TIER_0":
+        raise FailClosedError(ERR_LOCKED, f"0–37% 独思期（TIER_0）物理锁定内藏条目 {eid_clean!r}，完成 37% 反思后开放")
+    if str(led["ledger_type"]) == "L3_VERIFIED" and not access["allow_all_l3"]:
+        is_pos = str(led["l3_entry_kind"] or "POS_THEOREM") == "POS_THEOREM"
+        allowed_fams = access["allowed_l3_family_ids"] or set()
+        if is_pos and str(led["author_family_id"] or "") not in allowed_fams:
+            raise FailClosedError(
+                ERR_LOCKED,
+                f"查馆隔离拦截（{tier}）：条目 {eid_clean!r} 隶属他树 {led['author_family_id']!r}，"
+                f"当前仅允许读取 {sorted(allowed_fams)} 的正向 L3 胶囊与全院 L2 避坑记录！",
+            )
 
-        capsule_dir = str(led["capsule_dir_abs_path"] or "").strip() if "capsule_dir_abs_path" in led.keys() else ""
-        capsule_manifest: dict[str, Any] = {}
-        if "capsule_manifest_json" in led.keys() and led["capsule_manifest_json"]:
-            try:
-                capsule_manifest = json.loads(led["capsule_manifest_json"] or "{}")
-            except Exception:
-                capsule_manifest = {}
+    capsule_dir = str(led["capsule_dir_abs_path"] or "").strip()
+    capsule_manifest: dict[str, Any] = {}
+    if led["capsule_manifest_json"]:
+        try:
+            capsule_manifest = json.loads(led["capsule_manifest_json"] or "{}")
+        except Exception:
+            capsule_manifest = {}
 
-        attachment_data: dict[str, Any] | None = None
-        if str(attachment_rel_path or "").strip():
-            attachment_data = read_capsule_attachment(capsule_dir, attachment_rel_path)
+    attachment_data: dict[str, Any] | None = None
+    if str(attachment_rel_path or "").strip():
+        attachment_data = read_capsule_attachment(capsule_dir, attachment_rel_path)
 
-        mount_data: dict[str, Any] | None = None
-        if bool(mount_to_worktree):
-            if caller_role != "explorer" or node is None:
-                raise FailClosedError(ERR_AUTH, "仅 explorer 可使用 mount_to_worktree=True 将胶囊只读挂载至自身工作树")
-            mount_data = mount_capsule_to_worktree(capsule_dir, str(node["worktree_abs_path"]), eid_clean)
+    mount_data: dict[str, Any] | None = None
+    if bool(mount_to_worktree):
+        if caller_role != "explorer" or node is None:
+            raise FailClosedError(ERR_AUTH, "仅 explorer 可使用 mount_to_worktree=True 将胶囊只读挂载至自身工作树")
+        mount_data = mount_capsule_to_worktree(capsule_dir, str(node["worktree_abs_path"]), eid_clean)
 
-        with rw_immediate_tx(conn):
+    with rw_immediate_tx(conn):
+        record_fact_edge(
+            conn,
+            source_id=fact_source,
+            target_id=eid_clean,
+            edge_type="READ",
+            session_id=session_id,
+            metadata={
+                "role": caller_role,
+                "conference_id": conference_id,
+                "review_id": review_id,
+                "attachment_rel_path": str(attachment_rel_path or ""),
+                "detail_level": detail,
+            },
+        )
+        if mount_data is not None and node is not None:
             record_fact_edge(
                 conn,
-                source_id=fact_source,
+                source_id=str(node["node_id"]),
                 target_id=eid_clean,
-                edge_type="READ",
+                edge_type="MOUNTED_CAPSULE",
                 session_id=session_id,
-                metadata={
-                    "role": caller_role,
-                    "conference_id": conference_id,
-                    "review_id": review_id,
-                    "attachment_rel_path": str(attachment_rel_path or ""),
-                },
+                metadata={"mounted_rel_dir": mount_data["mounted_rel_dir"]},
             )
-            if mount_data is not None:
-                record_fact_edge(
-                    conn,
-                    source_id=str(node["node_id"]),
-                    target_id=eid_clean,
-                    edge_type="MOUNTED_CAPSULE",
-                    session_id=session_id,
-                    metadata={"mounted_rel_dir": mount_data["mounted_rel_dir"]},
-                )
 
-        observations = [
-            dict(row)
-            for row in conn.execute(
-                """
-                SELECT obs_id, instrument_id, instrument_version, tier, obs_status, tracks_json, details_text
-                FROM observations WHERE obs_id IN (SELECT value FROM json_each(?)) ORDER BY obs_id
-                """,
-                (led["bound_obs_ids_json"],),
-            )
-        ]
-        addenda = [
-            dict(ar)
-            for ar in conn.execute(
-                """
-                SELECT entry_id, title, abstract_md, created_at
-                FROM internal_research_ledger
-                WHERE parent_entry_id = ? AND is_active = 1
-                ORDER BY created_at ASC
-                """,
-                (eid_clean,),
-            ).fetchall()
-        ]
-        guidance = f"已拉取内藏 {led['ledger_type']} 条目 {eid_clean}（entry_tier={led['entry_tier'] or 'CORE'}, 层级 {tier}）"
-        if led["superseded_by_entry_id"]:
-            guidance += f"【注意：本条目已被新版 {led['superseded_by_entry_id']} 取代】"
-        if attachment_data is not None:
-            guidance += f" 及附件 `{attachment_data['attachment_rel_path']}`"
-        if mount_data is not None:
-            guidance += f"，并只读挂载整颗胶囊至 `{mount_data['mounted_rel_dir']}`（已写 MOUNTED_CAPSULE 边）"
+    # 轻量摘要通道（修 B-08）：挂载或显式 summary_and_api 时只给摘要、成立域、API 卡与胶囊文件清单，严控 < 3 KB
+    light_mode = detail == "summary_and_api" or (detail == "" and bool(mount_to_worktree))
+    if light_mode:
+        summary = {
+            "entry_id": eid_clean,
+            "ledger_type": str(led["ledger_type"]),
+            "entry_tier": str(led["entry_tier"] or "CORE"),
+            "l3_entry_kind": led["l3_entry_kind"],
+            "l2_category": led["l2_category"],
+            "goal_coverage": led["goal_coverage"],
+            "title": str(led["title"])[:160],
+            "abstract_md": str(led["abstract_md"] or "")[:600],
+            "exact_verified_scope_md": str(led["exact_verified_scope_md"] or "")[:400],
+            "exact_refuted_scope_md": str(led["exact_refuted_scope_md"] or "")[:400],
+            "capsule_api_md": str(led["capsule_api_md"] or ""),
+            "capsule_files": _capsule_file_list(capsule_manifest),
+            "body_omitted": True,
+            "body_full_chars": len(str(led["body_proof_or_code_md"] or "")),
+        }
+        summary, size = _trim_to_bytes(summary, _SUMMARY_MAX_BYTES, shrink_key="capsule_api_md")
+        guidance = (
+            f"已返回内藏 {led['ledger_type']} 条目 {eid_clean} 的轻量摘要与精确成立域（{size} 字节 < 3 KB，未倾倒正文）"
+            + (f"，并只读挂载整颗胶囊至 `{mount_data['mounted_rel_dir']}`（已写 MOUNTED_CAPSULE 边）" if mount_data else "")
+            + "。需要完整证明正文请传 detail_level='full' 单读。"
+        )
         return build_tool_receipt(
             conn=conn,
             tool_name="get_library_entry",
             question_id=str(led["question_id"]),
             node_id=node_id or None,
-            next_step_guidance=guidance + "。",
+            next_step_guidance=guidance,
             data={
                 "wing": str(led["ledger_type"]),
                 "access_tier": tier,
-                "entry": dict(led),
-                "capsule_api_md": str(led["capsule_api_md"] or ""),
-                "addenda": addenda,
-                "observations": observations,
-                "capsule_manifest": capsule_manifest,
+                "detail_level": "summary_and_api",
+                "summary": summary,
+                "summary_bytes": size,
+                "capsule_manifest_files": _capsule_file_list(capsule_manifest, limit=64),
                 "attachment": attachment_data,
                 "mounted_capsule": mount_data,
             },
         )
 
-    raise FailClosedError(ERR_NOT_FOUND, f"图书馆条目 {eid_clean!r} 不存在")
-
+    observations = [
+        dict(row)
+        for row in conn.execute(
+            "SELECT obs_id, instrument_id, instrument_version, tier, obs_status, tracks_json, details_text FROM observations WHERE obs_id IN (SELECT value FROM json_each(?)) ORDER BY obs_id",
+            (led["bound_obs_ids_json"],),
+        )
+    ]
+    guidance = f"已拉取内藏 {led['ledger_type']} 条目 {eid_clean}（entry_tier={led['entry_tier'] or 'CORE'}, 层级 {tier}）"
+    if led["superseded_by_entry_id"]:
+        guidance += f"【注意：本条目已被新版 {led['superseded_by_entry_id']} 取代】"
+    if attachment_data is not None:
+        guidance += f" 及附件 `{attachment_data['attachment_rel_path']}`"
+    if mount_data is not None:
+        guidance += f"，并只读挂载整颗胶囊至 `{mount_data['mounted_rel_dir']}`（已写 MOUNTED_CAPSULE 边）"
+    return build_tool_receipt(
+        conn=conn,
+        tool_name="get_library_entry",
+        question_id=str(led["question_id"]),
+        node_id=node_id or None,
+        next_step_guidance=guidance + "。",
+        data={
+            "wing": str(led["ledger_type"]),
+            "access_tier": tier,
+            "detail_level": "full",
+            "entry": dict(led),
+            "capsule_api_md": str(led["capsule_api_md"] or ""),
+            "observations": observations,
+            "capsule_manifest": capsule_manifest,
+            "attachment": attachment_data,
+            "mounted_capsule": mount_data,
+        },
+    )
 
 def tool_request_literature_survey(
     conn: sqlite3.Connection,
@@ -582,11 +625,7 @@ def tool_request_literature_survey(
     """委托对外采编员 external_surveyor 检索外部文献或定向深化已有 [R###]（内置院内敏感标识硬脱敏校验）。"""
     nid_clean = str(node_id or "").strip()
     enforce_role_tool_permission(
-        conn,
-        caller_role,
-        "request_literature_survey",
-        session_id=session_id,
-        node_id=nid_clean or None,
+        conn, caller_role, "request_literature_survey", session_id=session_id, node_id=nid_clean or None
     )
     tq = str(topic_query or "").strip()
     rsn = str(reason or "").strip()
@@ -614,8 +653,7 @@ def tool_request_literature_survey(
 
     dref = str(deepen_ref_id or "").strip() or None
     if dref:
-        ext_exists = conn.execute("SELECT 1 FROM external_literature_cards WHERE ref_id = ?", (dref,)).fetchone()
-        if ext_exists is None:
+        if conn.execute("SELECT 1 FROM external_literature_cards WHERE ref_id = ?", (dref,)).fetchone() is None:
             raise FailClosedError(ERR_NOT_FOUND, f"待深化外藏卡 {dref!r} 不存在")
 
     req_id = next_prefixed_id(conn, "survey_requests", "req_id", "sreq_")
@@ -638,234 +676,87 @@ def tool_request_literature_survey(
     )
 
 
-def tool_read_lineage_graph(
+def tool_pull_lineage(
     conn: sqlite3.Connection,
+    workspace_root: str,
     caller_role: str,
     session_id: str,
     node_id: str,
+    mode: str = "tree",
     family_id: str = "",
-    branch_id: str = "",
     target_node_id: str | None = None,
-    view: str = "tree",
-    cluster_tag: str = "",
-    limit: int = 12,
-    offset: int = 0,
+    topic: str = "",
+    rel_paths: list[str] | None = None,
+    copy_to_local_tools: bool = False,
+    limit: int = 20,
 ) -> dict[str, Any]:
-    """v0.3.4：L0 精简谱系拓扑 + 自适应二层禁区索引（<=4KB）；特许合体节点只读双亲谱系与禁区；单节点详情走 target_node_id L2 精读。"""
-    enforce_role_tool_permission(conn, caller_role, "read_lineage_graph", session_id=session_id, node_id=node_id)
-    node = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()
-    if node is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"节点 {node_id!r} 不存在")
-
-    access = resolve_library_access_tier(conn, caller_role=caller_role, node_row=node)
-    donor_fams: set[str] = access.get("allowed_donor_family_ids") or set()
-
-    node_fam = str(node["family_id"] or "").strip()
-    node_branch = str(node["branch_id"] or "").strip()
-    req_fam = str(family_id or "").strip()
-    req_branch = str(branch_id or "").strip()
-    allowed_read_fams = ({node_fam} if node_fam else set()) | set(donor_fams)
-
-    if req_fam and allowed_read_fams and req_fam not in allowed_read_fams:
-        raise FailClosedError(
-            ERR_AUTH,
-            f"学派树物理隔离拦截：节点 {node_id!r} 仅允许读取自身或合法双亲学派树 {sorted(allowed_read_fams)}，严禁跨树偷读 {req_fam!r}！",
+    """两层干净学派演化树 Pull：tree / readme / filter / checkout（检出干净资产并记 FACT_LOG 事实边）。"""
+    enforce_role_tool_permission(conn, caller_role, "pull_lineage", session_id=session_id, node_id=node_id)
+    res = execute_pull_lineage(
+        conn,
+        workspace_root=workspace_root,
+        caller_role=caller_role,
+        node_id=node_id,
+        mode=mode,
+        family_id=family_id,
+        target_node_id=target_node_id,
+        topic=topic,
+        rel_paths=rel_paths,
+        copy_to_local_tools=copy_to_local_tools,
+        limit=limit,
+    )
+    mode_l = str(mode or "tree").strip().lower()
+    if mode_l == "checkout":
+        checked = list(res.get("checked_out_files") or [])
+        with rw_immediate_tx(conn):
+            for rel in checked[:64]:
+                record_fact_edge(
+                    conn,
+                    source_id=node_id,
+                    target_id=str(res.get("target_node_id") or ""),
+                    edge_type="MOUNTED_CAPSULE",
+                    session_id=session_id,
+                    metadata={"mode": "checkout", "rel_path": rel, "is_cross_donor": bool(res.get("is_cross_donor"))},
+                )
+        guidance = (
+            f"已从节点 {res.get('target_node_id')} 检出 {len(checked)} 个干净资产至 `{res.get('mount_dir_rel')}`"
+            "（已写 FACT_LOG 事实边，只读 0o444；如需在本地 tools/ 直接复用请传 copy_to_local_tools=True）。"
         )
-    if req_branch and not node_fam and req_branch != node_branch:
-        raise FailClosedError(
-            ERR_AUTH,
-            f"门派物理隔离拦截：节点 {node_id!r} 隶属分支 {node_branch!r}，严禁跨分支偷读 {req_branch!r}！",
+    elif mode_l == "tree":
+        guidance = (
+            f"已读取学派树 {res.get('family_id')} 的 <4KB 多叉演化树图（节点 {res.get('node_count')} 个，"
+            f"置顶公理 {len(res.get('pinned_axioms') or [])} 条，待挖前沿 {res.get('open_leads_count')} 个）。"
+            "单节点微仓库请用 mode='readme'，按机制筛选请用 mode='filter'。"
         )
-    eff_fam = req_fam if (req_fam and req_fam in allowed_read_fams) else (node_fam or req_fam)
-
-    view_l = str(view or "tree").strip().lower()
-    if view_l not in ("tree", "nodes", "dead_ends"):
-        raise FailClosedError(ERR_INVALID_INPUT, f"非法 view={view!r}，仅允许 'tree' | 'nodes' | 'dead_ends'")
-    eff_limit = max(1, min(30, int(limit or 12)))
-    eff_offset = max(0, int(offset or 0))
-    ctag = str(cluster_tag or "").strip()
-
-    if view_l == "dead_ends":
-        ctag_sql = " AND COALESCE(NULLIF(TRIM(cluster_tag), ''), 'general') = ?" if ctag else ""
-        ctag_args: tuple[Any, ...] = (ctag,) if ctag else ()
-        if eff_fam:
-            all_de = [
-                dict(r)
-                for r in conn.execute(
-                    f"""
-                    SELECT dead_end_id, family_id, node_id, COALESCE(NULLIF(TRIM(cluster_tag), ''), 'general') AS cluster_tag,
-                           category, scope_condition_md, failure_mechanism_md, bound_obs_id, created_at
-                    FROM lineage_dead_ends
-                    WHERE (family_id = ? OR (COALESCE(family_id, '') = '' AND branch_id = ?)){ctag_sql}
-                    ORDER BY created_at DESC
-                    """,
-                    (eff_fam, node_branch, *ctag_args),
-                ).fetchall()
-            ]
-        else:
-            all_de = [
-                dict(r)
-                for r in conn.execute(
-                    f"""
-                    SELECT dead_end_id, family_id, node_id, COALESCE(NULLIF(TRIM(cluster_tag), ''), 'general') AS cluster_tag,
-                           category, scope_condition_md, failure_mechanism_md, bound_obs_id, created_at
-                    FROM lineage_dead_ends WHERE branch_id = ?{ctag_sql} ORDER BY created_at DESC
-                    """,
-                    (node_branch, *ctag_args),
-                ).fetchall()
-            ]
-        paged_de = all_de[eff_offset : eff_offset + eff_limit]
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="read_lineage_graph",
-            question_id=str(node["question_id"]),
-            node_id=node_id,
-            next_step_guidance=f"已拉取学派树 {eff_fam or node_branch} 禁区明细 {len(paged_de)}/{len(all_de)} 条" + (f"（簇={ctag}）" if ctag else "") + "。",
-            data={
-                "view": "dead_ends",
-                "family_id": eff_fam,
-                "branch_id": node_branch,
-                "cluster_tag": ctag or None,
-                "total_count": len(all_de),
-                "offset": eff_offset,
-                "limit": eff_limit,
-                "dead_ends": paged_de,
-            },
+    elif mode_l == "readme":
+        repo = res.get("repository") or {}
+        guidance = (
+            f"已返回节点 {repo.get('node_id')} 的干净微仓库主页（徽章 {repo.get('badge')}）；"
+            "如需复用其代码资产请用 mode='checkout'。"
         )
-
-    if target_node_id:
-        tgt = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (target_node_id,)).fetchone()
-        if tgt is None:
-            raise FailClosedError(ERR_NOT_FOUND, f"目标谱系节点 {target_node_id!r} 不存在")
-        tgt_fam = str(tgt["family_id"] or "").strip()
-        if allowed_read_fams:
-            if tgt_fam not in allowed_read_fams:
-                raise FailClosedError(ERR_AUTH, f"学派树物理隔离拦截：目标节点 {target_node_id!r} 不属于允许读取的学派树 {sorted(allowed_read_fams)}")
-        elif str(tgt["branch_id"]) != node_branch:
-            raise FailClosedError(ERR_AUTH, f"门派物理隔离拦截：目标节点 {target_node_id!r} 不属于本分支 {node_branch!r}")
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="read_lineage_graph",
-            question_id=str(node["question_id"]),
-            node_id=node_id,
-            next_step_guidance=f"已按 L2 单点精读拉取节点 {target_node_id} 完整记录（含 column_a_facts_md 与 will_md）。",
-            data={"view": view_l, "family_id": tgt_fam or eff_fam, "node": dict(tgt)},
-        )
-
-    # L0 树拓扑骨架：物理剔除 column_a_facts_md / will_md 大字段，附带自适应二层禁区索引，确保 < 4KB
-    if eff_fam:
-        raw_nodes = conn.execute(
-            """
-            SELECT node_id, branch_id, parent_node_id, generation, node_status, control_state,
-                   evidence_grade, mechanism_summary, active_claim_md, intra_merge_node_ids_json,
-                   is_pruned, created_at
-            FROM lineage_nodes
-            WHERE family_id = ?
-            ORDER BY generation ASC, created_at ASC
-            """,
-            (eff_fam,),
-        ).fetchall()
-        fam_row = conn.execute(
-            "SELECT family_id, question_id, mechanism_signature, declared_mechanism_signature_md, family_status, slot_quota, donor_family_ids_json FROM method_families WHERE family_id = ?",
-            (eff_fam,),
-        ).fetchone()
-        open_leads = [
-            {
-                "lead_id": str(r["lead_id"]),
-                "lead_kind": str(r["lead_kind"]),
-                "anchor_node_id": r["anchor_node_id"],
-                "goal_preview": str(r["goal_md"] or "")[:95],
-                "priority": int(r["priority"] or 0),
-                "status": str(r["status"]),
-                "claimed_by_node_id": r["claimed_by_node_id"],
-            }
-            for r in conn.execute(
-                """
-                SELECT lead_id, lead_kind, anchor_node_id, goal_md, priority, status, claimed_by_node_id
-                FROM tree_frontier_leads
-                WHERE family_id = ? AND status IN ('OPEN', 'CLAIMED')
-                ORDER BY priority DESC, created_at ASC LIMIT 5
-                """,
-                (eff_fam,),
-            ).fetchall()
-        ]
-        node_ids = [str(n["node_id"]) for n in raw_nodes]
-        intra_edges: list[dict[str, Any]] = []
-        if node_ids:
-            ph = ",".join("?" for _ in node_ids)
-            intra_edges = [
-                dict(r)
-                for r in conn.execute(
-                    f"""
-                    SELECT edge_id, source_id, target_id, edge_type, created_at
-                    FROM epistemic_edges
-                    WHERE edge_type = 'INTRA_TREE_MERGE' AND source_id IN ({ph})
-                    """,
-                    tuple(node_ids),
-                ).fetchall()
-            ]
     else:
-        raw_nodes = conn.execute(
-            """
-            SELECT node_id, branch_id, parent_node_id, generation, node_status, control_state,
-                   evidence_grade, mechanism_summary, active_claim_md, intra_merge_node_ids_json,
-                   is_pruned, created_at
-            FROM lineage_nodes
-            WHERE branch_id = ?
-            ORDER BY generation ASC, created_at ASC
-            """,
-            (node_branch,),
-        ).fetchall()
-        fam_row = None
-        open_leads = []
-        intra_edges = []
-
-    nodes = [
-        {
-            "node_id": str(n["node_id"]),
-            "parent_node_id": n["parent_node_id"],
-            "generation": int(n["generation"] or 0),
-            "node_status": str(n["node_status"]),
-            "evidence_grade": n["evidence_grade"],
-            "mechanism_summary": str(n["mechanism_summary"] or "")[:95],
-            "active_claim_md": str(n["active_claim_md"] or "")[:85],
-            "is_pruned": bool(n["is_pruned"]),
-        }
-        for n in raw_nodes[-16:]
-    ]
-    sibling_claims = [
-        {
-            "node_id": str(n["node_id"]),
-            "parent_node_id": n["parent_node_id"],
-            "active_claim_md": str(n["active_claim_md"] or "")[:85],
-        }
-        for n in raw_nodes
-        if str(n["node_status"]) in ("EXPLORING", "ACTIVE_REVISING") and str(n["node_id"]) != str(node_id)
-    ]
-    taboo_index = build_adaptive_taboo_view(conn, family_id=eff_fam, branch_id=node_branch)
-
+        guidance = (
+            f"已在学派树 {res.get('family_id')} 内按主题 {topic!r} 匹配 "
+            f"{len(res.get('matched_nodes') or [])} 个节点与 {len(res.get('matched_dead_ends') or [])} 条禁区记录。"
+        )
+    with rw_immediate_tx(conn):
+        record_fact_edge(
+            conn,
+            source_id=node_id,
+            target_id=f"pull_lineage:{mode_l}",
+            edge_type="USED_TOOL",
+            session_id=session_id,
+            metadata={"mode": mode_l, "family_id": res.get("family_id") or family_id},
+        )
     return build_tool_receipt(
         conn=conn,
-        tool_name="read_lineage_graph",
-        question_id=str(node["question_id"]),
-        node_id=node_id,
-        next_step_guidance=(
-            f"已读取学派树 {eff_fam or node_branch} L0 拓扑骨架（节点={len(raw_nodes)}，在途占坑={len(sibling_claims)}，前沿={len(open_leads)}，禁区模式={taboo_index['mode']} 共 {taboo_index['total_count']} 条）。"
-            " 单节点完整事实与遗嘱请传 target_node_id 精读；展开禁区簇请传 view='dead_ends', cluster_tag='...'。"
+        tool_name="pull_lineage",
+        question_id=str(
+            (conn.execute("SELECT question_id FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone() or {"question_id": "ALL"})["question_id"]
         ),
-        data={
-            "view": view_l,
-            "family_id": eff_fam,
-            "branch_id": node_branch,
-            "allowed_donor_family_ids": sorted(donor_fams),
-            "family_meta": dict(fam_row) if fam_row else None,
-            "total_nodes_count": len(raw_nodes),
-            "nodes": nodes,
-            "sibling_active_claims": sibling_claims,
-            "frontier_leads": open_leads,
-            "adaptive_taboo_index": taboo_index,
-            "intra_tree_merge_edges": intra_edges,
-        },
+        node_id=node_id,
+        next_step_guidance=guidance,
+        data=res,
     )
 
 

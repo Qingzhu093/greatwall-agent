@@ -192,10 +192,9 @@ def _stage_parent_baseline_and_diff(
     sandbox_dir: Path,
     staged_files: list[str],
 ) -> None:
-    """对增量扩充（ADDENDUM）、替代旧版（SUPERSEDES）或退修重投（revises_review_id）手稿，只读挂载母本并生成精确 Diff 摘要。"""
+    """对替代旧版（SUPERSEDES）或退修重投（revises_review_id）手稿，只读挂载母本并生成精确 Diff 摘要。"""
     import difflib
 
-    parent_eid = str(rev["declared_parent_entry_id"] or "").strip() if "declared_parent_entry_id" in rev.keys() else ""
     sup_ids: list[str] = []
     if "declared_supersedes_json" in rev.keys() and rev["declared_supersedes_json"]:
         try:
@@ -204,7 +203,7 @@ def _stage_parent_baseline_and_diff(
             sup_ids = []
     revises_rid = str(rev["revises_review_id"] or "").strip() if "revises_review_id" in rev.keys() else ""
 
-    anchor_eid = parent_eid or (sup_ids[0] if sup_ids else "")
+    anchor_eid = sup_ids[0] if sup_ids else ""
     baseline_title = ""
     baseline_text = ""
     baseline_dir: Path | None = None
@@ -262,9 +261,8 @@ def _stage_parent_baseline_and_diff(
     inc_md = (
         f"# 增量审稿对照摘要 (INCREMENTAL_DIFF)\n\n"
         f"- **对照基线**: {baseline_title}\n"
-        f"- **声明挂载母本 (`parent_entry_id`)**: `{parent_eid or 'None'}`\n"
         f"- **声明取代旧条目 (`supersedes`)**: `{sup_ids}`\n"
-        f"- **审稿指引**: 母本已在馆经过盲审固化，本次请重点核验下方增量修改段与新增实验声称，无需重复重审母本未改部分。\n\n"
+        f"- **审稿指引**: 对照基线已在馆审定或处于前序退修记录，本次请重点核验下方增量修改段与新增实验声称，无需重复重审未改部分。\n\n"
         f"## 论文正文 Unified Diff\n\n```diff\n{diff_preview or '(正文无行级差异)'}\n```\n"
         + (f"\n## 代码快照增量 Diff\n\n{code_diff[:3000]}\n" if code_diff else "")
     )
@@ -439,8 +437,8 @@ def stage_blind_review_sandbox(
     # 5. 【补齐 2】本题活跃公开仪器只读副本 instruments_readonly/（附带 usage_manual_md 使用手册）
     _stage_readonly_instruments(conn, workspace_root, str(rev["question_id"]), submission_dir, sandbox_dir, staged_files)
 
-    # 5b. 【v0.3.4 增量审稿提速】若存在母本 L3（declared_parent_entry_id / declared_supersedes）或退修前序审稿单（revises_review_id），
-    # 自动只读挂载母本至 submission/parent_baseline_readonly/ 并生成 INCREMENTAL_DIFF.md！
+    # 5b. 【增量审稿提速】若存在声明取代的旧版 L3（declared_supersedes）或退修前序审稿单（revises_review_id），
+    # 自动只读挂载基线至 submission/parent_baseline_readonly/ 并生成 INCREMENTAL_DIFF.md！
     _stage_parent_baseline_and_diff(conn, rev, submission_dir, sandbox_dir, staged_files)
 
     # 6. 【补齐 3】COMPOSITE_FULL_GOAL 挂载全部子篇完整不可变胶囊

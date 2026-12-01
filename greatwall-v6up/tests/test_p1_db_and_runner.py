@@ -172,6 +172,8 @@ def evaluate(artifact, spec, tier="official"):
             artifact_schema="python_run",
             plugin_protocol_version="v3",
             default_spec={"public_input": {"min_val": 0.0}},
+            purpose_one_liner="校验候选输出是否满足非负底线阈值。",
+            usage_manual_md="# inst_q1\n输入 cand.py 返回 dict{'val': float}，检查 val >= min_val。",
         )
         self.assertTrue(reg["ok"], reg)
 
@@ -400,6 +402,8 @@ def evaluate(artifact, spec, tier="official"):
                 artifact_schema="python_run",
                 plugin_protocol_version="v3",
                 default_spec={"public_input": {"k": 1}},
+                purpose_one_liner="Q1 评测器：校验候选字典键 a/b 指标。",
+                usage_manual_md="# inst_q1\n接收 run(spec) 返回字典，校验键 a 与 b。",
             )["ok"]
         )
         self.assertTrue(
@@ -415,6 +419,8 @@ def evaluate(artifact, spec, tier="official"):
                 artifact_schema="python_run",
                 plugin_protocol_version="v3",
                 default_spec={"public_input": {"k": 1}},
+                purpose_one_liner="Q2 独立评测器：隔离校验 q2 指标。",
+                usage_manual_md="# inst_q2\n接收 run(spec) 返回字典，校验 q2 键。",
             )["ok"]
         )
 
@@ -452,6 +458,10 @@ def evaluate(artifact, spec, tier="official"):
     return {"status": "OK", "verdict": "PASS", "tracks": {"sum": float(artifact["a"]) + float(artifact["b"])}, "details": "v2"}
 """,
         )
+        tkt_q1 = cp.submit_works_ticket(
+            self.conn, question_id="Q1", ticket_type="INSTRUMENT_ERROR", instrument_id="inst_q1",
+            description="v1 遗漏字段 b 加和，需升版校准并触发离线 Stage B 重评。", source="main_controller",
+        )["ticket_id"]
         up = self._call(
             "upgrade_instrument_with_calibration",
             "works_engineer",
@@ -460,6 +470,9 @@ def evaluate(artifact, spec, tier="official"):
             instrument_id="inst_q1",
             new_instrument_rel_path="evaluators/q1_v2.py",
             calibration_suite_rel_path="evaluators/_hidden_calibrations/cal_q1.json",
+            usage_manual_md="# inst_q1 v2\n接收 run(spec) 返回 dict{'a','b'}，输出 tracks['sum']=a+b，触发 Stage B 离线重评。",
+            resolved_ticket_ids=[tkt_q1],
+            upgrade_summary_md="修复字段 b 加和口径并通过隐藏校准集。",
         )
         self.assertTrue(up["ok"], up)
 
@@ -533,6 +546,8 @@ def evaluate(artifact, spec, tier="official"):
                 artifact_schema="python_run",
                 plugin_protocol_version="v3",
                 default_spec={"public_input": {"k": 1}},
+                purpose_one_liner="重型异步评测器：测试冻结快照与重跑隔离。",
+                usage_manual_md="# inst_h\n接收 run(spec) 返回 dict{'v': int} 并执行 heavy 档位异步评测。",
             )["ok"]
         )
         _write_file(self.wt1 / "tools" / "cfg.py", "VAL = 100\n")
@@ -567,6 +582,10 @@ def evaluate(artifact, spec, tier="official"):
     return {"status": "OK", "verdict": "PASS", "tracks": {"v": artifact["v"], "inst": "v2", "tier": tier}, "details": "v2"}
 """,
         )
+        tkt_h = cp.submit_works_ticket(
+            self.conn, question_id="Q1", ticket_type="INSTRUMENT_ERROR", instrument_id="inst_h",
+            description="重型仪器口径修正升版至 v2。", source="main_controller",
+        )["ticket_id"]
         self.assertTrue(
             self._call(
                 "upgrade_instrument_with_calibration",
@@ -576,6 +595,9 @@ def evaluate(artifact, spec, tier="official"):
                 instrument_id="inst_h",
                 new_instrument_rel_path="evaluators/heavy_v2.py",
                 calibration_suite_rel_path="evaluators/_hidden_calibrations/cal_h.json",
+                usage_manual_md="# inst_h v2\n重型异步仪器 v2 使用手册：接收 dict{'v'}，返回 tracks={'v','inst':'v2','tier'}。",
+                resolved_ticket_ids=[tkt_h],
+                upgrade_summary_md="升版重型异步仪器至 v2 并保持在途冻结快照隔离。",
             )["ok"]
         )
 
@@ -656,6 +678,8 @@ def evaluate(artifact, spec, tier="official"):
             "register_question_instrument", "works_engineer", "register_env",
             question_id="ALL", instrument_id="test_env", instrument_role="ENV",
             instrument_rel_path="evaluators/env.py",
+            purpose_one_liner="通用环境模拟器：校验 ENV 升版必须提供校准集。",
+            usage_manual_md="# test_env\n接收任意候选并返回环境交互收据。",
         )
         self.assertTrue(registered["ok"], registered)
         upgrade = self._call(

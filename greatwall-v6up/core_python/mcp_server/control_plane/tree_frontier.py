@@ -73,8 +73,12 @@ def add_frontier_lead(
     target_review_id: str | None = None,
     requires: list[str] | None = None,
     priority: int = 100,
+    clean_slate: bool = False,
 ) -> dict[str, Any]:
-    """向学派树 `tree_frontier_leads` 写入待挖前沿；伴随自拟普通前沿实行每树 Top-5 有界滚动窗口。"""
+    """向学派树 `tree_frontier_leads` 写入待挖前沿；伴随自拟普通前沿实行每树 Top-5 有界滚动窗口。
+
+    `clean_slate=True` 表示新挖铲子只挂载祖先只读抽屉、不继承桌面杂物（纯净净室开局）。
+    """
     kind_u = str(lead_kind or "EXTEND").strip().upper()
     if kind_u not in ALLOWED_LEAD_KINDS:
         raise FailClosedError(ERR_INVALID_INPUT, f"非法 lead_kind={lead_kind!r}，允许值: {sorted(ALLOWED_LEAD_KINDS)}")
@@ -107,8 +111,8 @@ def add_frontier_lead(
         INSERT INTO tree_frontier_leads(
             lead_id, question_id, family_id, source_node_id, created_by_source,
             lead_kind, anchor_node_id, secondary_node_ids_json, target_review_id, requires_json,
-            goal_md, priority, status, claimed_by_node_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, ?)
+            goal_md, priority, clean_slate, status, claimed_by_node_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, ?)
         """,
         (
             lead_id,
@@ -123,6 +127,7 @@ def add_frontier_lead(
             json.dumps(clean_reqs, ensure_ascii=False),
             clean_goal[:4000],
             int(priority),
+            int(bool(clean_slate)),
             now,
             now,
         ),
@@ -156,6 +161,7 @@ def add_frontier_lead(
         "target_review_id": target_review_id,
         "requires": clean_reqs,
         "priority": int(priority),
+        "clean_slate": bool(clean_slate),
         "status": "OPEN",
     }
 
@@ -234,6 +240,9 @@ def spawn_node_for_frontier_lead(
                 secondary_intra_ids=secondary_intra,
                 cross_donor_ids=cross_donors if next_gen == 1 else [],
                 blueprint_md=blueprint_md,
+                lead_kind=str(lead["lead_kind"]),
+                clean_slate=bool(int(lead["clean_slate"] or 0)),
+                target_review_id=target_rev_id,
             )
 
             conn.execute(
@@ -242,7 +251,7 @@ def spawn_node_for_frontier_lead(
                     node_id, question_id, branch_id, family_id, parent_node_id, generation,
                     branch_kind, protection_generations_left, companion_session_id,
                     secondary_donor_node_id, node_status, control_state, control_generation,
-                    worktree_abs_path, mechanism_summary, evidence_grade,
+                    worktree_abs_path, about_md, evidence_grade,
                     active_claim_md, intra_merge_node_ids_json, requires_json, is_pruned,
                     spec_revision, last_revision_requests_json, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXPLORING', 'AUTO_RUNNING', 1, ?, ?, 'NONE', ?, ?, ?, 0, ?, ?, ?, ?)
@@ -259,7 +268,7 @@ def spawn_node_for_frontier_lead(
                     comp_sid,
                     sec_donor_col,
                     str(wt_dir),
-                    str(fam["mechanism_signature"] or "")[:200],
+                    "",
                     str(lead["goal_md"] or "")[:2000],
                     json.dumps(secondary_intra, ensure_ascii=False),
                     json.dumps(lead_reqs, ensure_ascii=False),
@@ -679,10 +688,83 @@ def propagate_ancestor_invalidation_alerts(
             target_type="NODE",
             target_id=nid,
             target_generation=int(row["control_generation"] or 1),
-            payload={"node_id": nid, "note_md": alert_text, "urgent": True},
+            payload={
+                "node_id": nid,
+                "note_id": f"anc_{source_node_id}_{nid}",
+                "note_md": alert_text,
+                "urgent": True,
+            },
         )
         notified.append(nid)
     return notified
+
+
+def _tier_view(
+    tier: str,
+    allow_full_overview: bool,
+    allow_l2: bool,
+    allow_all_l3: bool,
+    allowed_l3_family_ids: set[str] | None,
+    allowed_donor_family_ids: set[str],
+) -> dict[str, Any]:
+    """统一构造查馆权限视图；`allow_living_survey` 仅作为历史内部漏读的兼容别名保留。"""
+    return {
+        "tier": tier,
+        "allow_full_overview": allow_full_overview,
+        "allow_living_survey": allow_full_overview,
+        "allow_l2": allow_l2,
+        "allow_all_l3": allow_all_l3,
+        "allowed_l3_family_ids": allowed_l3_family_ids,
+        "allowed_donor_family_ids": allowed_donor_family_ids,
+    }
+
+
+def _donor_family_ids(conn: sqlite3.Connection, node_row: sqlite3.Row, fid: str, branch_kind: str) -> set[str]:
+    """计算 SYNTHESIS 合体树绑定的双亲供体学派集合。"""
+    donor_fams: set[str] = set()
+    if not fid or branch_kind != "SYNTHESIS":
+        return donor_fams
+    frow = conn.execute("SELECT donor_node_ids_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
+    donor_ids: list[str] = []
+    if frow is not None:
+        try:
+            donor_ids.extend(json.loads(frow["donor_node_ids_json"] or "[]"))
+        except Exception:
+            pass
+    for col in ("parent_node_id", "secondary_donor_node_id"):
+        if node_row[col]:
+            donor_ids.append(str(node_row[col]))
+    for did in donor_ids:
+        drow = conn.execute("SELECT family_id FROM lineage_nodes WHERE node_id = ?", (str(did),)).fetchone()
+        if drow is not None and drow["family_id"]:
+            donor_fams.add(str(drow["family_id"]))
+    return donor_fams
+
+
+def _participant_of_active_conference(
+    conn: sqlite3.Connection, *, question_id: str, conference_id: str, node_id: str
+) -> bool:
+    """判断节点是否为本子题（或指定会场）仍在进行中的研讨会参会代表。"""
+    conf_id = str(conference_id or "").strip()
+    sql_tail = "AND status NOT IN ('COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED')"
+    if conf_id:
+        crow = conn.execute(
+            f"SELECT participant_nodes_json FROM wave_conferences WHERE conference_id = ? {sql_tail}",
+            (conf_id,),
+        ).fetchone()
+    else:
+        crow = conn.execute(
+            f"""
+            SELECT participant_nodes_json FROM wave_conferences
+            WHERE question_id = ? {sql_tail}
+            ORDER BY wave_no DESC LIMIT 1
+            """,
+            (question_id,),
+        ).fetchone()
+    if crow is None:
+        return False
+    parts = json.loads(crow["participant_nodes_json"] or "[]")
+    return node_id in {str(p.get("node_id") or "") for p in parts if isinstance(p, dict)}
 
 
 def resolve_library_access_tier(
@@ -693,26 +775,18 @@ def resolve_library_access_tier(
     conference_id: str = "",
     review_id: str = "",
 ) -> dict[str, Any]:
-    """统一计算 v0.3.4 六级查馆隔离权限矩阵（额外返回 allowed_donor_family_ids 支撑 TIER_2_SYN 双亲谱系 Pull）。"""
+    """统一计算 v0.4 查馆隔离权限矩阵（`allow_full_overview` 取代旧 `allow_living_survey`）。"""
     role = str(caller_role or "").strip()
 
     if role == "conference_chair":
-        return {
-            "tier": "TIER_CONF",
-            "allow_living_survey": True,
-            "allow_l2": True,
-            "allow_all_l3": True,
-            "allowed_l3_family_ids": None,
-            "allowed_donor_family_ids": set(),
-        }
+        return _tier_view("TIER_CONF", True, True, True, None, set())
 
     if role == "library_verifier":
         rid = str(review_id or "").strip()
         if not rid:
             raise FailClosedError(ERR_LOCKED, "盲审官调用查馆工具必须绑定有效的 review_id，且仅在 Stage 1 锁盘后开放")
         rrow = conn.execute(
-            "SELECT review_status, stage1_locked_at FROM review_queue WHERE review_id = ?",
-            (rid,),
+            "SELECT stage1_locked_at FROM review_queue WHERE review_id = ?", (rid,)
         ).fetchone()
         if rrow is None:
             raise FailClosedError(ERR_NOT_FOUND, f"绑定的审稿单 {rid!r} 不存在")
@@ -721,14 +795,7 @@ def resolve_library_access_tier(
                 ERR_LOCKED,
                 f"Stage 1 盲态锁盘前物理禁止盲审官读取馆藏（review_id={rid} 尚未锁定 stage1_locked_at）",
             )
-        return {
-            "tier": "TIER_VERIFIER_STAGE2",
-            "allow_living_survey": False,
-            "allow_l2": True,
-            "allow_all_l3": True,
-            "allowed_l3_family_ids": None,
-            "allowed_donor_family_ids": set(),
-        }
+        return _tier_view("TIER_VERIFIER_STAGE2", False, True, True, None, set())
 
     if node_row is None:
         raise FailClosedError(ERR_INVALID_INPUT, f"角色 {role!r} 查询图书馆必须提供有效 node_id")
@@ -738,187 +805,27 @@ def resolve_library_access_tier(
     branch_kind = str(node_row["branch_kind"] or "PURE").strip().upper()
     unlocked = int(node_row["first_reflection_unlocked"] or 0) == 1
     is_sealed = bool(str(node_row["briefing_sealed_at"] or "").strip())
-
-    # 计算合体树绑定的双亲供体学派集合（供 read_lineage_graph 与 TIER_2_SYN 使用）
-    donor_fams: set[str] = set()
-    if fid and branch_kind == "SYNTHESIS":
-        frow = conn.execute("SELECT donor_node_ids_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
-        donor_ids: list[str] = []
-        if frow and "donor_node_ids_json" in frow.keys():
-            try:
-                donor_ids.extend(json.loads(frow["donor_node_ids_json"] or "[]"))
-            except Exception:
-                pass
-        if node_row["parent_node_id"]:
-            donor_ids.append(str(node_row["parent_node_id"]))
-        if node_row["secondary_donor_node_id"]:
-            donor_ids.append(str(node_row["secondary_donor_node_id"]))
-        for did in donor_ids:
-            drow = conn.execute("SELECT family_id FROM lineage_nodes WHERE node_id = ?", (str(did),)).fetchone()
-            if drow and drow["family_id"]:
-                donor_fams.add(str(drow["family_id"]))
+    donor_fams = _donor_family_ids(conn, node_row, fid, branch_kind)
 
     if role == "lineage_companion" and is_sealed:
-        conf_id = str(conference_id or "").strip()
-        if conf_id:
-            crow = conn.execute(
-                """
-                SELECT participant_nodes_json, status FROM wave_conferences
-                WHERE conference_id = ? AND status NOT IN ('COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED')
-                """,
-                (conf_id,),
-            ).fetchone()
-        else:
-            crow = conn.execute(
-                """
-                SELECT participant_nodes_json, status FROM wave_conferences
-                WHERE question_id = ? AND status NOT IN ('COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED')
-                ORDER BY wave_no DESC LIMIT 1
-                """,
-                (str(node_row["question_id"]),),
-            ).fetchone()
-        if crow is not None:
-            parts = json.loads(crow["participant_nodes_json"] or "[]")
-            part_ids = {str(p.get("node_id") or "") for p in parts if isinstance(p, dict)}
-            if str(node_row["node_id"]) in part_ids:
-                return {
-                    "tier": "TIER_CONF",
-                    "allow_living_survey": True,
-                    "allow_l2": True,
-                    "allow_all_l3": True,
-                    "allowed_l3_family_ids": None,
-                    "allowed_donor_family_ids": donor_fams,
-                }
+        if _participant_of_active_conference(
+            conn,
+            question_id=str(node_row["question_id"]),
+            conference_id=conference_id,
+            node_id=str(node_row["node_id"]),
+        ):
+            return _tier_view("TIER_CONF", True, True, True, None, donor_fams)
 
     if unlocked:
-        return {
-            "tier": "TIER_2",
-            "allow_living_survey": True,
-            "allow_l2": True,
-            "allow_all_l3": True,
-            "allowed_l3_family_ids": None,
-            "allowed_donor_family_ids": donor_fams,
-        }
+        return _tier_view("TIER_2", True, True, True, None, donor_fams)
 
     if branch_kind == "SYNTHESIS" and gen == 1:
         allowed_fams = set(donor_fams)
         if fid:
             allowed_fams.add(fid)
-        return {
-            "tier": "TIER_2_SYN",
-            "allow_living_survey": False,
-            "allow_l2": True,
-            "allow_all_l3": False,
-            "allowed_l3_family_ids": allowed_fams,
-            "allowed_donor_family_ids": donor_fams,
-        }
+        return _tier_view("TIER_2_SYN", False, True, False, allowed_fams, donor_fams)
 
     if role == "lineage_companion":
-        return {
-            "tier": "TIER_1",
-            "allow_living_survey": False,
-            "allow_l2": True,
-            "allow_all_l3": False,
-            "allowed_l3_family_ids": {fid} if fid else set(),
-            "allowed_donor_family_ids": donor_fams,
-        }
+        return _tier_view("TIER_1", False, True, False, {fid} if fid else set(), donor_fams)
 
-    return {
-        "tier": "TIER_0",
-        "allow_living_survey": False,
-        "allow_l2": False,
-        "allow_all_l3": False,
-        "allowed_l3_family_ids": set(),
-        "allowed_donor_family_ids": donor_fams,
-    }
-
-
-def build_adaptive_taboo_view(
-    conn: sqlite3.Connection,
-    *,
-    family_id: str,
-    branch_id: str = "",
-    flat_threshold: int = 8,
-) -> dict[str, Any]:
-    """自适应二层禁区索引（零容量遗忘）：
-    - 当全树结构性死胡同总数 <= flat_threshold (默认 8) 时，单层直展 items；
-    - 当 > flat_threshold 时，自动按 cluster_tag 折叠为 <1.5KB 的主题簇目录 clusters，
-      二层明细通过 read_lineage_graph(view='dead_ends', cluster_tag=...) 按需展开。
-    """
-    fid = str(family_id or "").strip()
-    bid = str(branch_id or "").strip()
-    if fid:
-        rows = conn.execute(
-            """
-            SELECT dead_end_id, node_id, COALESCE(NULLIF(TRIM(cluster_tag), ''), 'general') AS ctag,
-                   category, scope_condition_md, failure_mechanism_md, bound_obs_id, created_at
-            FROM lineage_dead_ends
-            WHERE family_id = ? OR (COALESCE(family_id, '') = '' AND branch_id = ?)
-            ORDER BY created_at DESC
-            """,
-            (fid, bid),
-        ).fetchall()
-        fam_row = conn.execute("SELECT taboo_clusters_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
-    else:
-        rows = conn.execute(
-            """
-            SELECT dead_end_id, node_id, COALESCE(NULLIF(TRIM(cluster_tag), ''), 'general') AS ctag,
-                   category, scope_condition_md, failure_mechanism_md, bound_obs_id, created_at
-            FROM lineage_dead_ends
-            WHERE branch_id = ?
-            ORDER BY created_at DESC
-            """,
-            (bid,),
-        ).fetchall()
-        fam_row = None
-
-    total = len(rows)
-    if total <= flat_threshold:
-        return {
-            "mode": "FLAT",
-            "total_count": total,
-            "items": [
-                {
-                    "dead_end_id": str(r["dead_end_id"]),
-                    "cluster_tag": str(r["ctag"]),
-                    "category": str(r["category"]),
-                    "scope_condition_md": str(r["scope_condition_md"] or "")[:90],
-                    "failure_mechanism_md": str(r["failure_mechanism_md"] or "")[:100],
-                    "bound_obs_id": r["bound_obs_id"],
-                }
-                for r in rows
-            ],
-        }
-
-    custom_summaries: dict[str, str] = {}
-    if fam_row is not None and fam_row["taboo_clusters_json"]:
-        try:
-            parsed = json.loads(fam_row["taboo_clusters_json"] or "{}")
-            if isinstance(parsed, dict):
-                custom_summaries = {str(k): str(v) for k, v in parsed.items()}
-        except Exception:
-            custom_summaries = {}
-
-    grouped: dict[str, list[sqlite3.Row]] = {}
-    for r in rows:
-        grouped.setdefault(str(r["ctag"]), []).append(r)
-
-    clusters: list[dict[str, Any]] = []
-    for ctag, items in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        latest = items[0]
-        summary = custom_summaries.get(ctag) or f"{str(latest['scope_condition_md'] or '')[:80]} → {str(latest['failure_mechanism_md'] or '')[:95]}"
-        clusters.append(
-            {
-                "cluster_tag": ctag,
-                "count": len(items),
-                "summary": summary[:200],
-                "latest_created_at": str(latest["created_at"]),
-            }
-        )
-
-    return {
-        "mode": "CLUSTERED",
-        "total_count": total,
-        "clusters": clusters,
-        "drilldown_hint": "传 view='dead_ends', cluster_tag='<tag>' 展开指定主题簇下的全部历史死胡同明细。",
-    }
+    return _tier_view("TIER_0", False, False, False, set(), donor_fams)

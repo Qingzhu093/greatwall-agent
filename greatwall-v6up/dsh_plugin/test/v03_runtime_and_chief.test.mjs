@@ -256,7 +256,7 @@ test('v0.3-6: WaveConferenceRunner 四拍圆桌（封存伴随零写权唤醒 Ro
   for (const c of compCalls) {
     assert.deepEqual(c.allowedMcpOverride.sort(), [...SEALED_COMPANION_CONFERENCE_TOOLS].sort(), '封存伴随参会必须物理撤除写工具')
     assert.ok(!c.allowedMcpOverride.includes('submit_node_handoff'))
-    assert.ok(!c.allowedMcpOverride.includes('save_lineage_briefing'))
+    assert.ok(!c.allowedMcpOverride.includes('save_spawn_guidance'))
     assert.equal(c.archiveOnComplete, false, 'Round 1 保持解档供 Round 2 / 追辩续谈')
   }
 
@@ -467,14 +467,14 @@ test('v0.3-9: Config 动态探测/回退、前端编译产物零禁令依赖与�
   assert.ok(clientRaw.includes('ThreeQuestionsView') && clientRaw.includes('LivingSurveyView') && clientRaw.includes('BranchDetailDrawer'))
 })
 
-test('v0.3-10: 全部 10 份角色 System Prompt 具备 Tool Guidance + Guardrails 且精确覆盖全部工具与权威枚举', () => {
+test('v0.4-10: 全部 8 份角色 System Prompt 具备科学品味宪章与工具速查，且精确覆盖全部授权工具与权威枚举', () => {
   const agentsDir = path.resolve(PLUGIN_ROOT, '..', 'core_python', 'agents')
   for (const role of CANONICAL_ROLES) {
     const fp = path.join(agentsDir, `${role}.md`)
     assert.equal(fs.existsSync(fp), true, `缺失角色提示词: ${role}.md`)
     const text = fs.readFileSync(fp, 'utf8')
-    assert.ok(text.includes('Tool Guidance'), `${role}.md 必须包含 Tool Guidance 章节`)
-    assert.ok(text.includes('Guardrails'), `${role}.md 必须包含 Guardrails 章节`)
+    assert.ok(text.includes('第一部分'), `${role}.md 必须包含第一部分科学品味与认识论宪章`)
+    assert.ok(text.includes('第二部分'), `${role}.md 必须包含第二部分工具契约速查`)
     for (const toolName of ROLE_MCP_TOOLS[role] || []) {
       assert.ok(text.includes(toolName), `${role}.md 缺少授权工具说明: ${toolName}`)
     }

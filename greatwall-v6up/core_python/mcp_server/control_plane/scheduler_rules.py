@@ -310,12 +310,13 @@ def check_stage2_closure_gate_data(
     conn: sqlite3.Connection,
     *,
     mode: str = "FULL",
+    delivery_mode: str | None = None,
     human_aborted: bool = False,
 ) -> dict[str, Any]:
-    """CDC 双段式终局门禁核验（严格验证 `FULL_GOAL`、`min_commitment_window` 与控制面真源 `human_stop_requested_at`）。"""
-    eff_mode = str(mode or "FULL").strip().upper()
+    """CDC 双段式终局门禁核验（v0.4 承认 STOPPED_SOLVED 的 FULL_GOAL CORE L3 以及合法进入 PAUSED_SATURATED 且含在役 CORE L3 的开放子题）。"""
+    eff_mode = str(delivery_mode or mode or "FULL").strip().upper()
     if eff_mode not in ALLOWED_DELIVERY_MODES:
-        raise FailClosedError(ERR_INVALID_INPUT, f"非法结题模式 mode={mode!r}，仅允许 {sorted(ALLOWED_DELIVERY_MODES)}")
+        raise FailClosedError(ERR_INVALID_INPUT, f"非法结题模式 mode={eff_mode!r}，仅允许 {sorted(ALLOWED_DELIVERY_MODES)}")
 
     raw = fetch_closure_gate_raw_data(conn)
     p0 = raw["p0"]
@@ -335,8 +336,18 @@ def check_stage2_closure_gate_data(
     if signed_dt is not None:
         elapsed_sec = max(0.0, (datetime.now(timezone.utc) - signed_dt).total_seconds())
 
+    saturated_qs = {
+        str(r["question_id"])
+        for r in conn.execute(
+            "SELECT question_id FROM subproblem_runtime_state WHERE dispatch_state = 'PAUSED_SATURATED'"
+        ).fetchall()
+    }
     human_stop_ts = str(closure["human_stop_requested_at"] or "").strip() if closure else ""
-    blocking_qs = [q for q in req_qs if full_counts.get(q, 0) < 1]
+    blocking_qs = [
+        q
+        for q in req_qs
+        if full_counts.get(q, 0) < 1 and not (q in saturated_qs and all_l3_counts.get(q, 0) >= 1)
+    ]
     window_satisfied = elapsed_sec >= float(min_window_sec)
 
     total_budget = json.loads(p0["total_budget_json"] or "{}") if p0 else {}
@@ -393,6 +404,7 @@ def check_stage2_closure_gate_data(
     return {
         "mode": eff_mode,
         "closure_allowed": closure_allowed,
+        "closure_gate_passed": closure_allowed,
         "gate_code": gate_code,
         "required_questions": req_qs,
         "full_goal_l3_counts": {q: full_counts.get(q, 0) for q in req_qs},
@@ -476,7 +488,6 @@ def schedule_control_plane_snapshot(
     triage_locked_branches = {r["branch_id"] for r in qdata["awaiting_triage"]}
     awaiting_triage = [row for row in qdata["awaiting_triage"] if row["control_state"] != "HIBERNATED"]
     active_nodes = qdata["active_nodes"]
-    latest_briefings = qdata["latest_briefings"]
 
     need_briefing: list[dict[str, Any]] = []
     ready_to_run: list[dict[str, Any]] = []
@@ -526,10 +537,11 @@ def schedule_control_plane_snapshot(
             blocked_by_requires.append({**node, "unmet_requires": unmet})
             continue
         named_seed = named and node["branch_kind"] == "HUMAN_SEEDED" and node["generation"] == 1
-        if nid not in latest_briefings and not named_seed:
+        spawn_guidance = str(node.get("spawn_guidance_md") or "").strip()
+        if not spawn_guidance and not named_seed:
             need_briefing.append(node)
         else:
-            ready_to_run.append({**node, "briefing_snapshot_md": latest_briefings.get(nid, "")})
+            ready_to_run.append({**node, "spawn_guidance_md": spawn_guidance})
 
     def dispatch_order(node: dict) -> tuple:
         qid = node["question_id"]
@@ -651,8 +663,8 @@ def schedule_control_plane_snapshot(
     project_paused_all = effective_policy(arrangements, "", "").get("dispatch_policy") == "PAUSED_ALL"
 
     subproblem_runtime_list = [subproblem_states[q] for q in sorted(subproblem_states.keys())]
-    living_surveys_dict = v03_q["living_surveys"]
-    living_surveys_list = [living_surveys_dict[q] for q in sorted(living_surveys_dict.keys())]
+    archive_maps_dict = v03_q["archive_maps"]
+    archive_maps_list = [archive_maps_dict[q] for q in sorted(archive_maps_dict.keys())]
     active_confs = v03_q["active_conferences"]
 
     return {
@@ -732,8 +744,10 @@ def schedule_control_plane_snapshot(
         "active_conferences": active_confs,
         "active_wave_conferences": active_confs,
         "open_lemma_gaps": v03_q["open_lemma_gaps"],
-        "living_surveys": living_surveys_dict,
-        "living_surveys_list": living_surveys_list,
+        "archive_maps": archive_maps_dict,
+        "archive_maps_list": archive_maps_list,
+        "living_surveys": archive_maps_dict,
+        "living_surveys_list": archive_maps_list,
         "pending_effects_count": v03_q["pending_effects_count"],
         "project_paused_all": project_paused_all,
         "human_stop_active": human_stop_active,
@@ -802,6 +816,8 @@ def uninitialized_schedule_snapshot(max_concurrent_workers: int | None = None) -
         "active_conferences": [],
         "active_wave_conferences": [],
         "open_lemma_gaps": [],
+        "archive_maps": {},
+        "archive_maps_list": [],
         "living_surveys": {},
         "living_surveys_list": [],
         "pending_effects_count": 0,

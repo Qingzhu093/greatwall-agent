@@ -59,14 +59,14 @@ def find_latest_spec_full_goal_l3(
     )
     row = conn.execute(
         """
-        SELECT entry_id, question_id, l3_entry_kind, goal_coverage, publish_tier,
-               verified_spec_revision, title, created_at
+        SELECT entry_id, question_id, l3_entry_kind, goal_coverage, entry_tier,
+               updates_baseline, verified_spec_revision, title, created_at
         FROM internal_research_ledger
         WHERE question_id = ?
           AND ledger_type = 'L3_VERIFIED'
           AND is_active = 1
           AND goal_coverage = 'FULL_GOAL'
-          AND publish_tier != 'MARGINAL_NOTE'
+          AND COALESCE(entry_tier, 'CORE') = 'CORE'
           AND verified_spec_revision >= ?
         ORDER BY verified_spec_revision DESC, created_at DESC
         LIMIT 1

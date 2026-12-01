@@ -68,11 +68,11 @@ class TestV03MigrationAndInfra(unittest.TestCase):
                     (now, now),
                 )
 
-                # 4. 交接包封存不可逆硬触发器生效
+                # 4. 交接包封存不可逆硬触发器生效（v0.4 监控微仓库 readme_md 等核心列）
                 conn.execute("UPDATE lineage_nodes SET briefing_sealed_at = ? WHERE node_id = 'node_q1_leg1'", (now,))
                 with self.assertRaises(sqlite3.IntegrityError) as ctx:
                     conn.execute(
-                        "UPDATE lineage_nodes SET column_a_facts_md = 'tampered' WHERE node_id = 'node_q1_leg1'"
+                        "UPDATE lineage_nodes SET readme_md = 'tampered' WHERE node_id = 'node_q1_leg1'"
                     )
                 self.assertIn("SEALED_HANDOFF_IMMUTABLE", str(ctx.exception))
 

@@ -851,7 +851,7 @@ class TestP4Round5RemediationContracts(unittest.TestCase):
         self.assertTrue(q["ok"], q)
         matched = [t for t in q["data"]["engineering_tickets"] if t["ticket_id"] == tid]
         self.assertEqual(len(matched), 1)
-        self.assertIn("符号写反", matched[0]["payload_json"])
+        self.assertIn("符号写反", str(matched[0].get("description") or matched[0].get("payload_json") or ""))
 
         closed = self._call(
             "resolve_works_ticket",

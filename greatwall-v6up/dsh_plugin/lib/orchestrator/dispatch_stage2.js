@@ -15,9 +15,11 @@ import {
   selectDispatchableExplorers,
 } from './circuit_breaker.js'
 import {
+  recordPendingHandoff,
   runHandoffWithCompanion,
   runPreSpawnBriefingWithCompanion,
 } from '../pair_lifecycle.js'
+import { assertValidBlindSandboxResult } from './runtime_port.js'
 
 export function dispatchPendingHandoffRecoveries(port, snap, sig) {
   let dispatchedSomething = false
@@ -26,16 +28,18 @@ export function dispatchPendingHandoffRecoveries(port, snap, sig) {
     const recKey = `recover:${pnode.node_id}`
     const recFp = `${pnode.pending_handoff_mode}:${pnode.updated_at || ''}`
     if (port.isBreakerOpen(recKey, recFp)) continue
-    const persistedWill = String(pnode.will_md || pnode.explorer_will_md || '').trim()
-    const effMode = pnode.pending_handoff_mode === 'HANDOFF_70' && persistedWill ? 'HANDOFF_70' : 'CRASH_RECOVERY'
-    const effReason = pnode.pending_handoff_mode === 'HANDOFF_70' && !persistedWill
-      ? 'host_restart_before_will_persisted'
+    const persistedSummary = String(pnode.explorer_summary_md || '').trim()
+    const pendingMode = String(pnode.pending_handoff_mode || '').toUpperCase()
+    const isSealMode = pendingMode === 'HANDOFF_SEAL'
+    const effMode = isSealMode && persistedSummary ? 'HANDOFF_SEAL' : 'CRASH_RECOVERY'
+    const effReason = isSealMode && !persistedSummary
+      ? 'host_restart_before_summary_persisted'
       : (pnode.pending_handoff_reason || 'host_restart_recovery')
 
     if (port.launchGovTask(`recover_handoff:${pnode.node_id}`, async () => {
       await runHandoffWithCompanion(port, pnode, {
         mode: effMode,
-        explorerWillText: persistedWill,
+        explorerSummaryText: persistedSummary,
         interruptReason: effReason,
         signal: sig,
       })
@@ -54,24 +58,25 @@ export function dispatchPendingHandoffRecoveries(port, snap, sig) {
     }
   }
 
-  // 人类显式授权提前交班且已退出探索循环的节点（EARLY_HANDOFF_READY）：直接由伴随助手走 HANDOFF_70 封存收口
+  // 人类显式授权提前交班且已退出探索循环的节点（EARLY_HANDOFF_READY）：直接由伴随助手走 HANDOFF_SEAL 封存收口
   for (const enode of snap.early_handoff_nodes || []) {
     if (!enode?.node_id || port.isExplorerRunning(enode.node_id)) continue
     const ehKey = `early_handoff:${enode.node_id}`
     const ehFp = `early:${enode.node_id}:${enode.control_generation || 1}:${enode.updated_at || ''}`
     if (port.isBreakerOpen(ehKey, ehFp)) continue
     if (port.launchGovTask(ehKey, async () => {
-      const persistedWill = String(enode.will_md || enode.explorer_will_md || '').trim()
-      await port.control('control_plane/record_pending_handoff', {
-        workspace_root: port.workspaceRoot,
-        node_id: enode.node_id,
-        mode: 'HANDOFF_70',
-        explorer_will_md: persistedWill || '（人类已从暂停接管态显式授权提前交班封存，请以工作树工件与最新正式观测收据为准）',
+      const persistedSummary = String(enode.explorer_summary_md || '').trim()
+      const summaryMd = persistedSummary || '（人类已从暂停接管态显式授权提前交班封存，请以工作树工件与最新正式观测收据为准）'
+      await recordPendingHandoff((method, params) => port.control(method, params), {
+        workspaceRoot: port.workspaceRoot,
+        nodeId: enode.node_id,
+        mode: 'HANDOFF_SEAL',
+        explorerSummaryMd: summaryMd,
         reason: 'EARLY_HANDOFF_AUTHORIZED',
-      }).catch(() => {})
+      })
       await runHandoffWithCompanion(port, enode, {
-        mode: 'HANDOFF_70',
-        explorerWillText: persistedWill || '（人类已从暂停接管态显式授权提前交班封存）',
+        mode: 'HANDOFF_SEAL',
+        explorerSummaryText: summaryMd,
         interruptReason: 'EARLY_HANDOFF_AUTHORIZED',
         signal: sig,
       })
@@ -90,6 +95,43 @@ export function dispatchPendingHandoffRecoveries(port, snap, sig) {
     }
   }
   return dispatchedSomething
+}
+
+/**
+ * 独立空白沙箱两阶段盲审（B-10）：`stage_blind_sandbox` → 盲审会话 → 无论成败都在 `finally` 中
+ * 物理清理盲审沙箱并完成治理熔断计数评估，确保异常路径永不泄漏只读沙箱、永不陷入重试死循环。
+ */
+export async function runBlindReviewWithSandbox(port, rev, sig, reviewFp = '') {
+  const reviewId = String(rev?.review_id || '')
+  const key = `review:${reviewId}`
+  const beforeFp = reviewFp || `rev:${reviewId}:${rev?.review_status || ''}`
+  const items = [{ key, beforeFp }]
+  try {
+    const staged = await port.control('control_plane/stage_blind_sandbox', {
+      workspace_root: port.workspaceRoot, review_id: reviewId,
+    })
+    const sandboxPath = assertValidBlindSandboxResult(staged, reviewId, port.workspaceRoot)
+    const uniqueVerifierSid = `gw_ver_${reviewId}_${Math.random().toString(16).slice(2, 8)}`
+    await port.spawnAndRunAgent({
+      role: 'library_verifier',
+      sessionId: uniqueVerifierSid,
+      questionId: rev.question_id,
+      reviewId,
+      sandboxAbsPath: sandboxPath,
+      uiLabel: `[图书馆盲审] ${rev.question_id || ''} ${reviewId}`.trim(),
+      shortTransaction: true,
+      signal: sig,
+      taskContextText: `### 独立空白盲审沙箱目录\n- sandbox_abs_path: \`${sandboxPath}\``,
+      prompt: rev.review_status === 'STAGE1_BLIND'
+        ? `请异会话执行盲审单 ${reviewId} (${rev.question_id})：调 get_blind_manuscript 独立验算后调 submit_stage1_blind_ledger（PASS 或 PARTIAL_PASS 均推进 Stage 2）；若通过即调 get_unblinded_manuscript_and_peers 与 submit_stage2_unblind_verdict 完成终判。`
+        : `请对审稿单 ${reviewId} (${rev.question_id}) 调 get_unblinded_manuscript_and_peers 与 submit_stage2_unblind_verdict 完成 Stage 2 终判。`,
+    })
+  } finally {
+    await port.control('control_plane/cleanup_blind_sandbox', {
+      workspace_root: port.workspaceRoot, review_id: reviewId,
+    }).catch(() => {})
+    await port.evaluateBreakerAfterTask('library_verifier', items, buildReviewItemFingerprints).catch(() => {})
+  }
 }
 
 export async function dispatchStage2Step(port, snap, sig, maxConcurrentWorkers = null) {
@@ -206,8 +248,8 @@ export async function dispatchStage2Step(port, snap, sig, maxConcurrentWorkers =
     const rFp = reviewFpMap.get(rKey) || `rev:${rev.review_id}:${rev.review_status}`
     if (port.isBreakerOpen(rKey, rFp)) continue
     if (port.launchGovTask(rKey, async () => {
-      await port.runBlindReview(rev, sig)
-      await port.evaluateBreakerAfterTask('library_verifier', [{ key: rKey, beforeFp: rFp }], buildReviewItemFingerprints)
+      // B-10：沙箱清理与熔断评估已严格包裹在 runBlindReviewWithSandbox 的 try/finally 内
+      await runBlindReviewWithSandbox(port, rev, sig, rFp)
     })) {
       dispatchedSomething = true
     }

@@ -15,7 +15,8 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   longToolTimeoutMs: 300_000,
   chiefAnchorHardCapChars: 2400,
   maxEffectiveContextWindow: 360_000,
-  contextHolidayPct: 0.52,
+  contextHolidayPct: 0.62,
+  contextHandoffPct: 0.85,
   defaultAgentOptions: Object.freeze({}),
 })
 
@@ -58,7 +59,11 @@ export const CONFIG_SCHEMA_DESCRIPTOR = Object.freeze({
     },
     contextHolidayPct: {
       type: 'number', default: DEFAULT_PLUGIN_CONFIG.contextHolidayPct,
-      description: '夜科学停码水位，允许 0.42–0.62。',
+      description: '夜科学停码水位，允许 0.42–0.72（默认 0.62）。',
+    },
+    contextHandoffPct: {
+      type: 'number', default: DEFAULT_PLUGIN_CONFIG.contextHandoffPct,
+      description: 'HANDOFF_SEAL 清醒交班触发水位，允许 0.65–0.92（默认 0.85）。',
     },
     defaultAgentOptions: {
       type: 'object',
@@ -103,8 +108,11 @@ function validateFallbackStandardSchema(input) {
     }
   }
   if (raw.contextHolidayPct !== undefined && (
-    typeof raw.contextHolidayPct !== 'number' || !(raw.contextHolidayPct >= 0.42 && raw.contextHolidayPct <= 0.62)
-  )) issues.push({ message: 'contextHolidayPct 须在 0.42–0.62', path: ['contextHolidayPct'] })
+    typeof raw.contextHolidayPct !== 'number' || !(raw.contextHolidayPct >= 0.42 && raw.contextHolidayPct <= 0.72)
+  )) issues.push({ message: 'contextHolidayPct 须在 0.42–0.72', path: ['contextHolidayPct'] })
+  if (raw.contextHandoffPct !== undefined && (
+    typeof raw.contextHandoffPct !== 'number' || !(raw.contextHandoffPct >= 0.65 && raw.contextHandoffPct <= 0.92)
+  )) issues.push({ message: 'contextHandoffPct 须在 0.65–0.92', path: ['contextHandoffPct'] })
   if (raw.defaultAgentOptions !== undefined) {
     if (!raw.defaultAgentOptions || typeof raw.defaultAgentOptions !== 'object' || Array.isArray(raw.defaultAgentOptions)) {
       issues.push({ message: 'defaultAgentOptions 必须为对象', path: ['defaultAgentOptions'] })
@@ -142,6 +150,7 @@ function validateFallbackStandardSchema(input) {
       chiefAnchorHardCapChars,
       maxEffectiveContextWindow: Math.floor(raw.maxEffectiveContextWindow ?? DEFAULT_PLUGIN_CONFIG.maxEffectiveContextWindow),
       contextHolidayPct: raw.contextHolidayPct ?? DEFAULT_PLUGIN_CONFIG.contextHolidayPct,
+      contextHandoffPct: raw.contextHandoffPct ?? DEFAULT_PLUGIN_CONFIG.contextHandoffPct,
       defaultAgentOptions: sanitizeAgentOptions(raw.defaultAgentOptions),
     },
   }
@@ -173,8 +182,10 @@ try {
         .description(CONFIG_SCHEMA_DESCRIPTOR.properties.chiefAnchorHardCapChars.description),
       maxEffectiveContextWindow: Schema.number().min(1).default(DEFAULT_PLUGIN_CONFIG.maxEffectiveContextWindow)
         .description(CONFIG_SCHEMA_DESCRIPTOR.properties.maxEffectiveContextWindow.description),
-      contextHolidayPct: Schema.number().min(0.42).max(0.62).default(DEFAULT_PLUGIN_CONFIG.contextHolidayPct)
+      contextHolidayPct: Schema.number().min(0.42).max(0.72).default(DEFAULT_PLUGIN_CONFIG.contextHolidayPct)
         .description(CONFIG_SCHEMA_DESCRIPTOR.properties.contextHolidayPct.description),
+      contextHandoffPct: Schema.number().min(0.65).max(0.92).default(DEFAULT_PLUGIN_CONFIG.contextHandoffPct)
+        .description(CONFIG_SCHEMA_DESCRIPTOR.properties.contextHandoffPct.description),
       defaultAgentOptions: Schema.object({
         provider: Schema.string().description('默认模型提供方'),
         model: Schema.string().description('默认模型 ID'),
@@ -216,6 +227,7 @@ export function resolvePluginConfig(rawConfig = {}, defaultCorePythonRoot = '') 
     chiefAnchorHardCapChars,
     maxEffectiveContextWindow: sanitizePositiveInt(src.maxEffectiveContextWindow, DEFAULT_PLUGIN_CONFIG.maxEffectiveContextWindow),
     contextHolidayPct: src.contextHolidayPct ?? DEFAULT_PLUGIN_CONFIG.contextHolidayPct,
+    contextHandoffPct: src.contextHandoffPct ?? DEFAULT_PLUGIN_CONFIG.contextHandoffPct,
     defaultAgentOptions,
   }
 }

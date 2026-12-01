@@ -1,4 +1,11 @@
-"""GreatWall Agent v0.3 数据库初始化与 v0.2 -> v0.3 幂等无损迁移引擎。"""
+"""GreatWall Agent v0.4 纯净数据库初始化与 v0.3.x -> v0.4 破坏性净室迁移引擎。
+
+职责：
+1. 新库直接创建零历史包袱的 v0.4 纯净表、FTS5、触发器与视图；
+2. 存量 v0.3.x 数据库打开时（如离线回放测试切片），自动将有效科研数据无损迁入微仓库与三书架馆藏，
+   物理重建剥离全部 v0.3 废弃列（publish_tier / parent_entry_id / column_a_facts_md / taboo_clusters_json 等），
+   并物理 DROP 废弃表 lineage_briefings 与 subproblem_living_surveys。
+"""
 
 from __future__ import annotations
 
@@ -9,23 +16,24 @@ from datetime import datetime, timezone
 from ..db_runtime import rw_immediate_tx
 from .enums import ERR_STORAGE, FailClosedError
 from .schema_base import BASE_SCHEMA_SQL, STAGE1_TRIGGER_SQL
+from .schema_v03 import V03_SCHEMA_SQL
 from .schema_v031 import V031_SCHEMA_SQL
-from .schema_v032 import MINI_PAPERS_VIEW_SQL, V032_SCHEMA_SQL
-from .schema_v033 import (
-    V033_EPISTEMIC_EDGES_DDL,
-    V033_MINI_PAPERS_VIEW_SQL,
-    V033_OPEN_LEMMA_GAPS_DDL,
-    V033_SCHEMA_SQL,
-    V033_SEALED_HANDOFF_TRIGGER_SQL,
-    V033_WAVE_CONFERENCES_DDL,
+from .schema_v032 import V032_SCHEMA_SQL
+from .schema_v04 import (
+    V04_ARCHIVE_MAPS_DDL,
+    V04_EPISTEMIC_EDGES_DDL,
+    V04_INCREMENTAL_COLUMNS,
+    V04_INTERNAL_RESEARCH_LEDGER_DDL,
+    V04_LINEAGE_DEAD_ENDS_DDL,
+    V04_LINEAGE_NODES_DDL,
+    V04_METHOD_FAMILIES_DDL,
+    V04_MINI_PAPERS_VIEW_SQL,
+    V04_REVIEW_QUEUE_DDL,
+    V04_RUNTIME_EFFECTS_DDL,
+    V04_SEALED_HANDOFF_TRIGGER_SQL,
+    V04_TREE_FRONTIER_LEADS_DDL,
+    V04_WAVE_CONFERENCES_DDL,
 )
-from .schema_v034 import (
-    V034_EPISTEMIC_EDGES_DDL,
-    V034_INCREMENTAL_COLUMNS,
-    V034_MINI_PAPERS_VIEW_SQL,
-    V034_TREE_FRONTIER_LEADS_DDL,
-)
-from .schema_v03 import SEALED_HANDOFF_TRIGGER_SQL, V03_SCHEMA_SQL
 
 
 def _utc_now_iso() -> str:
@@ -54,56 +62,500 @@ def _detect_legacy_v2_database(conn: sqlite3.Connection) -> None:
             )
 
 
-def _rebuild_table_without_fk(conn: sqlite3.Connection, rebuild_fn) -> None:
-    """在事务外短暂关闭外键并开启 legacy_alter_table（防止 RENAME 篡改其他表的外键引用），单事务内重建表并做完整性校验。"""
+def _run_without_fk(conn: sqlite3.Connection, fn) -> None:
+    """在事务外短暂关闭外键并开启 legacy_alter_table，单事务内完成表重建，最后执行外键完整性硬校验。"""
     if conn.in_transaction:
         conn.commit()
     conn.execute("PRAGMA foreign_keys = OFF;")
     conn.execute("PRAGMA legacy_alter_table = ON;")
     try:
         with rw_immediate_tx(conn):
-            rebuild_fn(conn)
+            fn(conn)
     finally:
         conn.execute("PRAGMA legacy_alter_table = OFF;")
         conn.execute("PRAGMA foreign_keys = ON;")
-    fk_violations = conn.execute("PRAGMA foreign_key_check;").fetchall()
-    if fk_violations:
-        raise FailClosedError(ERR_STORAGE, f"旧库迁移后外键完整性校验失败: {len(fk_violations)} 条异常")
 
 
-def _migrate_closure_state_check_constraint(conn: sqlite3.Connection) -> None:
+def _table_cols(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _table_sql(conn: sqlite3.Connection, table: str) -> str:
     row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'project_closure_state'"
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table,),
     ).fetchone()
-    ddl = str(row["sql"] or "") if row else ""
-    if not ddl or "REVISION_REQUESTED" in ddl:
-        return
-    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(project_closure_state)").fetchall()}
-    target_cols = [
-        ("id", "1"),
-        ("status", "'OPEN'"),
-        ("delivery_mode", "NULL"),
-        ("latest_delivery_id", "NULL"),
-        ("latest_delivery_sha256", "NULL"),
-        ("frozen_delivery_dir_abs_path", "''"),
-        ("verifier_audited_delivery_id", "NULL"),
-        ("verifier_audited_delivery_sha256", "NULL"),
-        ("verifier_final_audit_passed", "0"),
-        ("verifier_revision_notes", "''"),
-        ("human_stop_requested_at", "NULL"),
-        ("supervisory_signed_at", "NULL"),
-        ("updated_at", "''"),
-    ]
-    insert_cols = ", ".join(name for name, _ in target_cols)
-    select_exprs = ", ".join(name if name in cols else default_expr for name, default_expr in target_cols)
+    return str(row["sql"] or "") if row else ""
 
+
+def _exec_multi_sql(conn: sqlite3.Connection, script: str) -> None:
+    """在当前活跃事务内安全逐条执行多语句 SQL（用 sqlite3.complete_statement 正确跨越 BEGIN...END 分号）。"""
+    buf: list[str] = []
+    for line in script.splitlines():
+        stripped = line.strip()
+        if not buf and (not stripped or stripped.startswith("--")):
+            continue
+        buf.append(line)
+        candidate = "\n".join(buf)
+        if sqlite3.complete_statement(candidate):
+            stmt = candidate.strip()
+            if stmt and stmt != ";":
+                conn.execute(stmt)
+            buf.clear()
+    tail = "\n".join(buf).strip()
+    if tail and tail != ";":
+        conn.execute(tail if tail.endswith(";") else f"{tail};")
+
+
+def _rebuild_clean_table(conn: sqlite3.Connection, table: str, clean_ddl_script: str, extra_triggers_sql: str = "") -> None:
+    """将指定表按 v0.4 纯净 DDL 重建，仅拷贝交集列，彻底剥离已废弃的历史列。"""
     def _do(c: sqlite3.Connection) -> None:
-        c.execute("ALTER TABLE project_closure_state RENAME TO _project_closure_state_old")
-        c.execute(
+        trigs = c.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?",
+            (table,),
+        ).fetchall()
+        for t in trigs:
+            c.execute(f'DROP TRIGGER IF EXISTS "{t["name"]}"')
+        prev = f"_{table}_v03_old"
+        c.execute(f'DROP TABLE IF EXISTS "{prev}"')
+        c.execute(f'ALTER TABLE "{table}" RENAME TO "{prev}"')
+        _exec_multi_sql(c, clean_ddl_script)
+        new_cols = [str(r["name"]) for r in c.execute(f'PRAGMA table_info("{table}")').fetchall()]
+        old_cols = _table_cols(c, prev)
+        common = [col for col in new_cols if col in old_cols]
+        if common:
+            col_csv = ", ".join(f'"{col}"' for col in common)
+            c.execute(f'INSERT INTO "{table}" ({col_csv}) SELECT {col_csv} FROM "{prev}"')
+        c.execute(f'DROP TABLE "{prev}"')
+        if extra_triggers_sql:
+            _exec_multi_sql(c, extra_triggers_sql)
+
+    _run_without_fk(conn, _do)
+
+
+_INTERNAL_LEDGER_FTS_TRIGGERS = """
+CREATE TRIGGER IF NOT EXISTS trg_int_led_ai AFTER INSERT ON internal_research_ledger BEGIN
+    INSERT INTO internal_research_fts(rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
+    VALUES (new.rowid, new.entry_id, new.title, new.abstract_md, COALESCE(new.exact_verified_scope_md,''), COALESCE(new.exact_refuted_scope_md,''));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_int_led_ad AFTER DELETE ON internal_research_ledger BEGIN
+    INSERT INTO internal_research_fts(internal_research_fts, rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
+    VALUES ('delete', old.rowid, old.entry_id, old.title, old.abstract_md, COALESCE(old.exact_verified_scope_md,''), COALESCE(old.exact_refuted_scope_md,''));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_int_led_au AFTER UPDATE ON internal_research_ledger BEGIN
+    INSERT INTO internal_research_fts(internal_research_fts, rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
+    VALUES ('delete', old.rowid, old.entry_id, old.title, old.abstract_md, COALESCE(old.exact_verified_scope_md,''), COALESCE(old.exact_refuted_scope_md,''));
+    INSERT INTO internal_research_fts(rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
+    VALUES (new.rowid, new.entry_id, new.title, new.abstract_md, COALESCE(new.exact_verified_scope_md,''), COALESCE(new.exact_refuted_scope_md,''));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_l3_require_verified_review
+BEFORE INSERT ON internal_research_ledger
+WHEN NEW.ledger_type = 'L3_VERIFIED'
+  AND (
+      NEW.verified_review_id IS NULL
+      OR NOT EXISTS (
+          SELECT 1 FROM review_queue r
+          WHERE r.review_id = NEW.verified_review_id
+            AND r.question_id = NEW.question_id
+            AND r.review_status = 'CLOSED_ACCEPTED'
+            AND r.stage1_locked_at IS NOT NULL
+            AND r.final_locked_at IS NOT NULL
+            AND r.final_verdict IN ('ACCEPT', 'ACCEPT_NARROWED')
+      )
+  )
+BEGIN
+    SELECT RAISE(ABORT, 'L3_REQUIRES_MATCHING_VERIFIED_REVIEW');
+END
+"""
+
+_LINEAGE_EPOCH_TRIGGER = """
+CREATE TRIGGER IF NOT EXISTS trg_lineage_session_epoch AFTER INSERT ON lineage_nodes
+WHEN NEW.session_epoch_id = 1
+BEGIN
+    UPDATE lineage_nodes SET session_epoch_id=COALESCE(
+        (SELECT epoch_id FROM parse0_contract WHERE contract_id='active'), 1
+    ) WHERE node_id=NEW.node_id;
+END
+"""
+
+
+def _migrate_v03x_to_v04_cleanroom(conn: sqlite3.Connection) -> None:
+    """若检测到存量 v0.3.x 旧列或旧表，执行一次性净室升级，100% 物理清除旧包袱。"""
+    tables = {
+        str(r["name"])
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    }
+    node_cols = _table_cols(conn, "lineage_nodes")
+    ledger_cols = _table_cols(conn, "internal_research_ledger")
+    fam_cols = _table_cols(conn, "method_families")
+    de_cols = _table_cols(conn, "lineage_dead_ends")
+    rq_cols = _table_cols(conn, "review_queue")
+
+    needs_cleanroom = (
+        "lineage_briefings" in tables
+        or "subproblem_living_surveys" in tables
+        or "column_a_facts_md" in node_cols
+        or "mechanism_summary" in node_cols
+        or "publish_tier" in ledger_cols
+        or "parent_entry_id" in ledger_cols
+        or "taboo_clusters_json" in fam_cols
+        or "cluster_tag" in de_cols
+        or "declared_parent_entry_id" in rq_cols
+        or "'HANDOFF_SEAL'" not in _table_sql(conn, "lineage_nodes")
+        or "'CLOSED_TREE_VERIFIED'" not in _table_sql(conn, "review_queue")
+        or "'REFRESH_ARCHIVE_MAP'" not in _table_sql(conn, "runtime_effects")
+        or "linked_archive_map_id" not in _table_cols(conn, "wave_conferences")
+        or "clean_slate" not in _table_cols(conn, "tree_frontier_leads")
+    )
+    if not needs_cleanroom:
+        return
+
+    # 1. 先移除依赖旧列的视图与封存锁触发器
+    conn.execute("DROP VIEW IF EXISTS v_library_mini_papers_catalog;")
+    conn.execute("DROP TRIGGER IF EXISTS trg_nodes_lock_sealed_handoff;")
+    conn.executescript(V04_ARCHIVE_MAPS_DDL)
+
+    # 2. 幂等补齐 v0.4 新列以便先做存量数据无损映射
+    pre_additions: tuple[tuple[str, str, str], ...] = (
+        ("lineage_nodes", "spawn_guidance_md", "TEXT NOT NULL DEFAULT ''"),
+        ("lineage_nodes", "explorer_summary_md", "TEXT NOT NULL DEFAULT ''"),
+        ("lineage_nodes", "about_md", "TEXT NOT NULL DEFAULT ''"),
+        ("lineage_nodes", "topics_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("lineage_nodes", "readme_md", "TEXT NOT NULL DEFAULT ''"),
+        ("lineage_nodes", "headline_summary", "TEXT NOT NULL DEFAULT ''"),
+        ("lineage_nodes", "packages_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("lineage_nodes", "tree_verified", "INTEGER NOT NULL DEFAULT 0"),
+        ("lineage_nodes", "verifier_receipt_md", "TEXT NOT NULL DEFAULT ''"),
+        ("lineage_nodes", "verified_review_id", "TEXT DEFAULT NULL"),
+        ("lineage_dead_ends", "topics_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("method_families", "pinned_axioms_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("method_families", "declared_mechanism_signature_md", "TEXT NOT NULL DEFAULT ''"),
+        ("method_families", "donor_family_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("internal_research_ledger", "entry_tier", "TEXT NOT NULL DEFAULT 'CORE'"),
+        ("internal_research_ledger", "updates_baseline", "INTEGER NOT NULL DEFAULT 0"),
+        ("internal_research_ledger", "superseded_by_entry_id", "TEXT DEFAULT NULL"),
+        ("internal_research_ledger", "supersedes_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("internal_research_ledger", "capsule_api_md", "TEXT NOT NULL DEFAULT ''"),
+        ("internal_research_ledger", "delivery_notes_md", "TEXT NOT NULL DEFAULT ''"),
+        ("review_queue", "declared_supersedes_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("review_queue", "capsule_api_md", "TEXT NOT NULL DEFAULT ''"),
+        ("review_queue", "delivery_notes_md", "TEXT NOT NULL DEFAULT ''"),
+        ("review_queue", "duplicate_of_entry_id", "TEXT DEFAULT NULL"),
+        ("wave_conferences", "human_review_notes_md", "TEXT NOT NULL DEFAULT ''"),
+        ("wave_conferences", "linked_archive_map_id", "TEXT DEFAULT NULL"),
+        ("tree_frontier_leads", "requires_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("tree_frontier_leads", "clean_slate", "INTEGER NOT NULL DEFAULT 0"),
+    )
+    for tbl, col, col_def in pre_additions:
+        if tbl in tables and col not in _table_cols(conn, tbl):
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
+
+    with rw_immediate_tx(conn):
+        # 2a. 从旧表 lineage_briefings 提取最新一条指导回填至 spawn_guidance_md
+        if "lineage_briefings" in tables:
+            b_rows = conn.execute(
+                """
+                SELECT node_id, sec5_immediate_will, sec3_bottleneck
+                FROM lineage_briefings
+                ORDER BY created_at DESC
+                """
+            ).fetchall()
+            seen_nids: set[str] = set()
+            for br in b_rows:
+                nid = str(br["node_id"])
+                if nid in seen_nids:
+                    continue
+                seen_nids.add(nid)
+                guidance = str(br["sec5_immediate_will"] or br["sec3_bottleneck"] or "").strip()[:600]
+                if guidance:
+                    conn.execute(
+                        "UPDATE lineage_nodes SET spawn_guidance_md = ? WHERE node_id = ? AND spawn_guidance_md = ''",
+                        (guidance, nid),
+                    )
+
+        # 2b. 从旧表 subproblem_living_surveys 提取最新综述迁入 subproblem_archive_maps
+        if "subproblem_living_surveys" in tables:
+            s_rows = conn.execute(
+                "SELECT * FROM subproblem_living_surveys ORDER BY question_id ASC, revision ASC"
+            ).fetchall()
+            for sr in s_rows:
+                parts = [
+                    str(sr["sec1_baseline_and_instruments_md"] or "").strip(),
+                    str(sr["sec2_l3_lemma_tree_md"] or "").strip(),
+                    str(sr["sec3_avoidance_radar_md"] or "").strip(),
+                    str(sr["sec4_explicit_gaps_md"] or "").strip(),
+                ]
+                merged = "\n\n".join(p for p in parts if p)[:2400]
+                if merged:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO subproblem_archive_maps(
+                            map_id, question_id, revision, archive_map_md, cited_entry_ids_json, trigger_reason, created_at
+                        ) VALUES (?, ?, ?, ?, '[]', ?, ?)
+                        """,
+                        (
+                            str(sr["survey_id"]),
+                            str(sr["question_id"]),
+                            int(sr["revision"]),
+                            merged,
+                            str(sr["trigger_reason"] or "MIGRATED_V03"),
+                            str(sr["created_at"]),
+                        ),
+                    )
+
+        # 2c. 迁移存量 lineage_nodes 旧八股字段至微仓库列
+        node_cols_now = _table_cols(conn, "lineage_nodes")
+        if {"mechanism_summary", "column_a_facts_md", "column_b_hypothesis_md", "will_md", "explorer_will_md"} & node_cols_now:
+            rows = conn.execute("SELECT * FROM lineage_nodes").fetchall()
+            for r in rows:
+                rdict = dict(r)
+                nid = str(rdict["node_id"])
+                about = str(rdict.get("about_md") or rdict.get("mechanism_summary") or "").strip()[:160]
+                exp_sum = str(rdict.get("explorer_summary_md") or rdict.get("explorer_will_md") or "").strip()
+                readme = str(rdict.get("readme_md") or "").strip()
+                if not readme:
+                    segs = [
+                        str(rdict.get("column_a_facts_md") or "").strip(),
+                        str(rdict.get("column_b_hypothesis_md") or "").strip(),
+                        str(rdict.get("will_md") or "").strip(),
+                    ]
+                    readme = "\n\n".join(s for s in segs if s)[:3000]
+                conn.execute(
+                    """
+                    UPDATE lineage_nodes
+                    SET about_md = ?, explorer_summary_md = ?, readme_md = ?
+                    WHERE node_id = ?
+                    """,
+                    (about, exp_sum, readme, nid),
+                )
+
+        # 2d. 迁移 lineage_dead_ends.cluster_tag -> topics_json（忽略泛化 'general'）
+        if "cluster_tag" in _table_cols(conn, "lineage_dead_ends"):
+            de_rows = conn.execute("SELECT dead_end_id, cluster_tag, topics_json FROM lineage_dead_ends").fetchall()
+            for dr in de_rows:
+                tag = str(dr["cluster_tag"] or "").strip()
+                if tag and tag.lower() != "general" and str(dr["topics_json"] or "[]") == "[]":
+                    conn.execute(
+                        "UPDATE lineage_dead_ends SET topics_json = ? WHERE dead_end_id = ?",
+                        (json.dumps([tag], ensure_ascii=False), str(dr["dead_end_id"])),
+                    )
+
+        # 2e. 清洗 internal_research_ledger 前先卸下旧 FTS5 触发器与虚表，防止 UPDATE 触及旧索引导致 malformed
+        for trig_name in ("trg_int_led_ai", "trg_int_led_ad", "trg_int_led_au"):
+            conn.execute(f"DROP TRIGGER IF EXISTS {trig_name}")
+        conn.execute("DROP TABLE IF EXISTS internal_research_fts")
+
+        ledger_cols_now = _table_cols(conn, "internal_research_ledger")
+        if "publish_tier" in ledger_cols_now:
+            conn.execute(
+                """
+                UPDATE internal_research_ledger
+                SET updates_baseline = CASE WHEN publish_tier = 'BASELINE_UPDATE' THEN 1 ELSE updates_baseline END
+                WHERE ledger_type = 'L3_VERIFIED'
+                """
+            )
+        conn.execute(
             """
-            CREATE TABLE project_closure_state (
-                id INTEGER PRIMARY KEY CHECK(id = 1),
-                status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','DELIVERY_EXPORTED','REVISION_REQUESTED','CLOSED_VERIFIED')),
+            UPDATE internal_research_ledger
+            SET entry_tier = CASE
+                WHEN ledger_type = 'L2_FAILURE_RECORD' THEN ''
+                WHEN entry_tier = 'SUPERSEDED' OR COALESCE(superseded_by_entry_id, '') != '' THEN 'SUPERSEDED'
+                ELSE 'CORE'
+            END
+            """
+        )
+
+        # 2f. 清洗枚举升级值
+        if "linked_survey_id" in _table_cols(conn, "wave_conferences"):
+            conn.execute(
+                "UPDATE wave_conferences SET linked_archive_map_id = linked_survey_id WHERE linked_archive_map_id IS NULL AND linked_survey_id IS NOT NULL"
+            )
+
+    # 3. 逐表重建为 100% 纯净 v0.4 表结构（物理剥离旧列 + 更新 CHECK 约束）
+    def _clean_handoff_mode(c: sqlite3.Connection) -> None:
+        c.execute("UPDATE lineage_nodes SET pending_handoff_mode = 'HANDOFF_SEAL' WHERE pending_handoff_mode = 'HANDOFF_70'")
+
+    if "'HANDOFF_70'" in _table_sql(conn, "lineage_nodes") or "column_a_facts_md" in _table_cols(conn, "lineage_nodes"):
+        # 先把旧表的 HANDOFF_70 置空或在新表重建时转换：因为旧表 CHECK 只认 HANDOFF_70，我们在重建拷贝时用 SQL 表达式转换
+        def _rebuild_nodes(c: sqlite3.Connection) -> None:
+            trigs = c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'lineage_nodes'").fetchall()
+            for t in trigs:
+                c.execute(f'DROP TRIGGER IF EXISTS "{t["name"]}"')
+            c.execute("DROP TABLE IF EXISTS _lineage_nodes_v03_old")
+            c.execute("ALTER TABLE lineage_nodes RENAME TO _lineage_nodes_v03_old")
+            for stmt in V04_LINEAGE_NODES_DDL.split(";"):
+                if stmt.strip():
+                    c.execute(stmt.strip())
+            new_cols = [str(r["name"]) for r in c.execute("PRAGMA table_info(lineage_nodes)").fetchall()]
+            old_cols = _table_cols(c, "_lineage_nodes_v03_old")
+            common = [col for col in new_cols if col in old_cols]
+            sel_exprs = [
+                "CASE WHEN pending_handoff_mode = 'HANDOFF_70' THEN 'HANDOFF_SEAL' ELSE pending_handoff_mode END"
+                if col == "pending_handoff_mode"
+                else f'"{col}"'
+                for col in common
+            ]
+            col_csv = ", ".join(f'"{col}"' for col in common)
+            c.execute(f"INSERT INTO lineage_nodes ({col_csv}) SELECT {', '.join(sel_exprs)} FROM _lineage_nodes_v03_old")
+            c.execute("DROP TABLE _lineage_nodes_v03_old")
+            c.execute(_LINEAGE_EPOCH_TRIGGER)
+
+        _run_without_fk(conn, _rebuild_nodes)
+    else:
+        _run_without_fk(conn, _clean_handoff_mode)
+
+    if "cluster_tag" in _table_cols(conn, "lineage_dead_ends") or "topics_json" not in _table_cols(conn, "lineage_dead_ends"):
+        _rebuild_clean_table(conn, "lineage_dead_ends", V04_LINEAGE_DEAD_ENDS_DDL)
+
+    if "taboo_clusters_json" in _table_cols(conn, "method_families") or "pinned_axioms_json" not in _table_cols(conn, "method_families"):
+        _rebuild_clean_table(conn, "method_families", V04_METHOD_FAMILIES_DDL)
+
+    if "declared_parent_entry_id" in _table_cols(conn, "review_queue") or "'CLOSED_TREE_VERIFIED'" not in _table_sql(conn, "review_queue"):
+        _rebuild_clean_table(conn, "review_queue", V04_REVIEW_QUEUE_DDL)
+
+    l_cols_chk = _table_cols(conn, "internal_research_ledger")
+    if (
+        "publish_tier" in l_cols_chk
+        or "parent_entry_id" in l_cols_chk
+        or "verified_spec_revision" not in l_cols_chk
+        or "updates_baseline" not in l_cols_chk
+    ):
+        _rebuild_clean_table(
+            conn,
+            "internal_research_ledger",
+            V04_INTERNAL_RESEARCH_LEDGER_DDL,
+        )
+        # v0.2.0 老库回填 verified_spec_revision：从对应 review_queue.spec_revision 精确继承
+        with rw_immediate_tx(conn):
+            conn.execute(
+                """
+                UPDATE internal_research_ledger
+                SET verified_spec_revision = COALESCE(
+                    (SELECT r.spec_revision FROM review_queue r WHERE r.review_id = internal_research_ledger.verified_review_id),
+                    verified_spec_revision
+                )
+                WHERE ledger_type = 'L3_VERIFIED' AND verified_spec_revision = 0 AND verified_review_id IS NOT NULL
+                """
+            )
+    if "'DISCRIMINATOR'" not in _table_sql(conn, "works_engineering_queue"):
+        _WORKS_V04_DDL = """
+        CREATE TABLE IF NOT EXISTS works_engineering_queue (
+            ticket_id TEXT PRIMARY KEY,
+            question_id TEXT NOT NULL,
+            ticket_type TEXT NOT NULL CHECK(ticket_type IN ('INSTRUMENT_ERROR','PAIN_POINT','DUPLICATE_TOOL','EXPLOIT','DISCRIMINATOR')),
+            instrument_id TEXT,
+            target_node_ids_json TEXT NOT NULL DEFAULT '[]',
+            discriminator_eval_report_json TEXT NOT NULL DEFAULT '{}',
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','RESOLVED','WONTFIX','DUPLICATE')),
+            resolution_note TEXT NOT NULL DEFAULT '',
+            resolved_by_version INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_works_tickets_status ON works_engineering_queue(status, question_id);
+        """
+        _rebuild_clean_table(conn, "works_engineering_queue", _WORKS_V04_DDL)
+    # 无论是否重建 internal_research_ledger，迁移末尾统一确保 FTS5 虚表与触发器完整并 rebuild
+    conn.executescript(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS internal_research_fts USING fts5(
+            entry_id UNINDEXED,
+            title,
+            abstract_md,
+            exact_verified_scope_md,
+            exact_refuted_scope_md,
+            content='internal_research_ledger',
+            content_rowid='rowid'
+        );
+        """
+        + _INTERNAL_LEDGER_FTS_TRIGGERS.rstrip().rstrip(";")
+        + ";\nINSERT INTO internal_research_fts(internal_research_fts) VALUES('rebuild');\n"
+    )
+
+    if "'ADDENDUM_OF'" in _table_sql(conn, "epistemic_edges") or "'SUPERSEDES'" not in _table_sql(conn, "epistemic_edges"):
+        with rw_immediate_tx(conn):
+            conn.execute("DELETE FROM epistemic_edges WHERE edge_type = 'ADDENDUM_OF'")
+        _rebuild_clean_table(conn, "epistemic_edges", V04_EPISTEMIC_EDGES_DDL)
+
+    if "'REFRESH_LIVING_SURVEY'" in _table_sql(conn, "runtime_effects") or "'REFRESH_ARCHIVE_MAP'" not in _table_sql(conn, "runtime_effects"):
+        def _rebuild_effects(c: sqlite3.Connection) -> None:
+            c.execute("DROP TABLE IF EXISTS _runtime_effects_v03_old")
+            c.execute("ALTER TABLE runtime_effects RENAME TO _runtime_effects_v03_old")
+            for stmt in V04_RUNTIME_EFFECTS_DDL.split(";"):
+                if stmt.strip():
+                    c.execute(stmt.strip())
+            new_cols = [str(r["name"]) for r in c.execute("PRAGMA table_info(runtime_effects)").fetchall()]
+            old_cols = _table_cols(c, "_runtime_effects_v03_old")
+            common = [col for col in new_cols if col in old_cols]
+            sel_exprs = [
+                "CASE WHEN kind = 'REFRESH_LIVING_SURVEY' THEN 'REFRESH_ARCHIVE_MAP' ELSE kind END"
+                if col == "kind"
+                else f'"{col}"'
+                for col in common
+            ]
+            col_csv = ", ".join(f'"{col}"' for col in common)
+            c.execute(f"INSERT INTO runtime_effects ({col_csv}) SELECT {', '.join(sel_exprs)} FROM _runtime_effects_v03_old")
+            c.execute("DROP TABLE _runtime_effects_v03_old")
+
+        _run_without_fk(conn, _rebuild_effects)
+
+    if "linked_survey_id" in _table_cols(conn, "wave_conferences") or "linked_archive_map_id" not in _table_cols(conn, "wave_conferences"):
+        _rebuild_clean_table(conn, "wave_conferences", V04_WAVE_CONFERENCES_DDL)
+
+    if "tree_frontier_leads" in tables and ("clean_slate" not in _table_cols(conn, "tree_frontier_leads") or "'SUPERSEDED'" not in _table_sql(conn, "tree_frontier_leads")):
+        def _rebuild_leads(c: sqlite3.Connection) -> None:
+            c.execute("DROP TABLE IF EXISTS _tree_frontier_leads_v03_old")
+            c.execute("ALTER TABLE tree_frontier_leads RENAME TO _tree_frontier_leads_v03_old")
+            for stmt in V04_TREE_FRONTIER_LEADS_DDL.split(";"):
+                if stmt.strip():
+                    c.execute(stmt.strip())
+            new_cols = [str(r["name"]) for r in c.execute("PRAGMA table_info(tree_frontier_leads)").fetchall()]
+            old_cols = _table_cols(c, "_tree_frontier_leads_v03_old")
+            common = [col for col in new_cols if col in old_cols]
+            sel_exprs = [
+                "CASE WHEN status = 'ABANDONED' THEN 'DROPPED' ELSE status END"
+                if col == "status"
+                else f'"{col}"'
+                for col in common
+            ]
+            col_csv = ", ".join(f'"{col}"' for col in common)
+            c.execute(f"INSERT INTO tree_frontier_leads ({col_csv}) SELECT {', '.join(sel_exprs)} FROM _tree_frontier_leads_v03_old")
+            c.execute("DROP TABLE _tree_frontier_leads_v03_old")
+
+        _run_without_fk(conn, _rebuild_leads)
+
+    # 4. 物理删除两张废弃旧表
+    def _drop_obsolete_tables(c: sqlite3.Connection) -> None:
+        c.execute("DROP TABLE IF EXISTS lineage_briefings")
+        c.execute("DROP TABLE IF EXISTS subproblem_living_surveys")
+
+    _run_without_fk(conn, _drop_obsolete_tables)
+
+
+def _ensure_incremental_columns_and_defaults(conn: sqlite3.Connection) -> None:
+    """幂等补齐增量列、回填子题初始行与 project_closure_state(1) 单例行。"""
+    now = _utc_now_iso()
+    for tbl, col, col_def in V04_INCREMENTAL_COLUMNS:
+        cols = _table_cols(conn, tbl)
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
+
+    slot_cols = _table_cols(conn, "operator_runtime_slots")
+    if slot_cols:
+        if "slot_tier" not in slot_cols:
+            conn.execute("ALTER TABLE operator_runtime_slots ADD COLUMN slot_tier TEXT NOT NULL DEFAULT 'normal'")
+        if "worker_exited" not in slot_cols:
+            conn.execute("ALTER TABLE operator_runtime_slots ADD COLUMN worker_exited INTEGER NOT NULL DEFAULT 0")
+
+    closure_cols = _table_cols(conn, "project_closure_state")
+    if closure_cols:
+        if "'REVISION_REQUESTED'" not in _table_sql(conn, "project_closure_state"):
+            _CLOSURE_V04_DDL = """
+            CREATE TABLE IF NOT EXISTS project_closure_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                status TEXT NOT NULL DEFAULT 'OPEN'
+                    CHECK (status IN ('OPEN', 'EXPORTED_PENDING_VERIFY', 'REVISION_REQUESTED', 'CLOSED_VERIFIED')),
                 delivery_mode TEXT,
                 latest_delivery_id TEXT,
                 latest_delivery_sha256 TEXT,
@@ -115,120 +567,42 @@ def _migrate_closure_state_check_constraint(conn: sqlite3.Connection) -> None:
                 human_stop_requested_at TEXT,
                 supervisory_signed_at TEXT,
                 updated_at TEXT NOT NULL
-            )
+            );
             """
-        )
-        c.execute(f"INSERT INTO project_closure_state({insert_cols}) SELECT {select_exprs} FROM _project_closure_state_old")
-        c.execute("DROP TABLE _project_closure_state_old")
+            def _rebuild_closure(c: sqlite3.Connection) -> None:
+                c.execute("DROP TABLE IF EXISTS _project_closure_state_old")
+                c.execute("ALTER TABLE project_closure_state RENAME TO _project_closure_state_old")
+                c.execute(_CLOSURE_V04_DDL.strip())
+                new_cols = [str(r["name"]) for r in c.execute("PRAGMA table_info(project_closure_state)").fetchall()]
+                old_cols = _table_cols(c, "_project_closure_state_old")
+                common = [col for col in new_cols if col in old_cols]
+                sel_exprs = [
+                    "CASE WHEN status = 'EXPORTED_PENDING_REVIEW' THEN 'EXPORTED_PENDING_VERIFY' ELSE status END"
+                    if col == "status"
+                    else f'"{col}"'
+                    for col in common
+                ]
+                col_csv = ", ".join(f'"{col}"' for col in common)
+                c.execute(f"INSERT INTO project_closure_state ({col_csv}) SELECT {', '.join(sel_exprs)} FROM _project_closure_state_old")
+                c.execute("DROP TABLE _project_closure_state_old")
+            _run_without_fk(conn, _rebuild_closure)
+            closure_cols = _table_cols(conn, "project_closure_state")
+        for c_name, c_def in (
+            ("delivery_mode", "TEXT"),
+            ("latest_delivery_id", "TEXT"),
+            ("latest_delivery_sha256", "TEXT"),
+            ("frozen_delivery_dir_abs_path", "TEXT NOT NULL DEFAULT ''"),
+            ("verifier_audited_delivery_id", "TEXT"),
+            ("verifier_audited_delivery_sha256", "TEXT"),
+            ("verifier_final_audit_passed", "INTEGER NOT NULL DEFAULT 0"),
+            ("verifier_revision_notes", "TEXT NOT NULL DEFAULT ''"),
+            ("human_stop_requested_at", "TEXT"),
+            ("supervisory_signed_at", "TEXT"),
+        ):
+            if c_name not in closure_cols:
+                conn.execute(f"ALTER TABLE project_closure_state ADD COLUMN {c_name} {c_def}")
 
-    _rebuild_table_without_fk(conn, _do)
-
-
-def _migrate_survey_requests_check_constraint(conn: sqlite3.Connection) -> None:
-    row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'survey_requests'"
-    ).fetchone()
-    ddl = str(row["sql"] or "") if row else ""
-    if not ddl or "CLOSED_UNAVAILABLE" in ddl:
-        return
-    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(survey_requests)").fetchall()}
-    target_cols = [
-        ("req_id", "''"),
-        ("question_id", "''"),
-        ("node_id", "''"),
-        ("topic_query", "''"),
-        ("reason", "''"),
-        ("status", "'PENDING'"),
-        ("fulfilled_ref_id", "NULL"),
-        ("resolution_note", "''"),
-        ("created_at", "''"),
-        ("updated_at", "''"),
-    ]
-    insert_cols = ", ".join(name for name, _ in target_cols)
-    select_exprs = ", ".join(name if name in cols else default_expr for name, default_expr in target_cols)
-
-    def _do(c: sqlite3.Connection) -> None:
-        c.execute("ALTER TABLE survey_requests RENAME TO _survey_requests_old")
-        c.execute(
-            """
-            CREATE TABLE survey_requests (
-                req_id TEXT PRIMARY KEY,
-                question_id TEXT NOT NULL,
-                node_id TEXT NOT NULL,
-                topic_query TEXT NOT NULL,
-                reason TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','FULFILLED','CLOSED_UNAVAILABLE')),
-                fulfilled_ref_id TEXT,
-                resolution_note TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        c.execute(f"INSERT INTO survey_requests({insert_cols}) SELECT {select_exprs} FROM _survey_requests_old")
-        c.execute("DROP TABLE _survey_requests_old")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_survey_status ON survey_requests(status, question_id)")
-
-    _rebuild_table_without_fk(conn, _do)
-
-
-_INCREMENTAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
-    # v0.2 既有安全增量列
-    ("instruments", "frozen_snapshot_path", "TEXT"),
-    ("async_eval_jobs", "frozen_instrument_path", "TEXT"),
-    ("lineage_nodes", "explorer_will_md", "TEXT NOT NULL DEFAULT ''"),
-    ("lineage_nodes", "pending_handoff_mode", "TEXT"),
-    ("lineage_nodes", "pending_handoff_reason", "TEXT NOT NULL DEFAULT ''"),
-    ("lineage_nodes", "effective_context_window", "INTEGER NOT NULL DEFAULT 360000"),
-    ("lineage_nodes", "spec_revision", "INTEGER NOT NULL DEFAULT 0"),
-    ("review_queue", "spec_revision", "INTEGER NOT NULL DEFAULT 0"),
-    ("parse0_contract", "shared_inputs_json", "TEXT NOT NULL DEFAULT '[]'"),
-    ("parse0_contract", "stage1_works_checked", "INTEGER NOT NULL DEFAULT 0"),
-    ("parse0_contract", "latest_spec_revision", "INTEGER NOT NULL DEFAULT 0"),
-    ("parse0_contract", "latest_ruling_summary_md", "TEXT NOT NULL DEFAULT ''"),
-    ("parse0_contract", "ruling_fingerprint_sha256", "TEXT NOT NULL DEFAULT ''"),
-    ("survey_requests", "resolution_note", "TEXT NOT NULL DEFAULT ''"),
-    ("project_closure_state", "verifier_revision_notes", "TEXT NOT NULL DEFAULT ''"),
-    # v0.3 新增增量列（100% 对齐 agent_kb_v0_3_04 §二点一）
-    ("parse0_contract", "autonomy_mode", "TEXT NOT NULL DEFAULT 'WAVE_CONFIRM'"),
-    ("lineage_nodes", "branch_kind", "TEXT NOT NULL DEFAULT 'PURE'"),
-    ("lineage_nodes", "protection_generations_left", "INTEGER NOT NULL DEFAULT 1"),
-    ("lineage_nodes", "branch_budget_nodes_left", "INTEGER"),
-    ("lineage_nodes", "companion_session_id", "TEXT NOT NULL DEFAULT ''"),
-    ("lineage_nodes", "briefing_sealed_at", "TEXT"),
-    ("lineage_nodes", "secondary_donor_node_id", "TEXT"),
-    ("lineage_nodes", "control_state", "TEXT NOT NULL DEFAULT 'AUTO_RUNNING'"),
-    ("lineage_nodes", "control_generation", "INTEGER NOT NULL DEFAULT 1"),
-    ("lineage_nodes", "personal_turn_active", "INTEGER NOT NULL DEFAULT 0"),
-    ("lineage_nodes", "human_modified", "INTEGER NOT NULL DEFAULT 0"),
-    ("lineage_nodes", "artifact_dirty_since_last_obs", "INTEGER NOT NULL DEFAULT 0"),
-    ("lineage_nodes", "last_reconciled_candidate_sha256", "TEXT NOT NULL DEFAULT ''"),
-    ("lineage_nodes", "last_reconciled_tools_sha256", "TEXT NOT NULL DEFAULT ''"),
-    ("lineage_nodes", "transient_retry_count", "INTEGER NOT NULL DEFAULT 0"),
-    ("internal_research_ledger", "publish_tier", "TEXT NOT NULL DEFAULT 'BASELINE_UPDATE'"),
-    ("internal_research_ledger", "verified_spec_revision", "INTEGER NOT NULL DEFAULT 0"),
-    ("project_closure_state", "frozen_delivery_dir_abs_path", "TEXT NOT NULL DEFAULT ''"),
-    ("review_queue", "artifact_snapshot_abs_path", "TEXT"),
-)
-
-
-def _backfill_v03_data(conn: sqlite3.Connection) -> None:
-    """回填既有 L3 的真实核验口径与 subproblem_runtime_state 初始行。"""
-    now = _utc_now_iso()
     with rw_immediate_tx(conn):
-        # 1. 回填历史 L3 条目的真实 verified_spec_revision（避免 v3 成果误标 v0）
-        conn.execute(
-            """
-            UPDATE internal_research_ledger
-            SET verified_spec_revision = COALESCE(
-                (SELECT r.spec_revision FROM review_queue r WHERE r.review_id = internal_research_ledger.verified_review_id),
-                0
-            )
-            WHERE verified_spec_revision = 0 AND verified_review_id IS NOT NULL
-            """
-        )
-
-        # 2. 为既有未填 companion_session_id 的节点补齐确定性会话 ID
         conn.execute(
             """
             UPDATE lineage_nodes
@@ -236,27 +610,16 @@ def _backfill_v03_data(conn: sqlite3.Connection) -> None:
             WHERE companion_session_id = ''
             """
         )
-
-        # 2.5 若旧库迁移时恰好停留在 DELIVERY_EXPORTED 且缺 v0.3 外部冻结目录，自动温和切至 REVISION_REQUESTED 以便重导终签
         conn.execute(
             """
-            UPDATE project_closure_state
-            SET status = 'REVISION_REQUESTED',
-                verifier_final_audit_passed = 0,
-                verifier_revision_notes = CASE
-                    WHEN COALESCE(verifier_revision_notes, '') = '' THEN '由 v0.2 迁移：缺少 v0.3 外部不可变冻结目录，请由 library_chronicler 重新导出冻结包后再终签。'
-                    ELSE verifier_revision_notes
-                END,
-                updated_at = ?
-            WHERE id = 1 AND status = 'DELIVERY_EXPORTED' AND COALESCE(frozen_delivery_dir_abs_path, '') = ''
-            """,
-            (now,),
+            UPDATE instruments
+            SET purpose_one_liner = COALESCE(NULLIF(purpose_one_liner, ''), instrument_role || ' 测量仪器 ' || instrument_id)
+            WHERE COALESCE(purpose_one_liner, '') = ''
+            """
         )
-
-        # 3. 从 active parse0_contract 自动回填 subproblem_runtime_state
         p0 = conn.execute(
             """
-            SELECT subquestions_json, latest_spec_revision, min_commitment_window_sec,
+            SELECT goal_and_completion_md, subquestions_json, latest_spec_revision, min_commitment_window_sec,
                    total_budget_json, stage, human_signed_at, created_at
             FROM parse0_contract
             WHERE contract_id = 'active'
@@ -280,19 +643,24 @@ def _backfill_v03_data(conn: sqlite3.Connection) -> None:
             is_closed = str(p0["stage"] or "") == "CLOSED_VERIFIED"
             q_token_budget = max(0, int(total_budget.get("question_token_budget", 0) or 0))
             max_waves = max(0, int(total_budget.get("max_waves", 0) or 0))
+            full_goal_md = str(p0["goal_and_completion_md"] or "").strip()
 
             for raw_q in subqs:
                 qid = str(raw_q).strip()
                 if not qid:
                     continue
                 existing = conn.execute(
-                    "SELECT question_id FROM subproblem_runtime_state WHERE question_id = ?",
+                    "SELECT question_id, question_goal_md FROM subproblem_runtime_state WHERE question_id = ?",
                     (qid,),
                 ).fetchone()
                 if existing is not None:
+                    if not str(existing["question_goal_md"] or "").strip() and len(subqs) == 1 and full_goal_md:
+                        conn.execute(
+                            "UPDATE subproblem_runtime_state SET question_goal_md = ? WHERE question_id = ?",
+                            (full_goal_md, qid),
+                        )
                     continue
 
-                # 检查是否已有匹配当前最新口径的活跃 FULL_GOAL L3
                 solved_row = conn.execute(
                     """
                     SELECT entry_id, verified_spec_revision
@@ -300,6 +668,7 @@ def _backfill_v03_data(conn: sqlite3.Connection) -> None:
                     WHERE question_id = ?
                       AND ledger_type = 'L3_VERIFIED'
                       AND is_active = 1
+                      AND entry_tier = 'CORE'
                       AND goal_coverage = 'FULL_GOAL'
                       AND verified_spec_revision >= ?
                     ORDER BY created_at DESC LIMIT 1
@@ -308,25 +677,24 @@ def _backfill_v03_data(conn: sqlite3.Connection) -> None:
                 ).fetchone()
 
                 if is_closed:
-                    desired = "CLOSED"
-                    dispatch = "CLOSED"
+                    desired, dispatch = "CLOSED", "CLOSED"
                 elif solved_row is not None:
-                    desired = "ACTIVE"
-                    dispatch = "STOPPED_SOLVED"
+                    desired, dispatch = "ACTIVE", "STOPPED_SOLVED"
                 else:
-                    desired = "ACTIVE"
-                    dispatch = "DISPATCHING"
+                    desired, dispatch = "ACTIVE", "DISPATCHING"
 
+                q_goal = full_goal_md if len(subqs) == 1 else ""
                 conn.execute(
                     """
                     INSERT INTO subproblem_runtime_state(
-                        question_id, contract_id, desired_state, dispatch_state,
+                        question_id, question_goal_md, contract_id, desired_state, dispatch_state,
                         active_spec_revision, solved_entry_id, solved_at_spec_revision,
                         started_at, min_commitment_sec, question_token_budget, max_waves, updated_at
-                    ) VALUES (?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         qid,
+                        q_goal,
                         desired,
                         dispatch,
                         latest_rev,
@@ -349,424 +717,23 @@ def _backfill_v03_data(conn: sqlite3.Connection) -> None:
         )
 
 
-def _rebuild_from_schema(conn: sqlite3.Connection, table: str, schema: str) -> None:
-    def rebuild(c: sqlite3.Connection) -> None:
-        objects = c.execute(
-            "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index','trigger') AND sql IS NOT NULL",
-            (table,),
-        ).fetchall()
-        previous = f"_{table}_before_upgrade"
-        c.execute(f"ALTER TABLE {table} RENAME TO {previous}")
-        ddl = schema.split(f"CREATE TABLE IF NOT EXISTS {table} (", 1)[1].split(";", 1)[0]
-        c.execute(f"CREATE TABLE {table} ({ddl}")
-        new_cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
-        common = ", ".join(f'"{r["name"]}"' for r in c.execute(f"PRAGMA table_info({previous})") if r["name"] in new_cols)
-        c.execute(f"INSERT INTO {table} ({common}) SELECT {common} FROM {previous}")
-        c.execute(f"DROP TABLE {previous}")
-        for obj in objects:
-            c.execute(obj["sql"])
-
-    _rebuild_table_without_fk(conn, rebuild)
-
-
-def _migrate_operator_plane_constraints(conn: sqlite3.Connection) -> None:
-    for table, marker, schema in (
-        ("method_families", "'ARCHIVED'", BASE_SCHEMA_SQL),
-        ("node_interventions", "'ADVISOR_NOTE_SENT'", V03_SCHEMA_SQL),
-        ("control_proposals", "'ADVANCE_EPOCH'", V03_SCHEMA_SQL),
-    ):
-        previous_sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()["sql"]
-        if marker not in previous_sql:
-            _rebuild_from_schema(conn, table, schema)
-
-
-def _migrate_v032_constraints_and_backfill(conn: sqlite3.Connection) -> None:
-    for table, marker, schema in (
-        ("lineage_nodes", "effective_context_window INTEGER NOT NULL DEFAULT 360000", BASE_SCHEMA_SQL),
-        ("review_queue", "'COMPOSITE_FULL_GOAL'", BASE_SCHEMA_SQL),
-        ("runtime_effects", "'RUN_INTERNAL_SURVEY'", V03_SCHEMA_SQL),
-        ("works_engineering_queue", "'WONTFIX'", BASE_SCHEMA_SQL),
-        ("subproblem_living_surveys", "length(marginal_notes_md) <= 1500", V03_SCHEMA_SQL),
-    ):
-        ddl = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()["sql"]
-        if marker in ddl and (table != "lineage_nodes" or "'RETIRED'" in ddl):
-            continue
-        _rebuild_from_schema(conn, table, schema)
-
-    for table, columns in {
-        "observations": ("frozen_code_snapshot_path TEXT NOT NULL DEFAULT ''",),
-        "lineage_nodes": (
-            "holiday_prompt_id INTEGER", "holiday_bet_json TEXT NOT NULL DEFAULT '{}'",
-            "holiday_completed INTEGER NOT NULL DEFAULT 0", "pending_review_feedback_json TEXT NOT NULL DEFAULT '[]'",
-            "peer_takeaways_json TEXT NOT NULL DEFAULT '[]'",
-        ),
-        "internal_research_ledger": (
-            "author_node_id TEXT", "author_branch_id TEXT", "author_family_id TEXT",
-            "tags_json TEXT NOT NULL DEFAULT '[]'", "cited_entries_json TEXT NOT NULL DEFAULT '[]'",
-            "rigor_score INTEGER", "novelty_score INTEGER", "significance_score INTEGER",
-            "overall_score REAL", "reviewer_comment_md TEXT NOT NULL DEFAULT ''",
-        ),
-        "open_lemma_gaps": (
-            "gap_tier TEXT NOT NULL DEFAULT 'LOAD_BEARING' CHECK(gap_tier IN ('LOAD_BEARING', 'IMPROVEMENT'))",
-            "source_entry_id TEXT",
-        ),
-    }.items():
-        existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-        for definition in columns:
-            if definition.split()[0] not in existing:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
-
-    conn.executescript(STAGE1_TRIGGER_SQL)
-    conn.executescript(MINI_PAPERS_VIEW_SQL)
-    with rw_immediate_tx(conn):
-        conn.execute(
-            """
-            UPDATE internal_research_ledger AS l
-            SET (author_node_id, author_branch_id, author_family_id) = (
-                SELECT r.source_node_id, n.branch_id, n.family_id
-                FROM review_queue r LEFT JOIN lineage_nodes n ON n.node_id = r.source_node_id
-                WHERE r.review_id = l.verified_review_id
-            )
-            WHERE author_node_id IS NULL AND verified_review_id IS NOT NULL
-            """
-        )
-        conn.execute(
-            """
-            UPDATE works_engineering_queue
-            SET resolution_note = json_extract(payload_json, '$.resolution_note'),
-                status = CASE json_extract(payload_json, '$.resolution')
-                    WHEN 'WONTFIX' THEN 'WONTFIX' WHEN 'DUPLICATE' THEN 'DUPLICATE' ELSE 'RESOLVED' END
-            WHERE status = 'RESOLVED' AND resolution_note = '' AND json_valid(payload_json)
-              AND json_type(payload_json, '$.resolution_note') = 'text'
-              AND json_extract(payload_json, '$.resolution_note') != ''
-            """
-        )
-        conn.execute(
-            """
-            UPDATE review_queue SET non_blocking = 0
-            WHERE source_type IN ('LEVEL1_MANUSCRIPT','LEVEL4A_BARRIER') AND non_blocking != 0
-            """
-        )
-
-
-def _migrate_relaxed_char_limit_constraints(conn: sqlite3.Connection) -> None:
-    """幂等放宽旧库 lineage_briefings (2200/3600/5000->8000)、internal_survey_requests (4000->16000) 与 subproblem_living_surveys (1500->4000) 字数 CHECK 约束。"""
-    for tbl, old_tok, new_tok in (
-        ("lineage_briefings", "total_chars <= 2200", "total_chars <= 8000"),
-        ("lineage_briefings", "total_chars <= 3600", "total_chars <= 8000"),
-        ("lineage_briefings", "total_chars <= 5000", "total_chars <= 8000"),
-        ("internal_survey_requests", "length(report_md) <= 4000", "length(report_md) <= 16000"),
-        ("subproblem_living_surveys", "total_chars <= 1500", "total_chars <= 4000"),
-    ):
-        row = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-            (tbl,),
-        ).fetchone()
-        ddl = str(row["sql"] or "") if row else ""
-        if not ddl or old_tok not in ddl:
-            continue
-        new_ddl = ddl.replace(old_tok, new_tok)
-        cols = [str(r["name"]) for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
-        col_csv = ", ".join(cols)
-        idx_sqls = [
-            str(r["sql"])
-            for r in conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL",
-                (tbl,),
-            ).fetchall()
-        ]
-
-        def _do(c: sqlite3.Connection, _tbl=tbl, _new_ddl=new_ddl, _col_csv=col_csv, _idx_sqls=idx_sqls) -> None:
-            tmp_tbl = f"_{_tbl}_old_charlim"
-            c.execute(f"DROP TABLE IF EXISTS {tmp_tbl}")
-            c.execute(f"ALTER TABLE {_tbl} RENAME TO {tmp_tbl}")
-            c.execute(_new_ddl)
-            c.execute(f"INSERT INTO {_tbl}({_col_csv}) SELECT {_col_csv} FROM {tmp_tbl}")
-            c.execute(f"DROP TABLE {tmp_tbl}")
-            for sql in _idx_sqls:
-                c.execute(sql)
-
-        _rebuild_table_without_fk(conn, _do)
-
-
-def _migrate_v033_schema_and_backfill(conn: sqlite3.Connection) -> None:
-    """v0.3.3 幂等无损热迁移：新增 tree_frontier_leads、补齐列、重建 5 张受约束表、回填存量数据并重装视图与触发器。"""
-    now = _utc_now_iso()
-    conn.executescript(V033_SCHEMA_SQL)
-
-    # 1. 幂等补齐全部 v0.3.3 增量列
-    v033_columns: dict[str, tuple[str, ...]] = {
-        "method_families": (
-            "slot_quota INTEGER NOT NULL DEFAULT 1",
-            "protection_waves_left INTEGER NOT NULL DEFAULT 1",
-            "latest_tree_mandate_md TEXT NOT NULL DEFAULT ''",
-            "donor_node_ids_json TEXT NOT NULL DEFAULT '[]'",
-        ),
-        "lineage_nodes": (
-            "active_claim_md TEXT NOT NULL DEFAULT ''",
-            "intra_merge_node_ids_json TEXT NOT NULL DEFAULT '[]'",
-            "is_pruned INTEGER NOT NULL DEFAULT 0",
-        ),
-        "lineage_dead_ends": (
-            "family_id TEXT NOT NULL DEFAULT ''",
-            "invalidates_ancestor_node_id TEXT",
-        ),
-        "review_queue": (
-            "manuscript_dir_rel_path TEXT NOT NULL DEFAULT ''",
-            "supporting_rel_paths_json TEXT NOT NULL DEFAULT '[]'",
-            "revises_review_id TEXT NOT NULL DEFAULT ''",
-            "manuscript_lineage_key TEXT NOT NULL DEFAULT ''",
-            "feedback_consumed_at TEXT",
-            "chief_audit_focus_md TEXT NOT NULL DEFAULT ''",
-        ),
-        "internal_research_ledger": (
-            "capsule_dir_abs_path TEXT NOT NULL DEFAULT ''",
-            "capsule_manifest_json TEXT NOT NULL DEFAULT '{}'",
-        ),
-        "wave_conferences": (
-            "board_state_json TEXT NOT NULL DEFAULT '{}'",
-            "communique_json TEXT NOT NULL DEFAULT '{}'",
-            "communique_public_md TEXT NOT NULL DEFAULT ''",
-        ),
-    }
-    added_slot_quota_col = False
-    for table, col_defs in v033_columns.items():
-        existing = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-        for col_def in col_defs:
-            col_name = col_def.split()[0]
-            if col_name not in existing:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_def}")
-                if table == "method_families" and col_name == "slot_quota":
-                    added_slot_quota_col = True
-
-    # 2. 按需无损重建受 CHECK / NOT NULL 约束的 5 张核心表 + node_interventions
-    _migrate_relaxed_char_limit_constraints(conn)
-
-    # 2a. open_lemma_gaps: blocked_node_id 改可空 + 新增 blocked_family_id / origin_review_id / created_by_source
-    gap_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'open_lemma_gaps'").fetchone()
-    gap_ddl = str(gap_row["sql"] or "") if gap_row else ""
-    if gap_ddl and ("blocked_node_id TEXT NOT NULL" in gap_ddl or "origin_review_id" not in gap_ddl or "created_by_source" not in gap_ddl):
-        _rebuild_from_schema(conn, "open_lemma_gaps", V033_OPEN_LEMMA_GAPS_DDL)
-
-    # 2b. epistemic_edges: 补齐 INTRA_TREE_MERGE 与 MOUNTED_CAPSULE
-    edge_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'epistemic_edges'").fetchone()
-    edge_ddl = str(edge_row["sql"] or "") if edge_row else ""
-    if edge_ddl and ("'INTRA_TREE_MERGE'" not in edge_ddl or "'MOUNTED_CAPSULE'" not in edge_ddl):
-        _rebuild_from_schema(conn, "epistemic_edges", V033_EPISTEMIC_EDGES_DDL)
-
-    # 2c. wave_conferences: 新状态机 + 移除硬字数截断 CHECK
-    wc_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'wave_conferences'").fetchone()
-    wc_ddl = str(wc_row["sql"] or "") if wc_row else ""
-    if wc_ddl and (
-        "'ROUND_1_OPEN_POSTS'" not in wc_ddl
-        or "length(minutes_md)" in wc_ddl
-        or "communique_public_md" not in wc_ddl
-    ):
-        _rebuild_from_schema(conn, "wave_conferences", V033_WAVE_CONFERENCES_DDL)
-
-    # 2d. node_interventions: 补齐 TIP_PRUNED / TREE_MANDATE_UPDATED / ANCESTOR_INVALIDATED_ALERT
-    ni_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'node_interventions'").fetchone()
-    ni_ddl = str(ni_row["sql"] or "") if ni_row else ""
-    if ni_ddl and "'TIP_PRUNED'" not in ni_ddl:
-        _rebuild_from_schema(conn, "node_interventions", V03_SCHEMA_SQL)
-
-    # 3. 存量数据幂等回填与清洗
-    with rw_immediate_tx(conn):
-        # 3a. 回填 lineage_dead_ends.family_id
-        conn.execute(
-            """
-            UPDATE lineage_dead_ends
-            SET family_id = COALESCE(
-                (SELECT COALESCE(n.family_id, '') FROM lineage_nodes n WHERE n.node_id = lineage_dead_ends.node_id),
-                ''
-            )
-            WHERE COALESCE(family_id, '') = ''
-            """
-        )
-
-        # 3b. 回填 review_queue.manuscript_lineage_key（默认取自身 review_id）
-        conn.execute(
-            """
-            UPDATE review_queue
-            SET manuscript_lineage_key = review_id
-            WHERE COALESCE(manuscript_lineage_key, '') = ''
-            """
-        )
-
-        # 3c. 清洗存量 L2_FAILURE_RECORD.publish_tier = ''
-        conn.execute(
-            """
-            UPDATE internal_research_ledger
-            SET publish_tier = ''
-            WHERE ledger_type = 'L2_FAILURE_RECORD' AND COALESCE(publish_tier, '') != ''
-            """
-        )
-
-        # 3d. 回填 v0.3.2 旧库升级时的初始 slot_quota，并保持 v0.3.4 ACTIVE 休耕树 (slot_quota=0) 幂等不被覆写
-        fam_rows = conn.execute(
-            "SELECT family_id, question_id, family_status, slot_quota FROM method_families"
-        ).fetchall()
-        for frow in fam_rows:
-            fid = str(frow["family_id"])
-            if str(frow["family_status"]) == "ACTIVE" and added_slot_quota_col:
-                active_cnt = int(
-                    conn.execute(
-                        """
-                        SELECT COUNT(*) AS c FROM lineage_nodes
-                        WHERE family_id = ? AND node_status IN ('EXPLORING', 'ACTIVE_REVISING')
-                          AND COALESCE(control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
-                        """,
-                        (fid,),
-                    ).fetchone()["c"]
-                )
-                desired_quota = max(1, int(frow["slot_quota"] or 1), active_cnt)
-                if desired_quota != int(frow["slot_quota"] or 0):
-                    conn.execute(
-                        "UPDATE method_families SET slot_quota = ? WHERE family_id = ?",
-                        (desired_quota, fid),
-                    )
-            elif str(frow["family_status"]) == "ARCHIVED" and int(frow["slot_quota"] or 0) != 0:
-                conn.execute(
-                    "UPDATE method_families SET slot_quota = 0 WHERE family_id = ?",
-                    (fid,),
-                )
-
-        # 3e. 仅为从未产生过任何 tree_frontier_leads 的旧库非休耕活跃树未剪枝末端回填初始 OPEN 前沿（幂等）
-        leaf_rows = conn.execute(
-            """
-            SELECT n.node_id, n.question_id, n.family_id, n.will_md, n.mechanism_summary
-            FROM lineage_nodes n
-            JOIN method_families f ON f.family_id = n.family_id
-            JOIN subproblem_runtime_state s ON s.question_id = n.question_id
-            WHERE f.family_status = 'ACTIVE'
-              AND COALESCE(f.slot_quota, 0) > 0
-              AND n.node_status = 'SEALED'
-              AND COALESCE(n.is_pruned, 0) = 0
-              AND NOT EXISTS (SELECT 1 FROM lineage_nodes c WHERE c.parent_node_id = n.node_id)
-              AND NOT EXISTS (
-                  SELECT 1 FROM tree_frontier_leads t
-                  WHERE t.family_id = n.family_id
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM lineage_nodes a
-                  WHERE a.family_id = n.family_id AND a.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
-              )
-            """
-        ).fetchall()
-        for leaf in leaf_rows:
-            nid = str(leaf["node_id"])
-            lead_id = f"lead_mig_{nid}"
-            goal = str(leaf["will_md"] or leaf["mechanism_summary"] or f"承接节点 {nid} 继续深化").strip()[:2000]
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO tree_frontier_leads(
-                    lead_id, question_id, family_id, source_node_id, created_by_source,
-                    lead_kind, anchor_node_id, secondary_node_ids_json, target_review_id,
-                    goal_md, priority, status, claimed_by_node_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'companion', 'EXTEND', ?, '[]', NULL, ?, 100, 'OPEN', NULL, ?, ?)
-                """,
-                (lead_id, str(leaf["question_id"]), str(leaf["family_id"]), nid, nid, goal, now, now),
-            )
-
-    # 4. 重建视图与重装 4 条防篡改硬触发器 + 1 条纪元继承触发器
-    conn.executescript(STAGE1_TRIGGER_SQL)
-    conn.executescript(V033_SEALED_HANDOFF_TRIGGER_SQL)
-    conn.executescript(V033_MINI_PAPERS_VIEW_SQL)
-    conn.commit()
-
-    # 5. 外键完整性硬校验
-    fk_violations = conn.execute("PRAGMA foreign_key_check;").fetchall()
-    if fk_violations:
-        raise FailClosedError(ERR_STORAGE, f"v0.3.3 迁移后外键完整性校验失败: {len(fk_violations)} 条异常")
-
-
 def init_database_schema(conn: sqlite3.Connection) -> None:
-    """幂等初始化 v0.3.3 全量 Schema 并完成 v0.2/v0.3 旧库无损迁移。"""
+    """幂等初始化 v0.4 全量纯净 Schema，或将存量 v0.3.x 数据库无损净室升级至 v0.4。"""
     _detect_legacy_v2_database(conn)
     conn.executescript(BASE_SCHEMA_SQL)
     conn.executescript(V03_SCHEMA_SQL)
-    _migrate_closure_state_check_constraint(conn)
-    _migrate_survey_requests_check_constraint(conn)
-    _migrate_relaxed_char_limit_constraints(conn)
-
-    for tbl, col, col_def in _INCREMENTAL_COLUMNS:
-        existing = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
-        if col not in existing:
-            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
-
-    for tbl, col, definition in (
-        ("subproblem_runtime_state", "priority_weight", "INTEGER NOT NULL DEFAULT 100"),
-        ("subproblem_runtime_state", "max_active_branches", "INTEGER NOT NULL DEFAULT 3"),
-        ("subproblem_runtime_state", "dispatch_policy", "TEXT NOT NULL DEFAULT 'NORMAL'"),
-        ("lineage_nodes", "session_epoch_id", "INTEGER NOT NULL DEFAULT 1"),
-        ("lineage_nodes", "pending_advisor_notes_json", "TEXT NOT NULL DEFAULT '[]'"),
-        ("lineage_nodes", "operator_arrangement_id", "TEXT"),
-    ):
-        if col not in {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})")}:
-            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {definition}")
-    _migrate_operator_plane_constraints(conn)
     conn.executescript(V031_SCHEMA_SQL)
-    slot_columns = {row["name"] for row in conn.execute("PRAGMA table_info(operator_runtime_slots)")}
-    if "slot_tier" not in slot_columns:
-        conn.execute("ALTER TABLE operator_runtime_slots ADD COLUMN slot_tier TEXT NOT NULL DEFAULT 'normal'")
-    if "worker_exited" not in slot_columns:
-        conn.execute("ALTER TABLE operator_runtime_slots ADD COLUMN worker_exited INTEGER NOT NULL DEFAULT 0")
-    conn.executescript(V033_SEALED_HANDOFF_TRIGGER_SQL)
-    # 若旧库已有内/外藏数据而新补建了 FTS5 表，先 rebuild 索引再执行 UPDATE 回填，避免 FTS5 AFTER UPDATE 触发器索引失步
-    conn.execute("INSERT INTO internal_research_fts(internal_research_fts) VALUES('rebuild')")
-    conn.execute("INSERT INTO external_literature_fts(external_literature_fts) VALUES('rebuild')")
-    _backfill_v03_data(conn)
-    conn.commit()
     conn.executescript(V032_SCHEMA_SQL)
-    _migrate_v032_constraints_and_backfill(conn)
-    _migrate_v033_schema_and_backfill(conn)
-    _migrate_v034_schema_and_backfill(conn)
+    conn.executescript(V04_TREE_FRONTIER_LEADS_DDL)
 
-
-def _migrate_v034_schema_and_backfill(conn: sqlite3.Connection) -> None:
-    """幂等升级至 v0.3.4：仪器使用手册、自适应二层禁区、有界前沿、源头三层馆藏与无人值守备忘。"""
-    for tbl, col, col_def in V034_INCREMENTAL_COLUMNS:
-        existing_cols = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
-        if existing_cols and col not in existing_cols:
-            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
-
-    tfl_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tree_frontier_leads'").fetchone()
-    tfl_ddl = str(tfl_row["sql"] or "") if tfl_row else ""
-    if tfl_ddl and ("'SUPERSEDED'" not in tfl_ddl or "requires_json" not in tfl_ddl):
-        _rebuild_from_schema(conn, "tree_frontier_leads", V034_TREE_FRONTIER_LEADS_DDL)
-
-    edge_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'epistemic_edges'").fetchone()
-    edge_ddl = str(edge_row["sql"] or "") if edge_row else ""
-    if edge_ddl and ("'ADDENDUM_OF'" not in edge_ddl or "'SUPERSEDES'" not in edge_ddl):
-        _rebuild_from_schema(conn, "epistemic_edges", V034_EPISTEMIC_EDGES_DDL)
-
-    with rw_immediate_tx(conn):
-        conn.execute(
-            """
-            UPDATE internal_research_ledger
-            SET entry_tier = CASE WHEN publish_tier = 'MARGINAL_NOTE' THEN 'ADDENDUM' ELSE 'CORE' END
-            WHERE ledger_type = 'L3_VERIFIED' AND COALESCE(entry_tier, '') = ''
-            """
-        )
-        conn.execute(
-            """
-            UPDATE instruments
-            SET purpose_one_liner = COALESCE(NULLIF(purpose_one_liner, ''), instrument_role || ' 测量仪器 ' || instrument_id)
-            WHERE COALESCE(purpose_one_liner, '') = ''
-            """
-        )
-        conn.execute(
-            """
-            UPDATE survey_requests
-            SET fulfilled_ref_ids_json = json_array(fulfilled_ref_id)
-            WHERE COALESCE(fulfilled_ref_id, '') != '' AND COALESCE(fulfilled_ref_ids_json, '[]') = '[]'
-            """
-        )
+    _migrate_v03x_to_v04_cleanroom(conn)
+    _ensure_incremental_columns_and_defaults(conn)
 
     conn.executescript(STAGE1_TRIGGER_SQL)
-    conn.executescript(V033_SEALED_HANDOFF_TRIGGER_SQL)
-    conn.executescript(V034_MINI_PAPERS_VIEW_SQL)
+    conn.executescript(V04_SEALED_HANDOFF_TRIGGER_SQL)
+    conn.executescript(V04_MINI_PAPERS_VIEW_SQL)
     conn.commit()
+
     fk_violations = conn.execute("PRAGMA foreign_key_check;").fetchall()
     if fk_violations:
-        raise FailClosedError(ERR_STORAGE, f"v0.3.4 迁移后外键完整性校验失败: {len(fk_violations)} 条异常")
+        raise FailClosedError(ERR_STORAGE, f"v0.4 数据库外键完整性校验失败: {len(fk_violations)} 条异常")

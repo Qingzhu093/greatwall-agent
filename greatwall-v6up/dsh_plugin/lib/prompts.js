@@ -30,8 +30,8 @@ export const ROLE_MCP_TOOLS = Object.freeze(Object.fromEntries(
 /** 已封存伴随助手进入研讨会参会态时的只读窄工具子集（物理卸载全部档案写与发起综述工具）。 */
 export const SEALED_COMPANION_CONFERENCE_TOOLS = Object.freeze([
   'get_companion_context',
-  'read_lineage_graph',
-  'get_living_survey',
+  'pull_lineage',
+  'get_library_overview',
   'query_library_catalog',
   'get_library_entry',
   'submit_conference_statement',
@@ -40,11 +40,26 @@ export const SEALED_COMPANION_CONFERENCE_TOOLS = Object.freeze([
 /** 37% 苏格拉底问诊第 1 拍伴随提问工具子集（物理卸载 record_reflection_and_unlock_pull，杜绝未问先判自问自答）。 */
 export const COMPANION_REFLECT_ASK_TOOLS = Object.freeze([
   'get_companion_context',
-  'read_lineage_graph',
+  'pull_lineage',
+  'get_library_overview',
   'query_library_catalog',
   'get_library_entry',
   'request_literature_survey',
 ])
+
+/**
+ * 阶段白名单（v0.4 纯净契约）：37% 反思问诊 / 62% 夜科学漫游 / 85% HANDOFF_SEAL 清醒交班封存。
+ * 触发水位由 core_python/config.json 的 session_context_clock 驱动：
+ * context_reflect_hint_pct=0.37 / context_holiday_pct=0.62 / context_handoff_pct=0.85。
+ * 严禁在代码内硬编码任何旧 70% 水位。
+ */
+export const CONTEXT_CLOCK_STAGES = Object.freeze({
+  REFLECT: 'REFLECT_37',
+  HOLIDAY: 'HOLIDAY_52',
+  HANDOFF: 'HANDOFF_SEAL',
+  TERMINATED: 'NODE_TERMINATED',
+})
+
 
 export const ALL_MCP_TOOLS = Object.freeze(new Set(Object.values(ROLE_MCP_TOOLS).flat()))
 export const ALL_31_MCP_TOOLS = ALL_MCP_TOOLS
@@ -59,7 +74,8 @@ export function resolvePlatformShellTool(platform = process.platform) {
  * - `library_verifier`: 只读 submission/ + 受限可写 reviewer_scratch/ + 平台 Shell
  * - `lineage_companion` / `gw_chief`: 只读 fs + search
  * - `external_surveyor`: 仅 web_search / web_fetch（唯一联网，零本地 fs 防院内泄露）
- * - `library_chronicler` / `conference_chair`: `[]`（物理 0 原生工具）
+ * - `library_chronicler`: `[]`（物理 0 原生工具；MCP 侧授权 get_chronicler_snapshot 与 publish_archive_map 等馆藏窄工具）
+ * - `conference_chair`: `[]`（物理 0 原生工具）
  */
 export function resolvePlatformAllowedTools(role, platform = process.platform) {
   const shell = resolvePlatformShellTool(platform)

@@ -80,7 +80,7 @@ def tool_submit_holiday_bet(
         )
     return build_tool_receipt(
         conn=conn, tool_name="submit_holiday_bet", question_id=node["question_id"], node_id=node_id,
-        next_step_guidance="反思假设已落库，即将恢复写码与评测。请优先将洞见融入原主线收官或运行轻量探针；若本代剩余窗口不足以完整实测，可在 70% 交接时如实标记 UNTESTED 留给下一代深挖。",
+        next_step_guidance="反思假设已落库，即将恢复写码与评测。请优先将洞见融入原主线收官或运行轻量探针；若本代剩余窗口不足以完整实测，可在 85% 清醒交班（HANDOFF_SEAL）时如实标记 UNTESTED 留给下一代深挖。",
         data={"node_id": node_id, "holiday_completed": True},
     )
 
@@ -685,8 +685,8 @@ def tool_run_isolated_eval(
             "平台仪器/基础设施故障已自动报修工造司，非你算法问题（零处罚、不扣修补配额、不进缓存）。"
             + (" 该仪器已触发连续3次故障熔断。" if circuit_broken else "")
         )
-    elif clock_sig["trigger"] == "HANDOFF_70":
-        guidance = f"已产出 {obs_id} ({obs_status})。水位已达 >=70%，请立即停止改码并在最后 1 轮只读回合亲笔总结成果与《科研遗嘱》！"
+    elif clock_sig["trigger"] == "HANDOFF_SEAL":
+        guidance = f"已产出 {obs_id} ({obs_status})。水位已达收官阈值（>=85%），请立即停止改码并在最后 1 轮只读回合亲笔总结成果与精确失效边界！"
     elif clock_sig["trigger"] == "REFLECT_37":
         guidance = f"已产出 {obs_id} ({obs_status})。水位已跨 37%，回合间隙将切入伴随元反思并解锁内藏 L3/L2 与《子题全局总览》！"
     else:

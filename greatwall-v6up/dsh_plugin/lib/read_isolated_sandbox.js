@@ -2,7 +2,8 @@
  * GreatWall v0.3 全院 10 角色双向隔离读写沙箱与同步 Guard。
  *
  * 物理权限红线：
- * 1. `explorer`：锁在本人 `worktreeAbsPath`，`.greatwall_donors/` 与 `inputs/` 只读禁改；支持 70% 动态只读锁；
+ * 1. `explorer`：锁在本人 `worktreeAbsPath`，`inputs/`、`.parent_archive/`（父节点同卷硬链接只读抽屉）、
+ *    `.greatwall_donors/`、`.greatwall_intra_donors/` 与 `.greatwall_library/` 只读禁改；支持 85%（HANDOFF_SEAL）动态只读锁；
  * 2. `library_verifier`：锁在独立空白盲审沙箱 `sandboxAbsPath`，物理禁写、禁网、禁读 `greatwall.db` / 原 `worktrees/`；
  * 3. `works_engineer`：仅限实验工作区，严禁修改 `worktrees/`；
  * 4. `external_surveyor`：唯一可联网，严禁读写任何本地文件或调用 Shell（物理零院内成果泄露）；
@@ -39,6 +40,14 @@ export const READONLY_FS_TOOL_NAMES = new Set(['read', 'glob', 'grep', 'read_ima
 const DEFAULT_SANDBOX_PATH_TOOLS = new Map([['read', 'file_path'], ['glob', 'path'], ['grep', 'path']])
 const ARXIV_ARTICLE_URL = /^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/((?:\d{4}\.\d{4,5}|[a-z][a-z.-]*\/\d{7})(?:v\d+)?)(?:\.pdf)?(?:[?#].*)?$/i
 export const HOLIDAY_UNLOCK_TOOL = 'submit_holiday_bet'
+
+/** 工作树内只读挂载抽屉（允许 explorer 读取，物理拦截一切写入/修改/删除）。 */
+export const WORKTREE_READONLY_MOUNT_DIRS = Object.freeze([
+  '.parent_archive',
+  '.greatwall_donors',
+  '.greatwall_intra_donors',
+  '.greatwall_library',
+])
 
 export const PROCESS_MD_FORBIDDEN_RE = /(?:^|[\\/])(?:HANDOFF[^\\/]*|REVIEW[^\\/]*|SUPERVISORY[^\\/]*|LINEAGE_BRIEFING[^\\/]*|.*_(?:AUDIT|CLOSURE|HANDOFF|BRIEFING|VERDICT|REPORT))\.md$/i
 
@@ -118,7 +127,7 @@ function maskOwnSandboxInCommand(cmd, sandboxCanon) {
 export function evaluateShellCommandGuard(commandText, opts) {
   const role = String(opts.role || '')
   if (opts.readonly) {
-    return 'SANDBOX_VIOLATION: 该会话已进入只读保护态（70% 遗嘱收官或结案归档），禁止再执行任何 Shell 命令'
+    return 'SANDBOX_VIOLATION: 该会话已进入只读保护态（85% HANDOFF_SEAL 清醒交班或结案归档），禁止再执行任何 Shell 命令'
   }
   if (NO_SHELL_ROLES.has(role)) {
     return `SANDBOX_VIOLATION: 角色 ${role} 无终端执行权限`
@@ -134,8 +143,8 @@ export function evaluateShellCommandGuard(commandText, opts) {
   if (PROTECTED_TOKEN_RE.test(cmdForProtCheck)) {
     return 'SANDBOX_VIOLATION: Shell 命令严禁触及受保护数据库、隐藏校准集或外部不可变冻结资产'
   }
-  if (/(?:\.greatwall_donors|\.greatwall_intra_donors|\.greatwall_library)\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
-    return 'SANDBOX_VIOLATION: .greatwall_donors/、.greatwall_intra_donors/ 与 .greatwall_library/ 为只读参考挂载目录，严禁写入或修改'
+  if (/(?:\.parent_archive|\.greatwall_donors|\.greatwall_intra_donors|\.greatwall_library)\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
+    return 'SANDBOX_VIOLATION: .parent_archive/（父节点只读抽屉）、.greatwall_donors/、.greatwall_intra_donors/ 与 .greatwall_library/ 均为只读挂载目录，严禁写入、修改或删除'
   }
   if (role === 'library_verifier' && /\bsubmission\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
     return 'SANDBOX_VIOLATION: library_verifier 的 submission/ 目录为物理只读审稿区，仅允许在 reviewer_scratch/ 内写入复验脚本'
@@ -262,12 +271,12 @@ export function createSandboxCallEvaluator(opts) {
     if (isReadonlyNow && (isWriteTool || isShellTool || READONLY_BLOCKED_MCP_TOOLS.has(name))) {
       if (opts.readonlyPhase?.() === 'HOLIDAY_52') {
         if (role === 'explorer' && name === HOLIDAY_UNLOCK_TOOL) return undefined
-        return `SANDBOX_VIOLATION: 52% 夜科学停码期禁止写入、终端和评测；提交 ${HOLIDAY_UNLOCK_TOOL} 或完成两回合后恢复。`
+        return `SANDBOX_VIOLATION: 夜科学停码期禁止写入、终端和评测；提交 ${HOLIDAY_UNLOCK_TOOL} 或完成两回合后恢复。`
       }
       if (opts.readonlyPhase?.() === 'REFLECT_37') {
         return `SANDBOX_VIOLATION: 37% 苏格拉底专家问诊回合禁止写入、终端与评测 (${name})；请直接用 <=500 字纯文本回答伴随助手的诊断问题，答毕自动恢复全部研究权限！`
       }
-      return `SANDBOX_VIOLATION: 该会话已处于只读态（70% 遗嘱或已封存/归档），严禁调用写入、终端或状态变更工具 (${name})`
+      return `SANDBOX_VIOLATION: 该会话已处于只读态（85% HANDOFF_SEAL 清醒交班或已封存/归档），严禁调用写入、终端或状态变更工具 (${name})`
     }
 
     if (ALL_MCP_TOOLS.has(name) || name.startsWith('greatwall_')) {
@@ -353,9 +362,10 @@ export function createSandboxCallEvaluator(opts) {
       const isPublicOrSpillRead = isPureReadTool && (isAllowedPublicRead(canon) || isAllowedDshSpillRead(canon))
       const isSpillOnlyRead = isPureReadTool && isAllowedDshSpillRead(canon)
       const worktreeInputsCanon = sandboxCanon ? path.join(sandboxCanon, 'inputs') : ''
-      const worktreeDonorsCanon = sandboxCanon ? path.join(sandboxCanon, '.greatwall_donors') : ''
-      const worktreeIntraDonorsCanon = sandboxCanon ? path.join(sandboxCanon, '.greatwall_intra_donors') : ''
-      const worktreeLibraryCanon = sandboxCanon ? path.join(sandboxCanon, '.greatwall_library') : ''
+      // v0.4：.parent_archive/（父节点同卷硬链接只读抽屉）与三类胶囊/供体挂载同等物理只读
+      const worktreeReadonlyMountCanons = sandboxCanon
+        ? WORKTREE_READONLY_MOUNT_DIRS.map((dir) => path.join(sandboxCanon, dir))
+        : []
 
       if (role === 'gw_chief') {
         // v0.3.3：允许 gw_chief 只读工作区、分支 worktrees/、final_delivery/ 及外置 library_capsules/snapshots/eval_artifacts/frozen_deliveries，铁血屏蔽 DB/_hidden/blind_sandboxes
@@ -366,14 +376,8 @@ export function createSandboxCallEvaluator(opts) {
         if (isWriteTool && worktreeInputsCanon && isInsideRoot(canon, worktreeInputsCanon)) {
           return `SANDBOX_VIOLATION: ${role} 严禁修改只读公开输入挂载目录 (${pVal})`
         }
-        if (
-          isWriteTool && (
-            (worktreeDonorsCanon && isInsideRoot(canon, worktreeDonorsCanon)) ||
-            (worktreeIntraDonorsCanon && isInsideRoot(canon, worktreeIntraDonorsCanon)) ||
-            (worktreeLibraryCanon && isInsideRoot(canon, worktreeLibraryCanon))
-          )
-        ) {
-          return `SANDBOX_VIOLATION: ${role} 严禁修改只读参考/胶囊挂载目录 (${pVal})`
+        if (isWriteTool && worktreeReadonlyMountCanons.some((mount) => isInsideRoot(canon, mount))) {
+          return `SANDBOX_VIOLATION: ${role} 严禁修改只读参考/胶囊挂载目录（含 .parent_archive/ 父节点只读抽屉）(${pVal})`
         }
         if ((!sandboxCanon || !isInsideRoot(canon, sandboxCanon)) && !isPublicOrSpillRead) {
           return `SANDBOX_VIOLATION: ${role} 仅限在配对隔离工作树 (${effectiveSandboxDir}) 与公开只读输入区内访问，禁止越界 ${pVal}`

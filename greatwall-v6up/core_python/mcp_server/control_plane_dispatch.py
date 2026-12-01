@@ -293,13 +293,14 @@ def dispatch_control_call(
             return {"ok": True, "data": record_human_stop(conn, note=str(p.get("note", "HUMAN_UI_OR_CLI_STOP")))}
 
         if method == "control_plane/record_pending_handoff":
+            raw_mode = str(p.get("mode", "HANDOFF_SEAL")).strip().upper()
             return {
                 "ok": True,
                 "data": record_pending_handoff(
                     conn,
                     node_id=str(p["node_id"]),
-                    mode=str(p.get("mode", "HANDOFF_70")),
-                    explorer_will_md=str(p.get("explorer_will_md", "")),
+                    mode=raw_mode,
+                    explorer_summary_md=str(p.get("explorer_summary_md", "")),
                     reason=str(p.get("reason", "")),
                 ),
             }

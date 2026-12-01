@@ -1,4 +1,4 @@
-"""GreatWall Agent v0.3.4 科研前线与评审窄工具契约（explorer / lineage_companion / library_verifier）。"""
+"""GreatWall Agent v0.4 科研前线与盲审窄工具契约（explorer / lineage_companion / library_verifier）。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from .tool_specs_common import _schema, _spec
 
 RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     # ========================================================================
-    # 1. explorer & 共享三层 Pull 工具（8 个）
+    # 1. explorer & 共享 Pull 工具（8 个）
     # ========================================================================
     _spec(
         name="run_isolated_eval",
@@ -16,7 +16,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         long_running=True,
-        description="[explorer] 统一三档仪器隔离调用：probe（诊断不记 Obs）/ official（正式凭证）/ heavy（冻结快照异步幂等取回）；调用前可调 get_library_entry('INST:<id>') 查阅仪器使用手册。",
+        description="[explorer] 统一三档仪器隔离调用：probe（诊断不记 Obs）/ official（正式凭证）/ heavy（冻结快照异步幂等取回）；可调 get_library_entry('INST:<id>') 查阅仪器手册。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -35,7 +35,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="submit_holiday_bet",
         roles="explorer",
         access="write",
-        description="[explorer] 52% 夜科学只读绿洲唯一写入入口，登记可证伪赌注并恢复写码和评测。",
+        description="[explorer] 62% 夜科学只读漫游唯一写入入口，登记可证伪非线性构想并恢复实验。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -47,10 +47,10 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     _spec(
-        name="get_living_survey",
+        name="get_library_overview",
         roles=("explorer", "lineage_companion", "conference_chair"),
         access="read",
-        description="[explorer(37%+)/lineage_companion(TIER_2/CONF)/conference_chair] L0 子题紧凑状态盘（<=4KB：判据核心、主干 CORE L3 骨架、仪器一句话名录、活跃悬赏与最新公报要点）。",
+        description="[explorer/lineage_companion/conference_chair] 子题三书架馆藏概览与客观《馆藏生态地图》：0–37% 无报错返回判据、仪器与外藏 [R###]；37%+ 合体实时在役 [L3]/[L2] 目录、悬赏与最新 archive_map_md。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -65,7 +65,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="query_library_catalog",
         roles=("explorer", "lineage_companion", "conference_chair"),
         access="read",
-        description="[explorer/lineage_companion/conference_chair] L0/L1 分层目录与 1-hop 图谱漫游（默认置顶 CORE、折叠 ADDENDUM、隐藏 SUPERSEDED，支持 limit/offset 与 related_to_entry_id）。",
+        description="[explorer/lineage_companion/conference_chair] 纯净三书架检索与 1-hop 知识图谱漫游（默认展示在役 CORE L3、L2 反例与 R### 经典文献，支持 include_superseded 与 related_to_entry_id）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -73,7 +73,6 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "keyword": {"type": "string", "default": ""},
                 "node_id": {"type": "string", "default": ""},
                 "conference_id": {"type": "string", "default": ""},
-                "entry_tier_filter": {"type": "string", "default": "ACTIVE_MAIN"},
                 "include_superseded": {"type": "boolean", "default": False},
                 "related_to_entry_id": {"type": "string", "default": ""},
                 "limit": {"type": "integer", "default": 12},
@@ -87,13 +86,14 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles=("explorer", "lineage_companion", "conference_chair", "library_verifier"),
         access="read",
         needs_workspace_root=True,
-        description="[L2 单点精读/挂载] 读取指定馆藏 L3/L2/R### 原文与 CAPSULE_API.md，或传 'INST:<instrument_id>' 秒读《仪器使用手册》；支持 mount_to_worktree=True 只读挂载胶囊。",
+        description="[馆藏单点精读/挂载] 读取指定 L3/L2/R### 或 'INST:<instrument_id>'；支持 detail_level='summary_and_api'|'full'（mount_to_worktree=True 挂载时默认轻量 summary_and_api <3KB 直呈接口卡与成立域）。",
         input_schema=_schema(
             {
                 "entry_id": {"type": "string"},
                 "node_id": {"type": "string", "default": ""},
                 "review_id": {"type": "string", "default": ""},
                 "conference_id": {"type": "string", "default": ""},
+                "detail_level": {"type": "string", "default": ""},
                 "attachment_rel_path": {"type": "string", "default": ""},
                 "mount_to_worktree": {"type": "boolean", "default": False},
             },
@@ -104,7 +104,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="request_literature_survey",
         roles=("explorer", "lineage_companion", "conference_chair"),
         access="write",
-        description="[explorer/lineage_companion(37%+)/conference_chair] 提交脱敏外部学术查新单或点名深化某张 [R###] 卡（deepen_ref_id），严禁夹带院内节点/分支标识。",
+        description="[explorer/lineage_companion/conference_chair] 提交脱敏外部学术查新单或深化指定 [R###] 卡（deepen_ref_id），严禁夹带院内节点或分支私有标识。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -117,20 +117,21 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     _spec(
-        name="read_lineage_graph",
+        name="pull_lineage",
         roles=("explorer", "lineage_companion"),
         access="read",
-        description="[explorer/lineage_companion] L0 本树轻量拓扑骨架与自适应二层禁区索引（view='tree'|'nodes'|'dead_ends'；支持 cluster_tag 展开二层禁区明细，TIER_2_SYN 特许只读双亲谱系）。",
+        needs_workspace_root=True,
+        description="[explorer/lineage_companion] 两层干净学派演化树 Pull：mode='tree'（<4KB 多叉演化树图+置顶公理+硬徽章+Packages）| 'readme'（单节点微仓库干净主页）| 'filter'（按机制 topic 跨分叉筛选）| 'checkout'（检出旁系或 SYNTHESIS 双亲历史干净资产）。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
+                "mode": {"type": "string", "default": "tree"},
                 "family_id": {"type": "string", "default": ""},
-                "branch_id": {"type": "string", "default": ""},
                 "target_node_id": {"type": ["string", "null"], "default": None},
-                "view": {"type": "string", "default": "tree"},
-                "cluster_tag": {"type": "string", "default": ""},
-                "limit": {"type": "integer", "default": 15},
-                "offset": {"type": "integer", "default": 0},
+                "topic": {"type": "string", "default": ""},
+                "rel_paths": {"type": "array", "items": {"type": "string"}, "default": []},
+                "copy_to_local_tools": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "default": 20},
             },
             ["node_id"],
         ),
@@ -139,7 +140,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="handback_to_chief",
         roles="explorer",
         access="write",
-        description="[explorer] 越界退回权：人类直连本子节点对话时若提出改题/停他枝/结题等跨树或全局诉求，原样退回 gw-chief 收件箱。",
+        description="[explorer] 越界转办：人类直连本子节点对话提出跨树或全局调度诉求时，原样转交 gw-chief 统筹。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -151,13 +152,13 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     # ========================================================================
-    # 2. lineage_companion（5 个专属阶段工具 + 封存参会看板发言工具）
+    # 2. lineage_companion（5 个：战略寄语、外部专家双镜头反思、微仓库封存、参会发言）
     # ========================================================================
     _spec(
         name="get_companion_context",
         roles="lineage_companion",
         access="read",
-        description="[lineage_companion] 按阶段获取紧凑隔离视图（PRE_SPAWN / REFLECT_37 / HANDOFF_70 / CRASH_RECOVERY / CONFERENCE_PARTICIPANT，遵循 L0 骨架降噪）。",
+        description="[lineage_companion] 按阶段获取紧凑隔离视图（PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL / CRASH_RECOVERY / CONFERENCE_PARTICIPANT）。",
         input_schema=_schema(
             {
                 "branch_id": {"type": "string"},
@@ -168,25 +169,21 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     _spec(
-        name="save_lineage_briefing",
+        name="save_spawn_guidance",
         roles="lineage_companion",
         access="write",
         concludes_turn=True,
-        description="[lineage_companion] 蒸馏重写五段式行前看板（总长 <=8000 字，归纳结构性禁区而非粘贴流水账），确认在途占坑声明并可更新禁区簇总纲。",
+        description="[lineage_companion] 开局战略聚焦寄语（focus_guidance_md <=600 字：聚焦核心科学问题与学派思想边界，绝不堆砌流水账），公示在途探索声明并可选更新本树 <=5 条置顶公理。",
         input_schema=_schema(
             {
                 "branch_id": {"type": "string"},
                 "node_id": {"type": "string"},
-                "sec1_mechanism": {"type": "string"},
-                "sec2_verified_baseline": {"type": "string"},
-                "sec3_bottleneck": {"type": "string"},
-                "sec4_dead_ends": {"type": "string"},
-                "sec5_immediate_will": {"type": "string"},
-                "claimed_lead_id": {"type": ["string", "null"], "default": None},
+                "focus_guidance_md": {"type": "string"},
                 "active_claim_md": {"type": "string", "default": ""},
-                "taboo_clusters": {"type": ["object", "null"], "default": None},
+                "claimed_lead_id": {"type": ["string", "null"], "default": None},
+                "pinned_axioms": {"type": ["array", "null"], "items": {"type": "string"}, "default": None},
             },
-            ["branch_id", "node_id", "sec1_mechanism", "sec2_verified_baseline", "sec3_bottleneck", "sec4_dead_ends", "sec5_immediate_will"],
+            ["branch_id", "node_id", "focus_guidance_md"],
         ),
     ),
     _spec(
@@ -194,7 +191,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="lineage_companion",
         access="write",
         concludes_turn=True,
-        description="[lineage_companion] 在完成真实 P2P 苏格拉底问答后记录 <=2 轮反思、诊断药方与推荐馆藏编号，置位 first_reflection_unlocked=1。",
+        description="[lineage_companion] 在完成真实外部专家视角苏格拉底问答后记录反思结论与馆藏推荐编号，解锁 37%+ 跨树馆藏。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -214,20 +211,34 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[lineage_companion] 70% 清醒交班封存：写入结构性死胡同（带 cluster_tag，禁写瞬时 ENV_FAILURE）、维护本树 Top-5 有界前沿池、投递 papers/<slug>/ 胶囊（可声明附页/取代关系）。",
+        description="[lineage_companion] 85% HANDOFF_SEAL 节点微仓库封存：写入一句话 About、2–4 个具体机制 topics（禁填 'general'）、自然学术散文 README、结构化死胡同、本树待挖前沿，并异步送审达到决策改变标准的论文胶囊。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
                 "branch_id": {"type": "string"},
                 "question_id": {"type": "string"},
-                "mechanism_summary": {"type": "string"},
+                "about_md": {"type": "string"},
+                "topics": {"type": "array", "items": {"type": "string"}},
+                "readme_md": {"type": "string"},
+                "headline_summary": {"type": "string", "default": ""},
                 "evidence_grade": {"type": "string"},
-                "column_a_facts_md": {"type": "string"},
-                "column_b_hypothesis_md": {"type": "string"},
-                "will_md": {"type": "string"},
                 "obs_ids": {"type": "array", "items": {"type": "string"}, "default": []},
-                "dead_ends": {"type": "array", "items": {"type": "object"}, "default": []},
-                "taboo_clusters": {"type": ["object", "null"], "default": None},
+                "dead_ends": {
+                    "type": "array",
+                    "default": [],
+                    "items": _schema(
+                        {
+                            "category": {"type": "string"},
+                            "scope_condition_md": {"type": "string"},
+                            "failure_mechanism_md": {"type": "string"},
+                            "topics": {"type": "array", "items": {"type": "string"}, "default": []},
+                            "bound_obs_id": {"type": ["string", "null"], "default": None},
+                            "invalidates_ancestor_node_id": {"type": ["string", "null"], "default": None},
+                        },
+                        ["category", "scope_condition_md", "failure_mechanism_md"],
+                    ),
+                },
+                "pinned_axioms": {"type": ["array", "null"], "items": {"type": "string"}, "default": None},
                 "candidate_rel_path": {"type": ["string", "null"], "default": None},
                 "is_empty_crash": {"type": "boolean", "default": False},
                 "tool_pain_point": {"type": ["string", "null"], "default": None},
@@ -241,6 +252,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                             "anchor_node_id": {"type": ["string", "null"], "default": None},
                             "secondary_node_ids": {"type": "array", "items": {"type": "string"}, "default": []},
                             "target_review_id": {"type": ["string", "null"], "default": None},
+                            "clean_slate": {"type": "boolean", "default": False},
                             "goal_md": {"type": "string"},
                             "priority": {"type": "integer", "default": 100},
                         },
@@ -263,7 +275,6 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                             "title": {"type": "string"},
                             "paper_dir": {"type": ["string", "null"], "default": None},
                             "revises_review_id": {"type": ["string", "null"], "default": None},
-                            "parent_entry_id": {"type": ["string", "null"], "default": None},
                             "supersedes_entry_ids": {"type": "array", "items": {"type": "string"}, "default": []},
                             "abstract_md": {"type": "string", "default": ""},
                             "claim_and_proof_md": {"type": "string", "default": ""},
@@ -276,11 +287,10 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                         ["title"],
                     ),
                 },
-                "local_lemma_submissions": {"type": ["array", "null"], "items": {"type": "object"}, "default": None},
                 "acknowledged_review_ids": {"type": "array", "items": {"type": "string"}, "default": []},
                 "ambiguous_spec_alert_md": {"type": "string", "default": ""},
             },
-            ["node_id", "branch_id", "question_id", "mechanism_summary", "evidence_grade", "column_a_facts_md", "column_b_hypothesis_md", "will_md", "obs_ids", "dead_ends", "is_empty_crash"],
+            ["node_id", "branch_id", "question_id", "about_md", "topics", "readme_md", "evidence_grade", "obs_ids", "dead_ends", "is_empty_crash"],
         ),
     ),
     _spec(
@@ -288,7 +298,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="lineage_companion",
         access="write",
         concludes_turn=True,
-        description="[lineage_companion(封存参会态)] 在脉冲研讨会共享看板提交自由挂帖、跟帖（含回应 gw_chief 议程帖）或点名追辩发言（<=6000 字）。",
+        description="[lineage_companion(参会态)] 在科学共同体研讨会提交独立学派立论、横向盲点交锋或焦点追辩发言（<=6000 字）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -304,14 +314,14 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     # ========================================================================
-    # 3. library_verifier（5 个：单一纯粹双阶段盲审 + 自动挂载母本 Diff + 源头三层定性）
+    # 3. library_verifier（5 个：对抗性双盲验真 + Stage 2 决策改变试金石分流 + 沉船打捞）
     # ========================================================================
     _spec(
         name="get_blind_manuscript",
         roles="library_verifier",
         access="read",
         needs_workspace_root=True,
-        description="[library_verifier] Stage 1 盲态拉取双区空白盲审沙箱（含手稿胶囊、母本只读对照与 INCREMENTAL_DIFF.md、观测快照、公开仪器及手册）。",
+        description="[library_verifier] Stage 1 盲态拉取独立验真沙箱（含手稿胶囊、母本对照与 INCREMENTAL_DIFF.md、正式观测快照及公开仪器）。",
         input_schema=_schema({"review_id": {"type": "string"}}, ["review_id"]),
     ),
     _spec(
@@ -319,7 +329,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="library_verifier",
         access="write",
         concludes_turn=True,
-        description="[library_verifier] 永久锁定 Stage 1 证据账本（PASS / PARTIAL_PASS / REVISE / REFUTED；纯文字包装小节严禁判 REVISE，留 Stage 2 记入 delivery_notes_md）。",
+        description="[library_verifier] 永久锁定 Stage 1 对抗性验真账本（PASS / PARTIAL_PASS / REVISE / REFUTED）。",
         input_schema=_schema(
             {
                 "review_id": {"type": "string"},
@@ -340,7 +350,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="library_verifier",
         access="read",
         needs_workspace_root=True,
-        description="[library_verifier] Stage 2 解盲横审视图（同题活跃 CORE L3 清单、声明附页/取代候选、OPEN 悬赏缺口）及 Stage 3 终核。",
+        description="[library_verifier] Stage 2 解盲横审视图（同题在役 CORE L3 清单、声明取代候选、OPEN 悬赏缺口）及 Stage 3 终核。",
         input_schema=_schema({"review_id": {"type": "string"}}, ["review_id"]),
     ),
     _spec(
@@ -349,17 +359,18 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[library_verifier] Stage 2 终判与源头原子三层定性（entry_tier='CORE'|'ADDENDUM'，confirmed_supersedes_ids 取代旧版，非阻塞包装备注写入 delivery_notes_md 绝不误锁子题）。",
+        description="[library_verifier] Stage 2 三维品味终判：高价值突破（ACCEPT / ACCEPT_NARROWED）入驻中央 CORE L3 并折叠被取代旧版；本树常规验真（VERIFIED_IN_TREE）原子回写 [✅ Tree-Verified] 至源节点微仓库；换皮重复判 REJECT_DUPLICATE。",
         input_schema=_schema(
             {
                 "review_id": {"type": "string"},
                 "final_verdict": {"type": "string"},
                 "l3_entry_kind": {"type": ["string", "null"], "default": None},
                 "goal_coverage": {"type": ["string", "null"], "default": None},
-                "publish_tier": {"type": ["string", "null"], "default": None},
                 "entry_tier": {"type": ["string", "null"], "default": None},
-                "parent_entry_id": {"type": ["string", "null"], "default": None},
+                "updates_baseline": {"type": "boolean", "default": False},
                 "confirmed_supersedes_ids": {"type": ["array", "null"], "items": {"type": "string"}, "default": None},
+                "record_refuted_scope_to_l2": {"type": "boolean", "default": False},
+                "duplicate_of_entry_id": {"type": ["string", "null"], "default": None},
                 "delivery_notes_md": {"type": "string", "default": ""},
                 "is_equivalent_reduction": {"type": "boolean", "default": False},
                 "title": {"type": "string", "default": ""},
@@ -386,18 +397,18 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="propose_salvaged_lemma",
         roles="library_verifier",
         access="write",
-        description="[library_verifier] 沉船遗产打捞：对已归档/已闭节点提取自包含局部引理建独立非阻塞盲审单。",
+        description="[library_verifier] 沉船引理打捞：从废稿或已归档节点中提取独立严密的局部引理创建新盲审单（强异会话复验）。",
         input_schema=_schema(
             {
                 "source_node_id": {"type": "string"},
                 "question_id": {"type": "string"},
                 "title": {"type": "string"},
                 "abstract_md": {"type": "string"},
-                "column_a_self_contained_proof_md": {"type": "string"},
-                "column_b_scope_notes_md": {"type": "string"},
+                "self_contained_proof_md": {"type": "string"},
+                "scope_notes_md": {"type": "string", "default": ""},
                 "bound_obs_ids": {"type": "array", "items": {"type": "string"}, "default": []},
             },
-            ["source_node_id", "question_id", "title", "abstract_md", "column_a_self_contained_proof_md", "column_b_scope_notes_md", "bound_obs_ids"],
+            ["source_node_id", "question_id", "title", "abstract_md", "self_contained_proof_md", "bound_obs_ids"],
         ),
     ),
 )

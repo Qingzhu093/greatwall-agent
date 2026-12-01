@@ -65,11 +65,11 @@ def has_verifiable_carrier(conn: sqlite3.Connection, node: sqlite3.Row) -> tuple
     if cand_rel and wt_abs and (Path(wt_abs) / cand_rel).is_file():
         return True, f"具备实体可核验产物文件 {cand_rel}"
 
-    col_a = str(node["column_a_facts_md"] or "").strip()
-    if len(col_a) >= 60:
-        return True, f"具备自包含解析推导 A 栏正文 ({len(col_a)} 字)"
+    readme_txt = str(node["readme_md"] or "").strip()
+    if len(readme_txt) >= 60:
+        return True, f"具备自包含研究手记 README 正文 ({len(readme_txt)} 字)"
 
-    return False, "缺少可核验载体（需至少齐备其一：有效 official/heavy [Obs###]、实体脚本/反例/证明文件、或 >=60 字自包含 A 栏推导）"
+    return False, "缺少可核验载体（需至少齐备其一：有效 official/heavy [Obs###]、实体脚本/反例/证明文件、或 >=60 字自包含 README 推导）"
 
 
 def evaluate_auto_triage_eligibility(
@@ -272,10 +272,10 @@ def execute_triage_core(
                     qid,
                     node_id,
                     session_id or f"triage_{node_id}",
-                    str(node["mechanism_summary"] or f"{qid} Candidate Manuscript"),
+                    str(node["about_md"] or f"{qid} Candidate Manuscript"),
                     node_spec_rev,
-                    str(node["column_a_facts_md"] or ""),
-                    str(node["column_b_hypothesis_md"] or ""),
+                    str(node["readme_md"] or ""),
+                    str(node["explorer_summary_md"] or ""),
                     str(node["bound_obs_ids_json"] or "[]"),
                     node["candidate_rel_path"],
                     snap_path,
@@ -309,7 +309,7 @@ def execute_triage_core(
             candidate_rel_path=node["candidate_rel_path"],
         )
         rev_id = next_prefixed_id(conn, "review_queue", "review_id", "rev_")
-        col_a_combined = (str(node["column_a_facts_md"] or "") + "\n\n### 结构阻碍 / 反例证明\n" + bp).strip()
+        col_a_combined = (str(node["readme_md"] or "") + "\n\n### 结构阻碍 / 反例证明\n" + bp).strip()
         with rw_immediate_tx(conn):
             conn.execute(
                 """
@@ -332,10 +332,10 @@ def execute_triage_core(
                     qid,
                     node_id,
                     session_id or f"triage_{node_id}",
-                    f"[Barrier/Counterexample] {node['mechanism_summary'] or qid}",
+                    f"[Barrier/Counterexample] {node['about_md'] or qid}",
                     node_spec_rev,
                     col_a_combined,
-                    str(node["column_b_hypothesis_md"] or ""),
+                    str(node["explorer_summary_md"] or ""),
                     str(node["bound_obs_ids_json"] or "[]"),
                     node["candidate_rel_path"],
                     str(node["sanitized_code_diff_md"] or ""),

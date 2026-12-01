@@ -55,7 +55,7 @@
       config:
         id: greatwall-explorer
         name: '长城 · 探索者 (Explorer)'
-        description: '隔离分支探索与科研求解预设（360k 四段时钟 / 52% 夜科学绿洲 / 无 ptc / 无压缩 / 无 pruner / 无网络）'
+        description: '隔离分支探索与科研求解预设（360k 四段时钟 / 62% 夜科学漫游 / 85% HANDOFF_SEAL / 无 ptc / 无压缩 / 无 pruner / 无网络）'
         order: 50
         plugins:
           - id: persona
@@ -117,7 +117,7 @@
       config:
         id: greatwall-companion
         name: '长城 · 伴随助手 (Companion)'
-        description: '单节点确定性会话 ID 伴随预设（PRE_SPAWN 写看板 / 37% 11类元反思 / 70% 非阻塞投稿交班 / 封存后圆桌点对点只读发言）'
+        description: '单节点确定性会话 ID 伴随导师预设（PRE_SPAWN 寄语 / 37% 外部专家双镜头反思 / 85% 微仓库封存与非阻塞投稿 / 封存后研讨会只读发言）'
         order: 52
         plugins:
           - id: persona

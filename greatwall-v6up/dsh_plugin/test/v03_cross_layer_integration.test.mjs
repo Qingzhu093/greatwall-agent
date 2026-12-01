@@ -148,20 +148,20 @@ test('cross-2 (#2 & #10): 真实 Python ui_inspector 与 getControlStatus 喂入
     assert.ok(v3Json.includes('暂停该题'), '活跃子题必须显示暂停该题按钮')
     assert.ok(!v3Json.includes('尚未初始化 Parse 0 子题'))
 
-    // LivingSurveyView 在真实空字典 living_surveys={} 情况下绝不抛 .map is not a function
+    // LivingSurveyView 在真实空字典 archive_maps={} 情况下绝不抛 .map is not a function
     const vLiv = sandbox.LivingSurveyView({ data: { status, inspector: inspRes.data } })
-    assert.ok(JSON.stringify(vLiv).includes('子题全局总览'))
-    // 再验证旧字段仅返回字典对象时也不崩溃
+    assert.ok(JSON.stringify(vLiv).includes('馆藏生态地图'))
+    // 再验证字典对象形状也不崩溃且渲染生态地图正文
     const vLivDictOnly = sandbox.LivingSurveyView({
       data: {
         inspector: {
-          living_surveys: { Q1: { survey_id: 'sv_1', question_id: 'Q1', revision: 1, total_chars: 120 } },
+          archive_maps: { Q1: { map_id: 'map_q1_r1', question_id: 'Q1', revision: 1, archive_map_md: '已证核心边界清晰' } },
           open_lemma_gaps: [],
           wave_conferences: [],
         },
       },
     })
-    assert.ok(JSON.stringify(vLivDictOnly).includes('Q1 · r1 (120/4000 字)'))
+    assert.ok(JSON.stringify(vLivDictOnly).includes('已证核心边界清晰'))
   } finally {
     await bridge.dispose()
     env.cleanup()
@@ -249,7 +249,7 @@ test('cross-3 (#3): 真实 sync_pressure 识别 PAUSE_DRAINING 立即让权，�
     assert.equal(dispatched, true)
     await Promise.all(tasks)
     assert.equal(handoffCalled, 1)
-    assert.ok(companionModeSeen.includes('HANDOFF_70'), '授权提前交班必须以 HANDOFF_70 模式驱动伴随封存')
+    assert.ok(companionModeSeen.includes('HANDOFF_SEAL'), '授权提前交班必须以 HANDOFF_SEAL 模式驱动伴随封存')
   } finally {
     await bridge.dispose()
     env.cleanup()

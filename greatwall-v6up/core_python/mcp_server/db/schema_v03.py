@@ -1,6 +1,8 @@
-"""GreatWall Agent v0.3 新增表、只读视图与封存不可逆硬触发器 DDL（100% 对齐 agent_kb_v0_3_04）。"""
+"""GreatWall Agent v0.4 运行时控制面、生态地图、研讨会与封存不可逆硬触发器 DDL。"""
 
 from __future__ import annotations
+
+from .schema_v04 import V04_SEALED_HANDOFF_TRIGGER_SQL
 
 V03_SCHEMA_SQL = """
 -- ============================================================================
@@ -8,6 +10,7 @@ V03_SCHEMA_SQL = """
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS subproblem_runtime_state (
     question_id TEXT PRIMARY KEY,
+    question_goal_md TEXT NOT NULL DEFAULT '',
     priority_weight INTEGER NOT NULL DEFAULT 100,
     max_active_branches INTEGER NOT NULL DEFAULT 3,
     dispatch_policy TEXT NOT NULL DEFAULT 'NORMAL',
@@ -83,7 +86,7 @@ CREATE TABLE IF NOT EXISTS runtime_effects (
         'DRAIN_AND_STOP_NODE',
         'CANCEL_NODE_SESSION',
         'WAKE_BLOCKED_BRANCH',
-        'REFRESH_LIVING_SURVEY',
+        'REFRESH_ARCHIVE_MAP',
         'RUN_INTERNAL_SURVEY',
         'RUN_WAVE_CONFERENCE',
         'NOTIFY_POLICY_CHANGED',
@@ -112,7 +115,7 @@ CREATE INDEX IF NOT EXISTS idx_effects_status_due ON runtime_effects(status, due
 CREATE INDEX IF NOT EXISTS idx_effects_target ON runtime_effects(target_type, target_id, status);
 
 -- ============================================================================
--- 23. 纯命题引理悬赏榜 (open_lemma_gaps，承接 LEVEL_4B 盲审 Stage 2 核销唤醒)
+-- 23. 纯命题引理悬赏榜 (open_lemma_gaps，承接 LEVEL_4B / Stage 2 核销唤醒)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS open_lemma_gaps (
     gap_id TEXT PRIMARY KEY,
@@ -161,26 +164,22 @@ CREATE TABLE IF NOT EXISTS control_proposals (
 CREATE INDEX IF NOT EXISTS idx_proposals_status ON control_proposals(status, created_at);
 
 -- ============================================================================
--- 25. 子题活体综述导览表 (subproblem_living_surveys，<=4000 字阶段总览索引)
+-- 25. 子题客观《馆藏生态地图》表 (subproblem_archive_maps，<=2500 字单正文)
 -- ============================================================================
-CREATE TABLE IF NOT EXISTS subproblem_living_surveys (
-    survey_id TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS subproblem_archive_maps (
+    map_id TEXT PRIMARY KEY,
     question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
     revision INTEGER NOT NULL,
-    sec1_baseline_and_instruments_md TEXT NOT NULL,
-    sec2_l3_lemma_tree_md TEXT NOT NULL,
-    sec3_avoidance_radar_md TEXT NOT NULL,
-    sec4_explicit_gaps_md TEXT NOT NULL,
-    marginal_notes_md TEXT NOT NULL DEFAULT '' CHECK(length(marginal_notes_md) <= 1500),
-    total_chars INTEGER NOT NULL CHECK(total_chars <= 4000),
+    archive_map_md TEXT NOT NULL CHECK(length(archive_map_md) <= 2500),
+    cited_entry_ids_json TEXT NOT NULL DEFAULT '[]',
     trigger_reason TEXT NOT NULL DEFAULT 'MANUAL',
     created_at TEXT NOT NULL,
     UNIQUE(question_id, revision)
 );
-CREATE INDEX IF NOT EXISTS idx_living_surveys_q_rev ON subproblem_living_surveys(question_id, revision DESC);
+CREATE INDEX IF NOT EXISTS idx_archive_maps_q_rev ON subproblem_archive_maps(question_id, revision DESC);
 
 -- ============================================================================
--- 26. 波次圆桌对抗会议记录表 (wave_conferences)
+-- 26. 波次科学共同体研讨会记录表 (wave_conferences)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS wave_conferences (
     conference_id TEXT PRIMARY KEY,
@@ -195,13 +194,14 @@ CREATE TABLE IF NOT EXISTS wave_conferences (
     participant_nodes_json TEXT NOT NULL,
     agenda_json TEXT NOT NULL DEFAULT '{}',
     human_agenda_md TEXT NOT NULL DEFAULT '',
+    human_review_notes_md TEXT NOT NULL DEFAULT '',
     critiques_ledger_json TEXT NOT NULL DEFAULT '[]',
     board_state_json TEXT NOT NULL DEFAULT '{}',
     minutes_md TEXT NOT NULL DEFAULT '',
     peer_takeaways_json TEXT NOT NULL DEFAULT '{}',
     communique_json TEXT NOT NULL DEFAULT '{}',
     communique_public_md TEXT NOT NULL DEFAULT '',
-    linked_survey_id TEXT REFERENCES subproblem_living_surveys(survey_id),
+    linked_archive_map_id TEXT DEFAULT NULL,
     chair_session_id TEXT NOT NULL DEFAULT '',
     verdict_json TEXT,
     convergence_mode TEXT CHECK(convergence_mode IN ('NONE', 'CONVERGE_FULL_COMPOSITE', 'CONVERGE_SATURATED') OR convergence_mode IS NULL),
@@ -232,21 +232,4 @@ WHERE is_active = 1
   );
 """
 
-SEALED_HANDOFF_TRIGGER_SQL = """
-DROP TRIGGER IF EXISTS trg_nodes_lock_sealed_handoff;
-CREATE TRIGGER trg_nodes_lock_sealed_handoff
-BEFORE UPDATE OF briefing_sealed_at, column_a_facts_md, column_b_hypothesis_md, will_md, explorer_will_md, bound_obs_ids_json, candidate_rel_path ON lineage_nodes
-WHEN OLD.briefing_sealed_at IS NOT NULL
-  AND (
-      COALESCE(NEW.briefing_sealed_at, '') != COALESCE(OLD.briefing_sealed_at, '')
-      OR COALESCE(NEW.column_a_facts_md, '') != COALESCE(OLD.column_a_facts_md, '')
-      OR COALESCE(NEW.column_b_hypothesis_md, '') != COALESCE(OLD.column_b_hypothesis_md, '')
-      OR COALESCE(NEW.will_md, '') != COALESCE(OLD.will_md, '')
-      OR COALESCE(NEW.explorer_will_md, '') != COALESCE(OLD.explorer_will_md, '')
-      OR COALESCE(NEW.bound_obs_ids_json, '') != COALESCE(OLD.bound_obs_ids_json, '')
-      OR COALESCE(NEW.candidate_rel_path, '') != COALESCE(OLD.candidate_rel_path, '')
-  )
-BEGIN
-    SELECT RAISE(ABORT, 'SEALED_HANDOFF_IMMUTABLE');
-END;
-"""
+SEALED_HANDOFF_TRIGGER_SQL = V04_SEALED_HANDOFF_TRIGGER_SQL

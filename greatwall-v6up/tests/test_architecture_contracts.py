@@ -80,7 +80,7 @@ class TestArchitectureContracts(unittest.TestCase):
         py_all = sorted({tool for tools in py_snap["role_mcp_tools"].values() for tool in tools})
         py_roles_sorted = {r: sorted(ts) for r, ts in py_snap["role_mcp_tools"].items()}
 
-        self.assertEqual(py_snap["tool_count"], 45)
+        self.assertEqual(py_snap["tool_count"], 46)
         self.assertEqual(node_snap["all_tools"], py_all)
         self.assertEqual(node_snap["all_31_alias"], py_all)
         self.assertEqual(node_snap["roles"], py_roles_sorted)
@@ -162,8 +162,8 @@ class TestArchitectureContracts(unittest.TestCase):
             line_count = len(py_file.read_text(encoding="utf-8").splitlines())
             self.assertLess(
                 line_count,
-                1000,
-                f"Python 后端文件超过 1000 行红线（防上帝文件回潮）: {py_file.relative_to(ROOT_DIR)} ({line_count} 行)",
+                900,
+                f"Python 后端文件超过 900 行红线（防上帝文件回潮）: {py_file.relative_to(ROOT_DIR)} ({line_count} 行)",
             )
 
         # 兼容门面保持轻薄（<100 行）
@@ -171,7 +171,7 @@ class TestArchitectureContracts(unittest.TestCase):
             line_count = len((mcp_dir / facade).read_text(encoding="utf-8").splitlines())
             self.assertLess(line_count, 100, f"兼容门面 {facade} 膨胀至 {line_count} 行")
 
-        # Node 控制面后端模块（排除阶段 2 待重构的前端 client.js）均须 <950 行
+        # Node 控制面后端模块（排除编译产物 client.js）均须 <900 行
         lib_dir = ROOT_DIR / "dsh_plugin" / "lib"
         js_targets = [
             *[p for p in sorted(lib_dir.glob("*.js")) if p.name != "client.js"],
@@ -182,8 +182,8 @@ class TestArchitectureContracts(unittest.TestCase):
             line_count = len(js_file.read_text(encoding="utf-8").splitlines())
             self.assertLess(
                 line_count,
-                950,
-                f"Node 控制面文件超过 950 行红线（防上帝文件回潮）: {js_file.relative_to(ROOT_DIR)} ({line_count} 行)",
+                900,
+                f"Node 控制面文件超过 900 行红线（防上帝文件回潮）: {js_file.relative_to(ROOT_DIR)} ({line_count} 行)",
             )
 
     def test_6_doctor_cli_passes_json_diagnostics(self) -> None:

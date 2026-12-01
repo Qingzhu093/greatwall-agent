@@ -13,7 +13,7 @@ import json
 import sqlite3
 from typing import Any
 
-from .control_plane.paper_capsule import build_deterministic_subproblem_dashboard
+from .control_plane.paper_capsule import build_library_overview
 from .control_plane.proposals import create_control_proposal
 from .control_plane.subproblem_locks import find_latest_spec_full_goal_l3
 from .control_plane.wave_engine import build_wave_hard_ledger
@@ -56,8 +56,8 @@ def tool_chief_get_overview_snapshot(
     subproblems: list[dict[str, Any]] = []
     for r in conn.execute(q_sql, q_params).fetchall():
         qid = str(r["question_id"])
-        latest_sv = conn.execute(
-            "SELECT survey_id, revision, total_chars, created_at FROM subproblem_living_surveys WHERE question_id = ? ORDER BY revision DESC LIMIT 1",
+        latest_map = conn.execute(
+            "SELECT map_id, revision, length(archive_map_md) AS total_chars, created_at FROM subproblem_archive_maps WHERE question_id = ? ORDER BY revision DESC LIMIT 1",
             (qid,),
         ).fetchone()
         active_branches = [
@@ -106,8 +106,8 @@ def tool_chief_get_overview_snapshot(
                 "spent_tokens": int(r["spent_tokens"] or 0),
                 "question_token_budget": int(r["question_token_budget"] or 0),
                 "block_reason_code": str(r["block_reason_code"] or ""),
-                "latest_survey_id": str(latest_sv["survey_id"]) if latest_sv else None,
-                "latest_survey_revision": int(latest_sv["revision"]) if latest_sv else 0,
+                "latest_archive_map_id": str(latest_map["map_id"]) if latest_map else None,
+                "latest_archive_map_revision": int(latest_map["revision"]) if latest_map else 0,
                 "latest_communique_conference_id": str(latest_comm["conference_id"]) if latest_comm else None,
                 "latest_communique_wave_no": int(latest_comm["wave_no"]) if latest_comm else 0,
                 "latest_human_review_notes_md": str(latest_comm["human_review_notes_md"] or "")[:400] if latest_comm else "",
@@ -157,11 +157,11 @@ def tool_chief_get_overview_snapshot(
             "question_id": str(c["question_id"]),
             "wave_no": int(c["wave_no"]),
             "status": str(c["status"]),
-            "linked_survey_id": c["linked_survey_id"],
+            "linked_archive_map_id": c["linked_archive_map_id"],
             "chair_session_id": str(c["chair_session_id"] or ""),
         }
         for c in conn.execute(
-            "SELECT conference_id, question_id, wave_no, status, linked_survey_id, chair_session_id FROM wave_conferences WHERE status NOT IN ('COMPLETED','CANCELLED','EXPIRED','FAILED')"
+            "SELECT conference_id, question_id, wave_no, status, linked_archive_map_id, chair_session_id FROM wave_conferences WHERE status NOT IN ('COMPLETED','CANCELLED','EXPIRED','FAILED')"
         ).fetchall()
     ]
 
@@ -283,7 +283,7 @@ def tool_chief_trace_entity(
             raise FailClosedError(ERR_NOT_FOUND, f"子题 {eid!r} 不存在")
         qid = eid
         sv = conn.execute(
-            "SELECT * FROM subproblem_living_surveys WHERE question_id = ? ORDER BY revision DESC LIMIT 1",
+            "SELECT * FROM subproblem_archive_maps WHERE question_id = ? ORDER BY revision DESC LIMIT 1",
             (eid,),
         ).fetchone()
         l3_ids = [
@@ -316,7 +316,7 @@ def tool_chief_trace_entity(
         data = {
             "entity_type": "question",
             "state": dict(row),
-            "latest_survey": dict(sv) if sv else None,
+            "latest_archive_map": dict(sv) if sv else None,
             "external_literature_cards": ext_cards,
             "next_hop_ids": {
                 "external_ref_ids": [c["ref_id"] for c in ext_cards],
@@ -362,7 +362,8 @@ def tool_chief_trace_entity(
                     "ledger_type": str(row["ledger_type"]),
                     "l3_entry_kind": row["l3_entry_kind"],
                     "goal_coverage": row["goal_coverage"],
-                    "publish_tier": str(row["publish_tier"]),
+                    "entry_tier": str(row["entry_tier"] or ""),
+                    "updates_baseline": bool(int(row["updates_baseline"] or 0)),
                     "verified_spec_revision": int(row["verified_spec_revision"] or 0),
                     "title": str(row["title"]),
                     "abstract_md": str(row["abstract_md"]),
@@ -412,7 +413,6 @@ def tool_chief_trace_entity(
         if row is None:
             raise FailClosedError(ERR_NOT_FOUND, f"节点 {eid!r} 不存在")
         qid = str(row["question_id"])
-        brf = conn.execute("SELECT briefing_id FROM lineage_briefings WHERE node_id = ? ORDER BY created_at DESC LIMIT 1", (eid,)).fetchone()
         revs = [str(r["review_id"]) for r in conn.execute("SELECT review_id FROM review_queue WHERE source_node_id = ?", (eid,)).fetchall()]
         intvs = [dict(r) for r in conn.execute("SELECT intervention_id, action, artifact_dirty, created_at FROM node_interventions WHERE node_id = ? ORDER BY created_at DESC LIMIT 5", (eid,)).fetchall()]
         data = {
@@ -426,7 +426,11 @@ def tool_chief_trace_entity(
                 "branch_kind": str(row["branch_kind"] or "PURE"),
                 "node_status": str(row["node_status"]),
                 "control_state": str(row["control_state"] or "AUTO_RUNNING"),
-                "mechanism_summary": str(row["mechanism_summary"] or ""),
+                "about_md": str(row["about_md"] or ""),
+                "topics": json.loads(row["topics_json"] or "[]"),
+                "headline_summary": str(row["headline_summary"] or ""),
+                "tree_verified": bool(int(row["tree_verified"] or 0)),
+                "verifier_receipt_md": str(row["verifier_receipt_md"] or ""),
                 "evidence_grade": str(row["evidence_grade"]),
                 "worktree_abs_path": str(row["worktree_abs_path"]),
                 "human_modified": bool(int(row["human_modified"] or 0)),
@@ -435,14 +439,13 @@ def tool_chief_trace_entity(
                 "active_claim_md": str(row["active_claim_md"] or "") if "active_claim_md" in row.keys() else "",
                 "intra_merge_node_ids": json.loads(row["intra_merge_node_ids_json"] or "[]") if "intra_merge_node_ids_json" in row.keys() else [],
                 "peer_takeaways": json.loads(row["peer_takeaways_json"] or "[]") if "peer_takeaways_json" in row.keys() else [],
-                "column_a_preview": str(row["column_a_facts_md"] or "")[:800],
-                "explorer_will_md": str(row["explorer_will_md"] or row["will_md"] or "")[:1200],
-                "will_preview": str(row["will_md"] or "")[:500],
+                "spawn_guidance_preview": str(row["spawn_guidance_md"] or "")[:600],
+                "readme_preview": str(row["readme_md"] or "")[:800],
+                "explorer_summary_md": str(row["explorer_summary_md"] or "")[:1200],
             },
             "recent_interventions": intvs,
             "next_hop_ids": {
                 "parent_node_id": row["parent_node_id"],
-                "briefing_id": str(brf["briefing_id"]) if brf else None,
                 "companion_session_id": str(row["companion_session_id"] or f"gw-comp-{eid}"),
                 "explorer_session_hint": f"gw-exp-{eid}",
                 "bound_obs_ids": json.loads(row["bound_obs_ids_json"] or "[]"),
@@ -465,7 +468,9 @@ def tool_chief_trace_entity(
                 "is_pruned": bool(int(n["is_pruned"] or 0)) if "is_pruned" in n.keys() else False,
                 "active_claim_md": str(n["active_claim_md"] or "")[:200] if "active_claim_md" in n.keys() else "",
                 "intra_merge_node_ids": json.loads(n["intra_merge_node_ids_json"] or "[]") if "intra_merge_node_ids_json" in n.keys() else [],
-                "mechanism_summary": str(n["mechanism_summary"] or ""),
+                "about_md": str(n["about_md"] or ""),
+                "headline_summary": str(n["headline_summary"] or ""),
+                "tree_verified": bool(int(n["tree_verified"] or 0)),
                 "evidence_grade": str(n["evidence_grade"] or "NONE"),
             }
             for n in conn.execute(
@@ -481,9 +486,9 @@ def tool_chief_trace_entity(
             ).fetchall()
         ]
         entries = [
-            {"entry_id": str(e["entry_id"]), "ledger_type": str(e["ledger_type"]), "publish_tier": str(e["publish_tier"] or ""), "title": str(e["title"])}
+            {"entry_id": str(e["entry_id"]), "ledger_type": str(e["ledger_type"]), "entry_tier": str(e["entry_tier"] or ""), "title": str(e["title"])}
             for e in conn.execute(
-                "SELECT entry_id, ledger_type, publish_tier, title FROM internal_research_ledger WHERE author_family_id = ? AND is_active = 1 ORDER BY created_at DESC LIMIT 30",
+                "SELECT entry_id, ledger_type, entry_tier, title FROM internal_research_ledger WHERE author_family_id = ? AND is_active = 1 ORDER BY created_at DESC LIMIT 30",
                 (eid,),
             ).fetchall()
         ]
@@ -530,7 +535,7 @@ def tool_chief_trace_entity(
             },
             "next_hop_ids": {
                 "chair_session_id": str(row["chair_session_id"] or ""),
-                "linked_survey_id": row["linked_survey_id"],
+                "linked_archive_map_id": row["linked_archive_map_id"],
                 "participants": json.loads(row["participant_nodes_json"] or "[]"),
             },
         }
@@ -577,54 +582,6 @@ def tool_chief_trace_entity(
         question_id=qid,
         next_step_guidance="可顺着 next_hop_ids 继续展开下一跳，或在回复末尾附带原始 session 锚点供人类一键跳转。",
         data=data,
-    )
-
-
-def tool_chief_get_wave_digest(
-    conn: sqlite3.Connection,
-    caller_role: str,
-    session_id: str,
-    question_id: str,
-    conference_id: str | None = None,
-) -> dict[str, Any]:
-    """读取子题最新 4000 字阶段总览与对应波次圆桌纪要/调整建议。"""
-    enforce_role_tool_permission(conn, caller_role, "chief_get_wave_digest", session_id=session_id)
-    qid = str(question_id or "").strip()
-    if conference_id:
-        conf = conn.execute("SELECT * FROM wave_conferences WHERE conference_id = ?", (str(conference_id),)).fetchone()
-    else:
-        conf = conn.execute(
-            "SELECT * FROM wave_conferences WHERE question_id = ? ORDER BY wave_no DESC LIMIT 1",
-            (qid,),
-        ).fetchone()
-    sv = conn.execute(
-        "SELECT * FROM subproblem_living_surveys WHERE question_id = ? ORDER BY revision DESC LIMIT 1",
-        (qid,),
-    ).fetchone()
-    dashboard = build_deterministic_subproblem_dashboard(conn, qid) if qid and qid.upper() != "ALL" else None
-    return build_tool_receipt(
-        conn=conn,
-        tool_name="chief_get_wave_digest",
-        question_id=qid,
-        next_step_guidance="请结合纯 SQL 确定性状态盘与最新《研讨会公报》，用 3–5 句人话提炼核心变化与待决策项。",
-        data={
-            "question_id": qid,
-            "deterministic_dashboard": dashboard,
-            "latest_living_survey": dict(sv) if sv else None,
-            "latest_conference": {
-                "conference_id": str(conf["conference_id"]),
-                "wave_no": int(conf["wave_no"]),
-                "status": str(conf["status"]),
-                "minutes_md": str(conf["minutes_md"] or ""),
-                "communique_public_md": str(conf["communique_public_md"] or "") if "communique_public_md" in conf.keys() else "",
-                "communique": json.loads(conf["communique_json"] or "{}") if "communique_json" in conf.keys() else {},
-                "board_state": json.loads(conf["board_state_json"] or "{}") if "board_state_json" in conf.keys() else {},
-                "verdict": json.loads(conf["verdict_json"] or "{}") if conf["verdict_json"] else None,
-                "chair_session_id": str(conf["chair_session_id"] or ""),
-            }
-            if conf
-            else None,
-        },
     )
 
 

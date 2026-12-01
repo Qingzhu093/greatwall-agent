@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -25,6 +26,10 @@ from ..mcp_core_helpers import (
 from .subproblem_locks import ensure_subproblem_rows
 
 _ALLOWED_WORKS_TICKET_TYPES = set(ALLOWED_WORKS_TICKET_TYPES)
+_NON_SCIENTIFIC_TICKET_RE = re.compile(
+    r"(论文排版|排版字数|字数检查|字数统计|格式检查|manifest.*打包|打包脚本|打包检查|排版检查)",
+    re.IGNORECASE,
+)
 
 
 def _canonical_instrument_key(iid: str) -> str:
@@ -121,8 +126,9 @@ def init_parse0_contract(
     conn: sqlite3.Connection,
     *,
     goal_and_completion_md: str = "",
-    subquestions: list[str] | None = None,
+    subquestions: list[Any] | None = None,
     question_order: list[str] | None = None,
+    question_goals_by_id: dict[str, str] | None = None,
     initial_instruments: list[dict[str, Any]] | None = None,
     seed_families: list[dict[str, Any]] | None = None,
     total_budget: dict[str, Any] | None = None,
@@ -139,11 +145,20 @@ def init_parse0_contract(
     if not clean_goal:
         raise FailClosedError(ERR_INVALID_INPUT, "Parse 0 第 1 项 goal_and_completion_md 不可为空")
     qs: list[str] = []
+    extracted_goals: dict[str, str] = {}
+    if isinstance(question_goals_by_id, dict):
+        for k, v in question_goals_by_id.items():
+            if str(k).strip() and str(v or "").strip():
+                extracted_goals[str(k).strip()] = str(v).strip()
     for q in (subquestions or ["Q1"]):
         val = (q.get("question_id") or q.get("id") or "") if isinstance(q, dict) else q
         s = str(val).strip()
         if s and s not in qs:
             qs.append(s)
+        if isinstance(q, dict) and s:
+            q_goal = str(q.get("question_goal_md") or q.get("goal_md") or q.get("description") or "").strip()
+            if q_goal and s not in extracted_goals:
+                extracted_goals[s] = q_goal
     if not qs:
         raise FailClosedError(ERR_INVALID_INPUT, "Parse 0 第 2 项 subquestions 至少须包含 1 个非空子题标识")
     order_list = [str(q).strip() for q in (question_order or []) if str(q).strip()]
@@ -218,6 +233,12 @@ def init_parse0_contract(
             active_spec_revision=cur_rev,
             started_at=signed_ts,
         )
+        for qid, q_goal_md in extracted_goals.items():
+            if qid in qs and q_goal_md:
+                conn.execute(
+                    "UPDATE subproblem_runtime_state SET question_goal_md = ?, updated_at = ? WHERE question_id = ?",
+                    (q_goal_md[:4000], now, qid),
+                )
 
     return {
         "contract_id": "active",
@@ -266,35 +287,34 @@ def record_pending_handoff(
     *,
     node_id: str,
     mode: str,
-    explorer_will_md: str = "",
+    explorer_summary_md: str = "",
     reason: str = "",
 ) -> dict[str, Any]:
-    """持久化探索者亲笔遗嘱（同步写入 will_md 与 explorer_will_md）与待伴随交接/抢救标记，确保宿主重启后从 SQLite 无损接续。"""
-    mode_u = str(mode or "HANDOFF_70").strip().upper()
-    if mode_u not in ("HANDOFF_70", "CRASH_RECOVERY"):
+    """持久化探索者亲笔研究小结（explorer_summary_md）与待伴随交接/抢救标记，确保宿主重启后从 SQLite 无损接续。"""
+    mode_u = str(mode or "HANDOFF_SEAL").strip().upper()
+    if mode_u not in ("HANDOFF_SEAL", "CRASH_RECOVERY"):
         raise FailClosedError(ERR_INVALID_INPUT, f"非法 pending_handoff_mode={mode!r}")
     node = conn.execute("SELECT node_id FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()
     if node is None:
         raise FailClosedError(ERR_NOT_FOUND, f"节点 {node_id!r} 不存在")
     now = utc_now_iso()
-    will_text = str(explorer_will_md or "")
+    summary_text = str(explorer_summary_md or "")
     with rw_immediate_tx(conn):
         conn.execute(
             """
             UPDATE lineage_nodes
-            SET will_md = CASE WHEN ? != '' THEN ? ELSE will_md END,
-                explorer_will_md = ?,
+            SET explorer_summary_md = CASE WHEN ? != '' THEN ? ELSE explorer_summary_md END,
                 pending_handoff_mode = ?,
                 pending_handoff_reason = ?,
                 updated_at = ?
             WHERE node_id = ?
             """,
-            (will_text, will_text, will_text, mode_u, str(reason or "")[:500], now, node_id),
+            (summary_text, summary_text, mode_u, str(reason or "")[:500], now, node_id),
         )
     return {
         "node_id": node_id,
         "pending_handoff_mode": mode_u,
-        "explorer_will_chars": len(will_text),
+        "explorer_summary_chars": len(summary_text),
     }
 
 
@@ -425,6 +445,11 @@ def submit_works_ticket(
     desc = str(description or "").strip()
     if not desc:
         raise FailClosedError(ERR_INVALID_INPUT, "工单描述 description 不能为空")
+    if _NON_SCIENTIFIC_TICKET_RE.search(desc):
+        raise FailClosedError(
+            ERR_INVALID_INPUT,
+            "工造司仅负责科学评测仪器、定理校验器与计算探针，不受理论文排版、字数检查或 MANIFEST 打包等行政文书脚本需求。",
+        )
     qid = str(question_id or "ALL").strip() or "ALL"
     ttype = str(ticket_type or "INSTRUMENT_ERROR").strip().upper()
     if ttype not in _ALLOWED_WORKS_TICKET_TYPES:

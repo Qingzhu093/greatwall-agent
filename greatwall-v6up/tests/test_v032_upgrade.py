@@ -19,7 +19,10 @@ from core_python.mcp_server.control_plane.proposals import approve_control_propo
 from core_python.mcp_server.control_plane.scheduler_rules import get_question_order_status, schedule_control_plane_snapshot
 from core_python.mcp_server.control_plane.wave_engine import (
     append_conference_statement, build_wave_hard_ledger, check_and_open_wave_conference,
-    moderate_conference_round, submit_wave_verdict_decision,
+    submit_wave_verdict_decision,
+)
+from core_python.mcp_server.tools_library_roles import (
+    tool_moderate_conference_round, tool_publish_archive_map,
 )
 from core_python.mcp_server.tools_companion import tool_record_reflection_and_unlock_pull, tool_submit_node_handoff
 from core_python.mcp_server.tools_explorer_eval import tool_run_isolated_eval, tool_submit_holiday_bet
@@ -71,7 +74,7 @@ class TestV032Upgrade(unittest.TestCase):
             core_count = conn.execute(
                 "SELECT COUNT(*) FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'"
             ).fetchone()[0]
-            self.assertEqual(core_count, 34)
+            self.assertEqual(core_count, 33)
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM v_library_mini_papers_catalog").fetchone()[0],
@@ -121,20 +124,31 @@ class TestV032Upgrade(unittest.TestCase):
                 (tools / "calc.py").write_text("VALUE = 222\n", encoding="utf-8")
                 self.assertEqual((snapshot / "tools" / "calc.py").read_text(encoding="utf-8"), "VALUE = 111\n")
                 self.assertFalse((snapshot / "tools" / "__pycache__").exists())
+                (wt / "papers" / "pos_lemma").mkdir(parents=True, exist_ok=True)
+                (wt / "papers" / "pos_lemma" / "paper.md").write_text(
+                    "# 正值引理\n\n通过官方评测观测验证了当前候选脚本满足正值性质，适用范围限于此标准测试用例。\n",
+                    encoding="utf-8",
+                )
                 result = tool_submit_node_handoff(
                     conn, str(ws), "lineage_companion", "comp_v032", node_id, row["branch_id"], "Q1",
-                    "实测局部性质", "MEASURED", "本代已实测正值。", "后续探索其推广。", "请核验余下边界。",
-                    obs_ids=[obs_id], candidate_rel_path="cand_a.py", manuscript_submissions=[{
-                        "title": "正值引理", "abstract_md": "实测观察", "claim_and_proof_md": "正值验证实录",
-                        "exact_scope_md": "此评测用例", "bound_obs_ids": [obs_id], "declared_citations": [], "tags": [],
+                    about_md="实测验证候选构造满足正值性质并提交可复现论文胶囊。",
+                    topics=["positivity-lemma", "official-eval"],
+                    readme_md="本代通过正式评测观测验证了候选脚本的正值输出性质，明确记录了当前输入边界条件、已知未覆区间与后续推广方向，整理为自包含微型论文目录 papers/pos_lemma 异步送审并继续向下一代推进。",
+                    evidence_grade="MEASURED",
+                    obs_ids=[obs_id], candidate_rel_path="cand_a.py",
+                    tree_next_action="CONTINUE",
+                    proposed_frontier_leads=[{"lead_kind": "EXTEND", "anchor_node_id": node_id, "goal_md": "继续核验剩余参数边界", "priority": 100}],
+                    manuscript_submissions=[{
+                        "title": "正值引理", "paper_dir": "papers/pos_lemma",
+                        "bound_obs_ids": [obs_id], "declared_citations": [], "tags": [],
                     }],
                 )
                 self.assertTrue(result["ok"], result)
                 review = conn.execute("SELECT * FROM review_queue WHERE source_node_id = ?", (node_id,)).fetchone()
                 self.assertEqual((review["source_type"], review["non_blocking"]), ("SNAPSHOT_MANUSCRIPT", 1))
                 next_node = conn.execute("SELECT * FROM lineage_nodes WHERE parent_node_id = ?", (node_id,)).fetchone()
-                self.assertEqual((next_node["generation"], next_node["branch_id"], next_node["node_status"]),
-                                 (2, row["branch_id"], "EXPLORING"))
+                self.assertEqual((next_node["generation"], next_node["node_status"]),
+                                 (2, "EXPLORING"))
 
     def test_calibration_closes_only_named_tickets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
@@ -194,34 +208,28 @@ class TestV032Upgrade(unittest.TestCase):
                     with db.rw_immediate_tx(conn):
                         conn.execute("UPDATE review_queue SET rigor_score = 9 WHERE review_id = 'marginal'")
                 duplicate = tool_submit_stage2_unblind_verdict(
-                    conn, "library_verifier", "reader", "duplicate", "DUPLICATE",
+                    conn, "library_verifier", "reader", "duplicate", "REJECT_DUPLICATE",
                     is_equivalent_reduction=True, cross_draft_comparison_notes="与馆藏已有命题本质等价且无新机制增量。",
                 )
                 self.assertEqual(duplicate["data"]["review_status"], "CLOSED_DUPLICATE")
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM internal_research_ledger").fetchone()[0], 0)
+                # v0.4 增量局部推进改走 VERIFIED_IN_TREE（不写入 L3、回写源节点徽章）
                 marginal = tool_submit_stage2_unblind_verdict(
-                    conn, "library_verifier", "reader", "marginal", "ACCEPT", l3_entry_kind="POS_THEOREM",
-                    goal_coverage="PARTIAL_OR_LEMMA", publish_tier="MARGINAL_NOTE", title="边缘注记",
-                    abstract_md="仅记录一个在退化边界上的已核查现象。" * 4, exact_verified_scope_md="局部退化条件",
-                    reviewer_comment_md="局限于已核查的退化条件",
+                    conn, "library_verifier", "reader", "marginal", "VERIFIED_IN_TREE",
+                    novelty_score=5, significance_score=5,
+                    reviewer_comment_md="局限于已核查的退化条件，属本树常规推进。",
                 )
-                self.assertEqual(marginal["data"]["publish_tier"], "MARGINAL_NOTE")
-                self.assertIsNone(conn.execute("SELECT baseline_entry_id FROM subproblem_runtime_state").fetchone()[0])
-                cards = tool_query_library_catalog(conn, "lineage_companion", "comp", node_id, "Q1")["data"]["cards"]
-                self.assertEqual((cards[-1]["is_marginal"], cards[-1]["author_family_id"]), (True, "fam_a"))
-                tool_submit_stage2_unblind_verdict(
-                    conn, "library_verifier", "reader", "second-marginal", "ACCEPT", l3_entry_kind="POS_THEOREM",
-                    goal_coverage="PARTIAL_OR_LEMMA", publish_tier="MARGINAL_NOTE", title="另一边缘现象",
-                    abstract_md="第二篇论文只记录一个孤立的边缘现象，不涉及子题的核心条件。" * 3,
-                    exact_verified_scope_md="另一个局部退化条件",
-                    reviewer_comment_md="核查了另一个局部退化条件",
-                )
+                self.assertEqual(marginal["data"]["review_status"], "CLOSED_TREE_VERIFIED")
+                self.assertEqual(int(conn.execute("SELECT tree_verified FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()[0]), 1)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM internal_research_ledger").fetchone()[0], 0)
+                with db.rw_immediate_tx(conn):
+                    conn.execute("UPDATE subproblem_runtime_state SET completed_nodes_since_last_l3 = 6 WHERE question_id = 'Q1'")
                 snap = schedule_control_plane_snapshot(conn)
                 self.assertEqual(snap["subproblem_states"]["Q1"]["streetlight_warning"], "STREETLIGHT_WARNING")
                 self.assertEqual(build_wave_hard_ledger(conn, "Q1")["streetlight_warning"], "STREETLIGHT_WARNING")
                 shorter = tool_submit_stage2_unblind_verdict(
                     conn, "library_verifier", "reader", "shorter", "ACCEPT", l3_entry_kind="POS_THEOREM",
-                    goal_coverage="EQUIVALENT_REDUCTION", publish_tier="VERIFIED_INCREMENTAL", title="等价精简",
+                    goal_coverage="EQUIVALENT_REDUCTION", novelty_score=8, significance_score=8, title="等价精简",
                     abstract_md="明确记录同一等价命题的新证明及等价关系。" * 4, exact_verified_scope_md="既有条件",
                     reviewer_comment_md="核查了两条证明的步骤数量",
                     is_equivalent_reduction=True, cross_draft_comparison_notes="证明从 50 步减为 40 步，给出显著简洁的新机理。",
@@ -306,14 +314,15 @@ class TestV032Upgrade(unittest.TestCase):
                     conn.executemany(
                         """
                         INSERT INTO lineage_nodes(node_id,question_id,branch_id,family_id,generation,
-                            node_status,worktree_abs_path,mechanism_summary,column_a_facts_md,
+                            node_status,worktree_abs_path,about_md,topics_json,readme_md,
                             briefing_sealed_at,protection_generations_left,created_at,updated_at)
-                        VALUES (?, 'Q1', ?, ?, 1, 'EXPLORING', ?, '机制摘要', '可独立核验的局部引理', 'now', 0, 'now', 'now')
+                        VALUES (?, 'Q1', ?, ?, 1, 'EXPLORING', ?, '机制摘要覆盖可独立核验的局部引理。', '["donor-lemma"]', '可独立核验的局部引理', 'now', 0, 'now', 'now')
                         """,
                         [("donor", "donor", "fam_b", str(ws / "worktrees" / "donor")),
                          ("old", "old", "fam_old", str(ws / "worktrees" / "old"))],
                     )
-                    conn.execute("UPDATE lineage_nodes SET briefing_sealed_at = 'now' WHERE node_id = ?", (primary,))
+                    conn.execute("UPDATE lineage_nodes SET briefing_sealed_at = 'now', node_status = 'SEALED' WHERE node_id IN (?, 'donor')", (primary,))
+                    conn.execute("UPDATE parse0_contract SET autonomy_mode = 'WAVE_CONFIRM'")
                     conn.execute(
                         "INSERT INTO operator_runtime_slots(node_id,owner_id,launch_id,started_at) VALUES ('old','host','lease','now')"
                     )
@@ -333,36 +342,35 @@ class TestV032Upgrade(unittest.TestCase):
                                             statement_md="给出明确的适用域、接口前提与边界核对建议。",
                                             speech_act="CRITIQUE_SEAM", target_node_ids=["donor"])
                 append_conference_statement(conn, conference_id=cid, node_id="donor", round_no=2,
-                                            statement_md="同意接口核对，提供副供体边界条件。",
+                                            statement_md="同意与主供体开展接口边界核对，并补充提供副供体退化边界条件。",
                                             speech_act="CONFIRM_TAKEAWAY", target_node_ids=[primary])
                 append_conference_statement(conn, conference_id=cid, node_id="old", round_no=2,
                                             statement_md="旧脉核心局部引理已整理完毕，可供归档抢救。",
                                             speech_act="CONFIRM_TAKEAWAY", target_node_ids=[primary])
-                moderate_conference_round(conn, conference_id=cid, decision="ADJUDICATE", chair_summary_md="进入裁决。")
+                tool_moderate_conference_round(
+                    conn, "conference_chair", "chair_v032", cid,
+                    decision="CONVERGE_TO_COMMUNIQUE",
+                    minutes_md="本轮两派就接口边界与退化前提达成清晰共识，拟收敛进入公报裁决阶段。",
+                )
                 actions = [
-                    {"action_type": "ARCHIVE_FAMILY", "target_family_id": "fam_old", "reason_md": "该旧树核心已封存", "salvage_audit": True},
-                    {"action_type": "SPAWN_SYNTHESIS", "donor_node_ids": [primary, "donor"],
-                     "new_family_signature": "双供体合体学派", "orthogonal_contrast": "融合主副供体构造",
+                    {"type": "ARCHIVE_FAMILY", "family_id": "fam_old", "reason_md": "该旧树核心已封存", "salvage_audit": True},
+                    {"type": "SPAWN_SYNTHESIS", "primary_node_id": primary, "secondary_node_id": "donor",
+                     "mechanism_signature": "双供体合体学派", "orthogonal_contrast": "融合主副供体构造",
                      "synthesis_goal_md": "核查两条路线最关键的退化边界接口", "slot_quota": 1},
                 ]
                 pending = submit_wave_verdict_decision(
                     conn, workspace_root=str(ws), conference_id=cid,
                     verdict_payload={"actions": actions, "rationale_md": "归档旧树并开启双供体合体新树"},
                     rationale_md="归档旧树并开启双供体合体新树",
-                    executive_diff_md="归档旧树 fam_old 并抢救其局部引理；以主副供体新建合体树。",
                 )
                 execution = approve_control_proposal(conn, workspace_root=str(ws), proposal_id=pending["proposal_id"])["execution"]
                 self.assertEqual([item["action"] for item in execution["executed"]], ["ARCHIVE_FAMILY", "SPAWN_SYNTHESIS"])
-                salvage = conn.execute("SELECT source_type, non_blocking FROM review_queue WHERE source_node_id = 'old'").fetchone()
-                self.assertEqual(tuple(salvage), ("AUDITOR_SALVAGED_LEMMA", 1))
                 self.assertEqual(conn.execute("SELECT control_state FROM lineage_nodes WHERE node_id = 'old'").fetchone()[0], "DRAIN_AFTER_TURN")
                 branch = conn.execute("SELECT * FROM lineage_nodes WHERE branch_kind = 'SYNTHESIS'").fetchone()
                 self.assertIsNotNone(branch)
-                manifest = Path(branch["worktree_abs_path"]) / ".greatwall_donors" / "donor" / "DONOR_MANIFEST.md"
-                self.assertIn(actions[1]["synthesis_goal_md"], manifest.read_text(encoding="utf-8"))
-                self.assertIn("candidate.py", manifest.read_text(encoding="utf-8"))
-                manifest.chmod(0o666)
-                (manifest.parent / "candidate.py").chmod(0o666)
+                idx_md = Path(branch["worktree_abs_path"]) / ".greatwall_donors" / "DONOR_INDEX.md"
+                self.assertTrue(idx_md.is_file(), "合体树必须生成 .greatwall_donors/DONOR_INDEX.md")
+                self.assertIn("donor", idx_md.read_text(encoding="utf-8"))
 
     def test_composite_and_saturated_convergence_unlock_next_question(self) -> None:
         for mode in ("CONVERGE_FULL_COMPOSITE", "CONVERGE_SATURATED"):
@@ -390,7 +398,7 @@ class TestV032Upgrade(unittest.TestCase):
                             tool_submit_stage1_blind_ledger(conn, "library_verifier", "reader", rid, "Q1", ledger, "PASS", 8)
                             entry = tool_submit_stage2_unblind_verdict(
                                 conn, "library_verifier", "reader", rid, "ACCEPT", l3_entry_kind="POS_THEOREM",
-                                goal_coverage="PARTIAL_OR_LEMMA", title=f"互补片段 {index}",
+                                goal_coverage="PARTIAL_OR_LEMMA", novelty_score=8, significance_score=8, title=f"互补片段 {index}",
                                 abstract_md="独立证据验证其各自覆盖子域与边界。" * 4, exact_verified_scope_md=f"子域 {index}",
                             )["data"]["created_l3_id"]
                             ids.append(entry)
@@ -427,7 +435,7 @@ class TestV032Upgrade(unittest.TestCase):
                 with self.assertRaisesRegex(db.FailClosedError, "入口"):
                     begin_context_holiday(conn, node_id, 0.52)
                 tool_record_reflection_and_unlock_pull(
-                    conn, "lineage_companion", "comp", node_id, ["C11_RESEARCH_TASTE"],
+                    conn, "lineage_companion", "comp", node_id, ["S09_CULTIVATING_RESEARCH_TASTE"],
                     [{"question": "当前研究方向是否真正承重？", "answer": "研究证据" * 125}], "SUFFICIENT_EVIDENCE",
                 )
                 start = begin_context_holiday(conn, node_id, 0.52)
@@ -444,7 +452,11 @@ class TestV032Upgrade(unittest.TestCase):
                 node = conn.execute("SELECT branch_id FROM lineage_nodes WHERE node_id=?", (node_id,)).fetchone()
                 tool_submit_node_handoff(
                     conn, str(ws), "lineage_companion", "comp", node_id, node["branch_id"], "Q1",
-                    "独立构造", "ARTIFACT_ONLY", "现有构造与题面对齐。", "阈值假设仍未核验。", "后续按对照实测。",
+                    about_md="完成独立构造并按客观状态登记 52% 夜科学赌注结果。",
+                    topics=["night-science-bet", "threshold-analogy"],
+                    readme_md="现有独立构造已与题面核心边界对齐，并完整记录了 52% 夜科学暂停编程期间形成的单参数阈值反常类比假设；本代尚余配对对照实验留待下代推进验证，现按 UNTESTED 如实核销入库。",
+                    evidence_grade="ARTIFACT_ONLY",
+                    tree_next_action="CONCLUDE",
                     holiday_bet_outcome={"outcome": "UNTESTED", "note_md": "尚未完成配对实验"},
                 )
                 saved = conn.execute("SELECT holiday_bet_json FROM lineage_nodes WHERE node_id=?", (node_id,)).fetchone()
@@ -479,47 +491,42 @@ class TestV032Upgrade(unittest.TestCase):
                     self.assertEqual(begin_context_holiday(conn, node_id, 0.52)["holiday_prompt_id"], first["holiday_prompt_id"])
                     self.assertEqual(mock_choice.call_count, 1)
 
-    def test_handoff_dedupes_snapshot_and_blocking_level1_no_double_submit(self) -> None:
+    def test_handoff_async_submission_spawns_next_generation_non_blocking(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
-            ws, db_path, node_id, _, _ = _setup_eval_workspace(tmp)
+            ws, db_path, node_id, _, wt_str = _setup_eval_workspace(tmp)
+            wt = Path(wt_str)
+            (wt / "papers" / "main_lemma").mkdir(parents=True, exist_ok=True)
+            (wt / "papers" / "main_lemma" / "paper.md").write_text(
+                "# 阶段主引理\n\n在标准约束域内给出了紧致上界与可复现验证脚本，完整覆盖主命题前提条件。\n",
+                encoding="utf-8",
+            )
             with closing(db.open_rw_connection(db_path)) as conn:
                 branch_id = conn.execute("SELECT branch_id FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()["branch_id"]
                 res = tool_submit_node_handoff(
                     conn, str(ws), "lineage_companion", "comp", node_id, branch_id, "Q1",
-                    "独立阶段构造", "ARTIFACT_ONLY",
-                    "完整阶段推导与可运行校验脚本已就绪，核心不等式已通过验证。" * 2,
-                    "后续拟进一步拓宽参数适用范围。",
-                    "下一代先在边界处补充对照组实验。",
-                    candidate_rel_path="candidate.py",
-                    recommended_triage={
-                        "assigned_family_id": "fam_a",
-                        "triage_level": "LEVEL_1",
-                        "action": "SUBMIT_BLIND_REVIEW",
-                        "rationale": "本轮取得阶段突破",
-                    },
+                    about_md="完成独立阶段构造并异步投递论文胶囊同时派生后继代。",
+                    topics=["upper-bound", "async-submission"],
+                    readme_md="完整阶段推导与可运行校验脚本已就绪，核心不等式已通过验证。本代同步把成熟引理目录 papers/main_lemma 异步送交空白沙箱盲审，同时向本树前沿池提交下一代拓展方向。",
+                    evidence_grade="ARTIFACT_ONLY",
+                    candidate_rel_path="cand_a.py",
+                    tree_next_action="CONTINUE",
+                    proposed_frontier_leads=[{"lead_kind": "EXTEND", "anchor_node_id": node_id, "goal_md": "下一代先在边界处补充对照组实验", "priority": 100}],
                     manuscript_submissions=[{
                         "title": "阶段主引理",
-                        "abstract_md": "在标准约束域内给出了紧致上界与构造脚本。",
-                        "claim_and_proof_md": "自包含证明正文与验证步骤，完整覆盖主命题前提条件。",
-                        "exact_scope_md": "标准有界参数域",
+                        "paper_dir": "papers/main_lemma",
                         "bound_obs_ids": [],
                         "declared_citations": [],
                         "tags": ["上界"],
                     }],
-                    local_lemma_submissions=[{
-                        "title": "阶段主引理",
-                        "column_a_self_contained_proof_md": "重复旧字段提交的同标题引理证明正文超过二十个字符。",
-                    }],
                 )["data"]
-                self.assertTrue(res["deduped_blocking_level1"])
-                self.assertEqual(len(res["created_lemma_review_ids"]), 1)
+                self.assertEqual(len(res["created_review_ids"]), 1)
                 reviews = conn.execute("SELECT source_type, non_blocking FROM review_queue WHERE source_node_id = ?", (node_id,)).fetchall()
                 self.assertEqual([(r["source_type"], r["non_blocking"]) for r in reviews], [("SNAPSHOT_MANUSCRIPT", 1)])
-                self.assertEqual(res["node_status"], "CLOSED")
+                self.assertEqual(res["node_status"], "SEALED")
                 next_node = conn.execute("SELECT node_status FROM lineage_nodes WHERE parent_node_id = ?", (node_id,)).fetchone()
                 self.assertEqual(next_node["node_status"], "EXPLORING")
 
-    def test_wave_conference_includes_recently_sealed_branches_and_supports_3_rounds(self) -> None:
+    def test_wave_conference_includes_recently_sealed_branches_and_supports_followup_round(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
             ws, db_path, primary, _, _ = _setup_eval_workspace(tmp)
             with closing(db.open_rw_connection(db_path)) as conn:
@@ -533,9 +540,9 @@ class TestV032Upgrade(unittest.TestCase):
                     conn.execute(
                         """
                         INSERT INTO lineage_nodes(node_id,question_id,branch_id,family_id,generation,
-                            node_status,worktree_abs_path,mechanism_summary,column_a_facts_md,
+                            node_status,worktree_abs_path,about_md,topics_json,readme_md,
                             briefing_sealed_at,protection_generations_left,created_at,updated_at)
-                        VALUES ('node_b','Q1','branch_b','fam_b',1,'SEALED',?,'谱分解构造','独立封存实证结果','2026-11-28T10:00:00Z',0,'2026-11-28T09:00:00Z','2026-11-28T10:00:00Z')
+                        VALUES ('node_b','Q1','branch_b','fam_b',1,'SEALED',?,'谱分解构造与实证结果验证。','["spectral"]','独立封存实证结果','2026-11-28T10:00:00Z',0,'2026-11-28T09:00:00Z','2026-11-28T10:00:00Z')
                         """,
                         (str(wt_b),),
                     )
@@ -544,7 +551,7 @@ class TestV032Upgrade(unittest.TestCase):
                         (primary,),
                     )
                 conf = check_and_open_wave_conference(conn, question_id="Q1", force=True, discussion_rounds=3)
-                self.assertEqual(conf["status"], "ROUND_1_CRITIQUE")
+                self.assertEqual(conf["status"], "ROUND_1_OPEN_POSTS")
                 self.assertEqual(conf["participant_count"], 2)
                 self.assertEqual(conf["discussion_rounds"], 3)
                 cid = conf["conference_id"]
@@ -559,15 +566,30 @@ class TestV032Upgrade(unittest.TestCase):
                     speech_act="CRITIQUE_SEAM", target_node_ids=["node_b"],
                 )
                 append_conference_statement(
-                    conn, conference_id=cid, node_id="node_b", round_no=3,
-                    statement_md="确认退化边界问题并给出补充正则项的修补方案。",
+                    conn, conference_id=cid, node_id="node_b", round_no=2,
+                    statement_md="回应主派关于退化边界的质疑并提出对照补充方案。",
                     speech_act="CONFIRM_TAKEAWAY", target_node_ids=[primary],
                 )
-                tool_record_conference_minutes(conn, "conference_chair", "chair", cid, "第 1 至 3 轮同行讨论完整纪要，记录了退化边界接口排雷与修补共识。")
+                # 主持人定向点名第 3 轮追辩 -> node_b 答辩 -> 收敛进入 ADJUDICATING
+                tool_moderate_conference_round(
+                    conn, "conference_chair", "chair", cid,
+                    decision="CONTINUE_DEBATE", target_node_ids=["node_b"],
+                    focus_md="请 node_b 明确给出退化边界处正则项的解析界与复现条件。",
+                )
+                append_conference_statement(
+                    conn, conference_id=cid, node_id="node_b", round_no=3,
+                    statement_md="确认退化边界问题并给出补充正则项的修补方案与定量上界。",
+                    speech_act="CONFIRM_TAKEAWAY", target_node_ids=[primary],
+                )
+                tool_moderate_conference_round(
+                    conn, "conference_chair", "chair", cid,
+                    decision="CONVERGE_TO_COMMUNIQUE",
+                    minutes_md="第 1 至 3 轮同行讨论与定向追辩完整纪要，记录了退化边界接口排雷与修补共识。",
+                )
                 takeaways = json.loads(conn.execute("SELECT peer_takeaways_json FROM wave_conferences WHERE conference_id=?", (cid,)).fetchone()[0])
-                self.assertTrue(any(st["round"] == 3 for st in takeaways["branch_b"]))
+                self.assertTrue(any(st["round"] == 3 for st in takeaways["node_b"]))
 
-    def test_l2_failure_record_clears_publish_tier_and_wave_growth_uses_config_and_requires(self) -> None:
+    def test_l2_failure_record_clears_entry_tier_and_wave_growth_uses_config_and_requires(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
             ws, db_path, primary, _, _ = _setup_eval_workspace(tmp)
             with closing(db.open_rw_connection(db_path)) as conn:
@@ -588,34 +610,39 @@ class TestV032Upgrade(unittest.TestCase):
                     exact_refuted_scope_md="参数 k > 1 区域全部失效",
                 )["data"]
                 l2_row = conn.execute(
-                    "SELECT publish_tier FROM internal_research_ledger WHERE entry_id = ?",
+                    "SELECT entry_tier FROM internal_research_ledger WHERE entry_id = ?",
                     (refuted["created_l2_id"],),
                 ).fetchone()
-                self.assertEqual(l2_row["publish_tier"], "")
+                self.assertEqual(l2_row["entry_tier"], "")
 
                 cid = check_and_open_wave_conference(conn, question_id="Q1", force=True)["conference_id"]
-                tool_publish_living_survey(
+                tool_publish_archive_map(
                     conn, "library_chronicler", "chronicler", "Q1",
-                    "活跃仪器", "核心引理", "排雷记录", "待解承重缺口", conference_id=cid,
+                    archive_map_md="## Q1 客观馆藏生态地图\n\n当前馆藏已记录关键反例条目并明晰参数 k > 1 区域的失效边界；尚无覆盖全题域的 CORE L3 突破，建议在后续探索中参考该排雷边界开拓正交构造方法并补齐对照实证。",
+                    cited_entry_ids=[refuted["created_l2_id"]],
+                    trigger_reason="WAVE_CONFERENCE",
                 )
                 verdict = submit_wave_verdict_decision(
                     conn, workspace_root=str(ws), conference_id=cid,
                     verdict_payload={
                         "actions": [{
-                            "action_type": "OPEN_NEW_BRANCH",
+                            "type": "OPEN_NEW_TREE",
                             "family_id": "fam_req",
                             "mechanism_signature": "带前置依赖的新正交路线",
                             "orthogonal_contrast": "与 fam_a 底层算子互斥",
+                            "slot_quota": 1,
+                            "goal_md": "检验正交算子在 k<=1 区域的紧界",
                             "requires": ["OBS:inst_q1:PASS"],
                         }],
-                        "rationale_md": "按配置保护期开新枝并绑定前置观测依赖",
+                        "rationale_md": "按配置保护期开新树并绑定前置观测依赖",
                     },
-                    rationale_md="按配置保护期开新枝并绑定前置观测依赖",
+                    rationale_md="按配置保护期开新树并绑定前置观测依赖",
                 )
-                new_nid = verdict["executed"][0]["node_id"]
-                new_node = conn.execute(
-                    "SELECT protection_generations_left, requires_json FROM lineage_nodes WHERE node_id = ?",
-                    (new_nid,),
+                new_fam = verdict["executed"][0]["family_id"]
+                lead_row = conn.execute(
+                    "SELECT status, requires_json FROM tree_frontier_leads WHERE family_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (new_fam,),
                 ).fetchone()
-                self.assertEqual(new_node["protection_generations_left"], 1)
-                self.assertEqual(json.loads(new_node["requires_json"]), ["OBS:inst_q1:PASS"])
+                self.assertIsNotNone(lead_row)
+                self.assertEqual(lead_row["status"], "OPEN", "未满足 requires 前置观测时应留驻 OPEN 队列防偷跑")
+                self.assertEqual(json.loads(lead_row["requires_json"]), ["OBS:inst_q1:PASS"])

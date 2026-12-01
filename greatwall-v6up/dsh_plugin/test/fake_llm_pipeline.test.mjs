@@ -402,22 +402,19 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
         }
         if (api.promptText.includes('阶段 PRE_SPAWN')) {
           await api.callTool('get_companion_context', { branch_id: createdBranchId, node_id: createdNodeId, mode: 'PRE_SPAWN' })
-          const sb = await api.callTool('save_lineage_briefing', {
+          const sb = await api.callTool('save_spawn_guidance', {
             branch_id: createdBranchId,
             node_id: createdNodeId,
-            sec1_mechanism: '用 Helly 定理归约到三点支撑情形。',
-            sec2_verified_baseline: '外藏 R001 已就绪。',
-            sec3_bottleneck: '需构造数值复核脚本并核验钝角/锐角边界。',
-            sec4_dead_ends: '暂无历史死胡同。',
-            sec5_immediate_will: '写出 proof_check.py 与 papers/jung_bound/paper.md。',
+            focus_guidance_md: '聚焦用 Helly 定理归约至三点支撑情形，严格区分钝角与锐角三角形边界并写出自包含复核脚本与论文胶囊。',
+            active_claim_md: '验证欧氏平面有限点集最小覆盖圆 Jung 上界 R <= d/sqrt(3)。',
           })
           assert.equal(sb.ok, true, JSON.stringify(sb))
-          return '行前看板已落库。'
+          return '开局聚焦寄语已落库。'
         }
         if (api.promptText.includes('第 2 拍')) {
           const unl = await api.callTool('record_reflection_and_unlock_pull', {
             node_id: createdNodeId,
-            selected_categories: ['C08_ATTRACTOR_TRAP'],
+            selected_categories: ['S05_ESCAPING_ATTRACTOR_PSEUDO_WORK'],
             turns: [{ question: '钝角情形是否已覆盖？', answer: '已用直径圆直接覆盖钝角情形，仅锐角需 Jung 上界。' }],
             verdict_3state: 'SUFFICIENT_EVIDENCE',
           })
@@ -430,17 +427,17 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           assert.equal(r37.state_snapshot.effective_context_window, 272_000, 'Python 与 JS 必须共享 272k 有效窗口')
           return '诊断：请核验锐角三角形支撑边界是否无遗漏（<=300字）？'
         }
-        if (api.promptText.includes('阶段 HANDOFF_70')) {
-          await api.callTool('get_companion_context', { branch_id: createdBranchId, node_id: createdNodeId, mode: 'HANDOFF_70' })
+        if (api.promptText.includes('阶段 HANDOFF_SEAL')) {
+          await api.callTool('get_companion_context', { branch_id: createdBranchId, node_id: createdNodeId, mode: 'HANDOFF_SEAL' })
           const ho = await api.callTool('submit_node_handoff', {
             node_id: createdNodeId,
             branch_id: createdBranchId,
             question_id: 'Q1',
-            mechanism_summary: 'Helly三点归约+锐钝角分情况Jung上界证明',
+            about_md: '通过 Helly 三点归约与锐钝角分情况分析，确立欧氏平面最小覆盖圆 Jung 紧上界证明与复核脚本。',
+            topics: ['helly-theorem', 'jung-bound', 'covering-circle'],
+            readme_md: '# 最小覆盖圆 Jung 上界研究手记\n\n利用 Helly 定理将欧氏平面上任意直径为 d 的有限点集最小覆盖圆归约至至多三个支撑点；钝角情形外接圆以最长边为直径得半径 d/2，锐角情形由正弦定理证得 R <= d/sqrt(3)，并附可运行脚本 proof_check.py 复核。论文胶囊已整理至 papers/jung_bound/paper.md 异步送审。',
+            headline_summary: '确立平面有限点集最小覆盖圆 Jung 上界 R <= d/sqrt(3)',
             evidence_grade: 'ARTIFACT_ONLY',
-            column_a_facts_md: 'A栏：利用 Helly 定理将平面有限点集最小覆盖圆归约至至多三个支撑点；钝角情形半径为 d/2，锐角情形由正弦定理证得 R <= d/sqrt(3)，并附可运行脚本 proof_check.py 复核。',
-            column_b_hypothesis_md: 'B栏：已完整覆盖 Q1 全部情形。',
-            will_md: '论文已写成 papers/jung_bound/paper.md，直接投稿双区盲审。',
             obs_ids: [],
             dead_ends: [],
             candidate_rel_path: 'proof_check.py',
@@ -449,26 +446,25 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
             manuscript_submissions: [{
               title: '欧氏平面最小覆盖圆 Jung 上界定理',
               paper_dir: 'papers/jung_bound',
-              supporting_rel_paths: ['proof_check.py'],
               declared_citations: ['R001'],
             }],
             holiday_bet_outcome: { outcome: 'UNTESTED', note_md: '本班完成了证明，另一个经验假设留待测试。' },
           })
           assert.equal(ho.ok, true, JSON.stringify(ho))
-          return '70% 交接单与论文投稿已落库。'
+          return '85% HANDOFF_SEAL 微仓库封存与论文投稿已落库。'
         }
       }
 
-      // 6) 探索者：验证公开 inputs/ 可读 + _hidden 越界被拦 + 272k 窗口 37% -> 70% + 70% 只读禁写
+      // 6) 探索者：验证公开 inputs/ 可读 + _hidden 越界被拦 + 272k 窗口 37% -> 62% -> 85% + 85% 只读禁写
       if (sid.startsWith('gw-exp-') || sid.startsWith('gw_exp_')) {
-        if (api.promptText.includes('52% 暂停编程反思')) {
+        if (api.promptText.includes('暂停编程反思')) {
           for (const [name, args] of [
             ['write', { file_path: path.join(api.cwd, 'holiday_probe.py'), content: 'x=1' }],
             [process.platform === 'win32' ? 'pwsh' : 'bash', { command: 'echo example' }],
             ['run_isolated_eval', {}],
           ]) {
             const blocked = await api.callTool(name, args)
-            assert.match(blocked.error, /52% 夜科学/)
+            assert.match(blocked.error, /夜科学/)
           }
           const bet = await api.callTool('submit_holiday_bet', {
             node_id: createdNodeId,
@@ -482,15 +478,15 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           auditTrail.holidayUnlockedInTurn = true
           return '已记录可证伪赌注并恢复工具。'
         }
-        if (api.promptText.includes('70% 清醒收官')) {
-          // 实测 70% 只读态尝试写文件被真实沙箱 Guard 拦截！
+        if (api.promptText.includes('85% HANDOFF_SEAL 清醒交班')) {
+          // 实测 85% 只读态尝试写文件被真实沙箱 Guard 拦截！
           const badW = await api.callTool('write', { file_path: path.join(api.cwd, 'forbidden_edit.py'), content: 'x=1' })
           if (!badW?.ok && String(badW?.error || '').includes('只读态')) {
             auditTrail.explorerReadonlyWriteBlocked = true
           }
-          return '亲笔遗嘱：proof_check.py 与完整分情况证明已完成，请交伴随核验落库。READY_FOR_HANDOFF'
+          return '亲笔研究总结：proof_check.py 与完整分情况证明已完成，请交伴随导师核验封存入微仓库。'
         }
-        if (api.promptText.includes('苏格拉底') || api.promptText.includes('伴随助手 37% 专家诊断')) {
+        if (api.promptText.includes('【37% 苏格拉底专家问诊') || api.promptText.includes('伴随助手 37% 专家诊断')) {
           return '钝角三角形外接圆直接以最长边为直径，锐角情形正弦定理给出紧上界 d/sqrt(3)。'
         }
         expStep += 1
@@ -519,16 +515,16 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           await api.triggerPreStep()
           return '已推进至 37.5% (102k/272k)，等待反思。'
         }
-        // 先跨过停码水位，恢复后再进入清醒交班。
+        // 先跨过 62% 停码水位，恢复后再进入 85% 清醒交班。
         await api.callTool('query_library_catalog', { node_id: createdNodeId, question_id: 'Q1', scope: 'ALL', keyword: 'Jung' })
         if (expStep === 2) {
-          api.setPressureTokens(142_000)
+          api.setPressureTokens(172_000)
           await api.triggerPreStep()
-          return '已跨过 52% 水位。'
+          return '已跨过 62% 水位。'
         }
-        api.setPressureTokens(191_000)
+        api.setPressureTokens(234_000)
         await api.triggerPreStep()
-        return '已推进至 70.2% (191k/272k)，准备清醒收官。'
+        return '已推进至 86.0% (234k/272k)，准备 HANDOFF_SEAL 清醒交班。'
       }
 
       // 7) 图书馆盲审官：空白沙箱 Stage 1 + Stage 2 与 Stage 3 一步原子终签
@@ -708,27 +704,30 @@ test('L2 剧本 2：第五轮全故障回归（缺绑定拒启、无解查新不
     }, { workspaceRoot: ws, role: 'gw_chief', sessionId: 'gw-chief-init', humanMandate: { rpcId: 'rpc_r5_b' } })
     const nodeA = fbA.data.spawned_node
     const nodeB = fbB.data.spawned_node
-    await bridge.callTool('submit_node_handoff', {
+    const hoA = await bridge.callTool('submit_node_handoff', {
       node_id: nodeA.node_id, branch_id: nodeA.branch_id, question_id: 'Q1',
-      mechanism_summary: '测试工单A', evidence_grade: 'ARTIFACT_ONLY',
-      column_a_facts_md: 'A栏内容用于生成工单A', column_b_hypothesis_md: 'B栏', will_md: '遗嘱',
+      about_md: '测试节点 A 完成基础实验验证并上报科研仪器科痛点工单。',
+      topics: ['regression-a', 'instrument-pain'],
+      readme_md: '测试节点 A 研究手记：本代已完成当前子题基础诊断验证、输入边界完整性检查与局部收敛稳定性排查，实测发现现有诊断脚本在高维参数扫描下存在明确性能瓶颈与边界校验盲区，已通过工单上报科研仪器科协助优化修复，等待结案后继续推进后续探索。',
+      evidence_grade: 'ARTIFACT_ONLY',
       obs_ids: [], dead_ends: [], is_empty_crash: false, tree_next_action: 'CONCLUDE', tool_pain_point: 'HEALTHY_TICKET_CAN_RESOLVE',
     }, { workspaceRoot: ws, role: 'lineage_companion', sessionId: 'cA' })
-    await bridge.callTool('submit_node_handoff', {
+    assert.equal(hoA.ok, true, JSON.stringify(hoA))
+    const hoB = await bridge.callTool('submit_node_handoff', {
       node_id: nodeB.node_id, branch_id: nodeB.branch_id, question_id: 'Q1',
-      mechanism_summary: '测试工单B', evidence_grade: 'ARTIFACT_ONLY',
-      column_a_facts_md: 'A栏内容用于生成工单B', column_b_hypothesis_md: 'B栏', will_md: '遗嘱',
+      about_md: '测试节点 B 记录悬而未决工单以验证单待办独立熔断机制。',
+      topics: ['regression-b', 'breaker-check'],
+      readme_md: '测试节点 B 研究手记：本代已完成当前实验对照分析与基线复核，系统记录了该路线下的边界条件约束，并在收官时提报一个模拟僵持工单以验证单待办独立熔断机制在多次无进展后能准确隔离故障而不连坐同一队列中的其他健康工单，本节点随之封存。',
+      evidence_grade: 'ARTIFACT_ONLY',
       obs_ids: [], dead_ends: [], is_empty_crash: false, tree_next_action: 'CONCLUDE', tool_pain_point: 'STUCK_TICKET_NO_PROGRESS',
     }, { workspaceRoot: ws, role: 'lineage_companion', sessionId: 'cB' })
+    assert.equal(hoB.ok, true, JSON.stringify(hoB))
 
-    // 给主节点写看板使其可直接运行，并故意在探索者跑 1 轮后执行 abortNode
-    const brfRes = await bridge.callTool('save_lineage_briefing', {
+    // 给主节点写开局聚焦寄语使其可直接运行，并故意在探索者跑 1 轮后执行 abortNode
+    const brfRes = await bridge.callTool('save_spawn_guidance', {
       branch_id: bid, node_id: nid,
-      sec1_mechanism: '回归测试核心机制',
-      sec2_verified_baseline: '基线就绪',
-      sec3_bottleneck: '当前瓶颈',
-      sec4_dead_ends: '暂无死胡同',
-      sec5_immediate_will: '首轮验证后待外部中止',
+      focus_guidance_md: '聚焦首轮核心机制验证，验证后等待外部控制面测试中止信号并核查 1 轮优雅退槽。',
+      active_claim_md: '第五轮全故障回归主节点探索占坑。',
     }, { workspaceRoot: ws, role: 'lineage_companion', sessionId: 'cMain' })
     assert.equal(brfRes.ok, true, JSON.stringify(brfRes))
 
@@ -785,14 +784,14 @@ test('L2 剧本 2：第五轮全故障回归（缺绑定拒启、无解查新不
           expTurns += 1
           if (expTurns === 1 && orchRef) {
             // 探索者刚跑完第 1 轮，控制面执行确定性 pause -> 放补充裁决草稿 -> abortNode -> resume（裁决 4：只读检测草稿、绝不静默升版）！
-            orchRef.pauseBackground()
+            await orchRef.pauseBackground()
             fs.mkdirSync(path.join(ws, 'rulings'), { recursive: true })
             fs.writeFileSync(path.join(ws, 'rulings', 'ruling_v1.md'), '# 补充裁决 v1\n请改用新约束。\n', 'utf8')
             await orchRef.abortNode(nid, 'SWITCH_TO_RULING_V1')
             assert.equal(api.isCancelled(), true, 'abortNode 应向 DSH 发送有效取消原因')
+            resumedAfterAbort = true
             const resumeRes = await orchRef.resumeBackground()
             assert.equal(resumeRes?.draftNotice?.unapproved_draft_detected, true, 'resume 应只读提示未审批磁盘草稿')
-            resumedAfterAbort = true
           }
           return '探索者一轮结束'
         }
@@ -820,9 +819,9 @@ test('L2 剧本 2：第五轮全故障回归（缺绑定拒启、无解查新不
     assert.equal(surveyorRuns, 1, '无解查新单结案后绝不再重复唤醒馆员')
     assert.equal(st.snapshot.external_literature_count, 0, '无解查新严禁造伪 [R###] 卡！')
     assert.equal(st.snapshot.pending_surveys.length, 0, '无解查新单必须离开 PENDING 队列')
-    // resumeBackground() 按设计会复位熔断器计数；并发调度下工造司可能在 resume 前跑 1 次（复位后再跑 2 次=3）或全部在 resume 后跑 2 次熔断（=2）
+    // resumeBackground() 按设计会复位熔断器计数；并发调度下工造司在 resume 前最多跑 2 次熔断，复位后再跑至多 2 次熔断（总计 2..4 次）
     assert.ok(
-      worksRunsAfterResume <= 2 && worksRuns >= 2 && worksRuns <= 3,
+      worksRunsAfterResume <= 2 && worksRuns >= 2 && worksRuns <= 4,
       `停滞工单在 resume 复位后最多再跑 2 次即应单条熔断止血，实得 worksRuns=${worksRuns}, afterResume=${worksRunsAfterResume}`,
     )
     assert.equal(st.snapshot.open_works_tickets.length, 1, '健康工单已结案，仅剩卡死工单留在 OPEN 且已被单条熔断')

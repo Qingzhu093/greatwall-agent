@@ -1,4 +1,4 @@
-/** GreatWall v0.3 轻量谱系树状图（子题 -> 学派 -> 分支代次）与 45% 人工接管面板（裁决四）。 */
+/** GreatWall v0.4 学派演化树与类 GitHub 节点微仓库抽屉（子题 -> 学派 -> 代次 + 人工接管面板）。 */
 function formatElapsedLabel(startedAt) {
   if (!startedAt) return "";
   const ms = Date.now() - Date.parse(startedAt);
@@ -30,6 +30,29 @@ function readableNodeStatus(st) {
   return s || "未知";
 }
 
+function gwNodeList(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function gwRepoSection(title, text, mono) {
+  if (!text) return null;
+  return jsxs("details", {
+    children: [
+      jsx("summary", { children: title }),
+      mono
+        ? jsx("pre", { className: "gw-pre", children: text })
+        : jsx("div", { className: "gw-summary", children: text })
+    ]
+  });
+}
+
 function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
   const [expandedNodes, setExpandedNodes] = React.useState({});
   const [showHistorical, setShowHistorical] = React.useState(false);
@@ -56,9 +79,7 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
 
   const familyMetaMap = {};
   for (const f of families) {
-    if (f?.family_id) {
-      familyMetaMap[f.family_id] = f;
-    }
+    if (f?.family_id) familyMetaMap[f.family_id] = f;
   }
   const openLeadsByFamily = {};
   for (const lead of insp.tree_frontier_leads || []) {
@@ -96,7 +117,7 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
           jsxs("div", {
             className: "gw-card-hd",
             children: [
-              jsx("span", { children: `谱系树状图 (${visibleNodes.length} / 总计 ${nodes.length} 代)` }),
+              jsx("span", { children: `学派演化树 (${visibleNodes.length} / 总计 ${nodes.length} 代)` }),
               jsx("button", {
                 className: "gw-btn",
                 onClick: () => setShowHistorical((v) => !v),
@@ -157,15 +178,23 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
                             const liveInfo = liveByNode[n.node_id] || null;
                             const isTrulyRunning = Boolean(liveInfo && ctrlSt === "AUTO_RUNNING" && poolState === "running");
                             const elapsed = isTrulyRunning ? formatElapsedLabel(liveInfo.startedAt) : "";
-                            const summary = String(n.mechanism_summary || "").trim();
-                            const isExpanded = Boolean(expandedNodes[n.node_id]);
-                            const needsToggle = summary.length > 90;
-                            const displaySummary = needsToggle && !isExpanded ? `${summary.slice(0, 90)}…` : summary;
                             const draining = drainingIds.has(n.node_id);
                             const canResume = canIntervene && ["HUMAN_ACTIVE", "PAUSE_DRAINING", "HIBERNATED"].includes(ctrlSt);
                             const intervene = (mode, extra = {}) => onControl("operator_command", {
                               operation: "node_intervene", node_action: { node_ids: [n.node_id], mode, ...extra },
                             });
+
+                            // 类 GitHub 节点微仓库：客观徽章 + Topics + 一句话 About + 三件套正文 + Packages
+                            const aboutMd = String(n.about_md || "").trim();
+                            const topics = gwNodeList(n.topics_json || n.topics);
+                            const packages = gwNodeList(n.packages_json || n.packages);
+                            const spawnGuidanceMd = String(n.spawn_guidance_md || "").trim();
+                            const readmeMd = String(n.readme_md || "").trim();
+                            const explorerSummaryMd = String(n.explorer_summary_md || "").trim();
+                            const verifierReceiptMd = String(n.verifier_receipt_md || "").trim();
+                            const treeVerified = Boolean(Number(n.tree_verified || 0));
+                            const coreL3Ids = gwNodeList(n.core_l3_entry_ids || n.core_l3_ids);
+                            const isExpanded = Boolean(expandedNodes[n.node_id]);
 
                             const expExists = !knownSessions || Boolean(knownSessions[expSid]) || Boolean(liveInfo);
                             const compExists = !knownSessions || Boolean(knownSessions[compSid]);
@@ -206,10 +235,7 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
                                     jsxs("div", {
                                       className: "gw-actions",
                                       children: [
-                                        jsx("span", {
-                                          className: stateBadgeClass(badgeStatusKey),
-                                          children: badgeLabel
-                                        }),
+                                        jsx("span", { className: stateBadgeClass(badgeStatusKey), children: badgeLabel }),
                                         draining || (ctrlSt !== "AUTO_RUNNING" && n.node_status !== "RETIRED")
                                           ? jsx("span", { className: stateBadgeClass(draining ? "DRAINING" : ctrlSt), children: draining ? "收尾退场 · 占槽" : readableControlState(ctrlSt) })
                                           : null
@@ -226,20 +252,74 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
                                   className: "gw-bar",
                                   children: jsx("div", { className: "gw-bar-fill", style: { width: `${pct}%` } })
                                 }),
-                                summary
-                                  ? jsxs("div", {
+                                jsxs("div", {
+                                  className: "gw-item",
+                                  style: { padding: "6px 7px" },
+                                  children: [
+                                    jsxs("div", {
+                                      className: "gw-row",
                                       children: [
-                                        jsx("div", { className: "gw-summary", children: displaySummary }),
-                                        needsToggle
-                                          ? jsx("button", {
-                                              className: "gw-link-btn",
-                                              onClick: () => toggleExpand(n.node_id),
-                                              children: isExpanded ? "收起完整思路" : "展开完整思路"
-                                            })
-                                          : null
+                                        jsx("strong", { children: "📦 节点微仓库" }),
+                                        jsxs("div", {
+                                          className: "gw-actions",
+                                          children: [
+                                            coreL3Ids.length
+                                              ? jsx("span", { className: "gw-badge gw-b-run", children: `🏆 CORE ${coreL3Ids.slice(0, 2).join(", ")}` })
+                                              : null,
+                                            treeVerified
+                                              ? jsx("span", { className: "gw-badge gw-b-run", children: "✅ Tree-Verified" })
+                                              : null,
+                                            jsx("span", { className: "gw-badge", children: `${packages.length} packages` })
+                                          ]
+                                        })
                                       ]
-                                    })
-                                  : null,
+                                    }),
+                                    topics.length
+                                      ? jsx("div", {
+                                          className: "gw-actions",
+                                          children: topics.slice(0, 6).map((t) =>
+                                            jsx("span", { className: "gw-badge gw-b-info", children: `#${String(t).slice(0, 24)}` }, `${n.node_id}-topic-${t}`)
+                                          )
+                                        })
+                                      : null,
+                                    jsx("div", { className: "gw-muted", children: "About" }),
+                                    aboutMd
+                                      ? jsx("div", { className: "gw-summary", children: aboutMd })
+                                      : jsx("div", { className: "gw-muted", children: "该代尚未写入一句话 About（SEALED 时由伴随导师封存）。" }),
+                                    packages.length
+                                      ? jsx("div", { className: "gw-muted gw-mono", children: `Packages: ${packages.slice(0, 4).join(", ")}${packages.length > 4 ? " …" : ""}` })
+                                      : null,
+                                    jsx("button", {
+                                      className: "gw-link-btn",
+                                      onClick: () => toggleExpand(n.node_id),
+                                      children: isExpanded ? "收起微仓库正文" : "展开微仓库正文（寄语 / README / 总结 / 回执）"
+                                    }),
+                                    isExpanded
+                                      ? jsxs("div", {
+                                          style: { display: "flex", flexDirection: "column", gap: "5px" },
+                                          children: [
+                                            gwRepoSection(`导师战略寄语（${spawnGuidanceMd.length}/600 字）`, spawnGuidanceMd, false),
+                                            gwRepoSection("README.md（动机 → 推导/实测 → 边界死胡同 → 正式观测）", readmeMd, true),
+                                            gwRepoSection("探索者总结（本代亲笔）", explorerSummaryMd, false),
+                                            gwRepoSection("盲审回执（verifier_receipt_md）", verifierReceiptMd, true),
+                                            packages.length
+                                              ? jsxs("details", {
+                                                  children: [
+                                                    jsx("summary", { children: `Packages 资产清单（${packages.length}）` }),
+                                                    jsx("ul", {
+                                                      style: { margin: "4px 0 4px 16px", padding: 0 },
+                                                      children: packages.map((p) =>
+                                                        jsx("li", { className: "gw-mono", children: String(p) }, `${n.node_id}-pkg-${p}`)
+                                                      )
+                                                    })
+                                                  ]
+                                                })
+                                              : null
+                                          ]
+                                        })
+                                      : null
+                                  ]
+                                }),
                                 jsxs("div", {
                                   className: "gw-actions",
                                   children: [

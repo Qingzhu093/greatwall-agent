@@ -220,7 +220,8 @@ def export_stage3_deliverables(
         # 4. 谱系探索路线图
         dag_rows = conn.execute(
             """
-            SELECT node_id, question_id, branch_id, family_id, generation, node_status, evidence_grade, mechanism_summary
+            SELECT node_id, question_id, branch_id, family_id, generation, node_status,
+                   evidence_grade, about_md, topics_json, headline_summary, tree_verified
             FROM lineage_nodes
             ORDER BY question_id, branch_id, generation
             """

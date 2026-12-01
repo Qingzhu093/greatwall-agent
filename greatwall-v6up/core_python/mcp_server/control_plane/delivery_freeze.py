@@ -80,6 +80,13 @@ def export_stage3_deliverables_v03(
         for r in conn.execute("SELECT question_id, active_spec_revision FROM subproblem_runtime_state").fetchall()
     }
 
+    saturated_qs = {
+        str(r["question_id"])
+        for r in conn.execute(
+            "SELECT question_id FROM subproblem_runtime_state WHERE dispatch_state = 'PAUSED_SATURATED'"
+        ).fetchall()
+    }
+
     for qid, l3_list in sel_map.items():
         qid_s = str(qid).strip()
         if required_q_set and qid_s not in required_q_set:
@@ -90,7 +97,7 @@ def export_stage3_deliverables_v03(
         for lid in l3_list:
             row = conn.execute(
                 """
-                SELECT entry_id, question_id, goal_coverage, verified_spec_revision
+                SELECT entry_id, question_id, goal_coverage, entry_tier, verified_spec_revision
                 FROM internal_research_ledger
                 WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1
                 """,
@@ -100,8 +107,10 @@ def export_stage3_deliverables_v03(
                 raise FailClosedError(ERR_INVALID_INPUT, f"严禁混入未通过两阶段盲审的草稿或无效条目: {lid!r}")
             if str(row["question_id"]) != qid_s:
                 raise FailClosedError(ERR_INVALID_INPUT, f"成果串题拦截：{lid!r} 归属 {row['question_id']!r} != {qid_s!r}")
-            if str(row["goal_coverage"] or "") == "FULL_GOAL" and int(row["verified_spec_revision"] or 0) >= q_req_rev:
-                full_goal_covered_qs.add(qid_s)
+            is_core = str(row["entry_tier"] or "CORE") == "CORE"
+            if is_core and int(row["verified_spec_revision"] or 0) >= q_req_rev:
+                if str(row["goal_coverage"] or "") == "FULL_GOAL" or qid_s in saturated_qs:
+                    full_goal_covered_qs.add(qid_s)
             all_selected_l3.append(str(lid))
 
     if mode_u == "FULL":
@@ -255,7 +264,7 @@ def export_stage3_deliverables_v03(
         dag_rows = conn.execute(
             """
             SELECT node_id, question_id, branch_id, family_id, generation, branch_kind,
-                   human_modified, node_status, evidence_grade, mechanism_summary
+                   human_modified, node_status, evidence_grade, about_md, topics_json, headline_summary, tree_verified
             FROM lineage_nodes
             ORDER BY question_id, branch_id, generation
             """
@@ -315,22 +324,41 @@ def export_stage3_deliverables_v03(
                             str(r["question_id"]): int(r["active_spec_revision"] or 0)
                             for r in conn.execute("SELECT question_id, active_spec_revision FROM subproblem_runtime_state").fetchall()
                         }
+                        live_sat_qs = {
+                            str(r["question_id"])
+                            for r in conn.execute(
+                                "SELECT question_id FROM subproblem_runtime_state WHERE dispatch_state = 'PAUSED_SATURATED'"
+                            ).fetchall()
+                        }
                         for q_req in required_qs:
                             req_rev = live_spec_by_q.get(q_req, 0)
                             q_l3s = [str(x) for x in (sel_map.get(q_req) or [])]
                             if not q_l3s:
                                 raise FailClosedError(ERR_CONFLICT, f"写锁内复核：子题 {q_req} 缺少入选 L3")
                             ph = ",".join("?" for _ in q_l3s)
-                            ok_l3 = conn.execute(
-                                f"""
-                                SELECT 1 FROM internal_research_ledger
-                                WHERE entry_id IN ({ph}) AND question_id = ?
-                                  AND ledger_type = 'L3_VERIFIED' AND is_active = 1
-                                  AND goal_coverage = 'FULL_GOAL' AND verified_spec_revision >= ?
-                                LIMIT 1
-                                """,
-                                (*q_l3s, q_req, req_rev),
-                            ).fetchone()
+                            if q_req in live_sat_qs:
+                                ok_l3 = conn.execute(
+                                    f"""
+                                    SELECT 1 FROM internal_research_ledger
+                                    WHERE entry_id IN ({ph}) AND question_id = ?
+                                      AND ledger_type = 'L3_VERIFIED' AND is_active = 1
+                                      AND COALESCE(entry_tier, 'CORE') = 'CORE' AND verified_spec_revision >= ?
+                                    LIMIT 1
+                                    """,
+                                    (*q_l3s, q_req, req_rev),
+                                ).fetchone()
+                            else:
+                                ok_l3 = conn.execute(
+                                    f"""
+                                    SELECT 1 FROM internal_research_ledger
+                                    WHERE entry_id IN ({ph}) AND question_id = ?
+                                      AND ledger_type = 'L3_VERIFIED' AND is_active = 1
+                                      AND COALESCE(entry_tier, 'CORE') = 'CORE'
+                                      AND goal_coverage = 'FULL_GOAL' AND verified_spec_revision >= ?
+                                    LIMIT 1
+                                    """,
+                                    (*q_l3s, q_req, req_rev),
+                                ).fetchone()
                             if ok_l3 is None:
                                 raise FailClosedError(
                                     ERR_CONFLICT,

@@ -1,4 +1,4 @@
-"""GreatWall Agent v0.3 基础表 DDL（既有 19 张核心表与 3 条防作弊硬触发器，含 v0.3 增量列与枚举）。"""
+"""GreatWall Agent v0.4 基础核心表 DDL 与硬触发器（零 v0.3 八股遗留列）。"""
 
 from __future__ import annotations
 
@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS instruments (
     frozen_snapshot_path TEXT,
     instrument_sha256 TEXT NOT NULL,
     calibration_suite_rel_path TEXT,
+    purpose_one_liner TEXT NOT NULL DEFAULT '',
+    usage_manual_md TEXT NOT NULL DEFAULT '',
     artifact_schema TEXT NOT NULL DEFAULT 'python_run',
     plugin_protocol_version TEXT NOT NULL DEFAULT 'v3',
     health_status TEXT NOT NULL DEFAULT 'HEALTHY' CHECK(health_status IN ('HEALTHY','UNHEALTHY')),
@@ -133,7 +135,7 @@ CREATE TABLE IF NOT EXISTS async_eval_jobs (
 CREATE INDEX IF NOT EXISTS idx_async_jobs_status ON async_eval_jobs(status, created_at);
 
 -- ============================================================================
--- 6. 真相 ②：门派私有谱系 DAG (lineage_nodes，含 v0.3 保护期/合体/接管字段)
+-- 6. 真相 ②：学派演化树与节点微仓库 (lineage_nodes，v0.4 纯净微仓库结构)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS lineage_nodes (
     node_id TEXT PRIMARY KEY,
@@ -166,14 +168,20 @@ CREATE TABLE IF NOT EXISTS lineage_nodes (
     transient_retry_count INTEGER NOT NULL DEFAULT 0,
     worktree_abs_path TEXT NOT NULL,
     retained_snapshot_abs_path TEXT,
-    mechanism_summary TEXT DEFAULT '',
     evidence_grade TEXT NOT NULL DEFAULT 'NONE' CHECK(evidence_grade IN ('NONE','ARTIFACT_ONLY','MEASURED')),
     requires_json TEXT NOT NULL DEFAULT '[]',
     premise_revoked INTEGER NOT NULL DEFAULT 0,
     revise_count INTEGER NOT NULL DEFAULT 0,
-    column_a_facts_md TEXT DEFAULT '',
-    column_b_hypothesis_md TEXT DEFAULT '',
-    will_md TEXT DEFAULT '',
+    spawn_guidance_md TEXT NOT NULL DEFAULT '',
+    explorer_summary_md TEXT NOT NULL DEFAULT '',
+    about_md TEXT NOT NULL DEFAULT '',
+    topics_json TEXT NOT NULL DEFAULT '[]',
+    readme_md TEXT NOT NULL DEFAULT '',
+    headline_summary TEXT NOT NULL DEFAULT '',
+    packages_json TEXT NOT NULL DEFAULT '[]',
+    tree_verified INTEGER NOT NULL DEFAULT 0,
+    verifier_receipt_md TEXT NOT NULL DEFAULT '',
+    verified_review_id TEXT DEFAULT NULL,
     sanitized_code_diff_md TEXT DEFAULT '',
     candidate_rel_path TEXT,
     bound_obs_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -192,11 +200,10 @@ CREATE TABLE IF NOT EXISTS lineage_nodes (
     reflections_json TEXT NOT NULL DEFAULT '[]',
     scratch_log_json TEXT NOT NULL DEFAULT '[]',
     lane_assignment TEXT DEFAULT '',
-    explorer_will_md TEXT NOT NULL DEFAULT '',
     active_claim_md TEXT NOT NULL DEFAULT '',
     intra_merge_node_ids_json TEXT NOT NULL DEFAULT '[]',
     is_pruned INTEGER NOT NULL DEFAULT 0,
-    pending_handoff_mode TEXT CHECK(pending_handoff_mode IS NULL OR pending_handoff_mode IN ('HANDOFF_70','CRASH_RECOVERY')),
+    pending_handoff_mode TEXT CHECK(pending_handoff_mode IS NULL OR pending_handoff_mode IN ('HANDOFF_SEAL','CRASH_RECOVERY')),
     pending_handoff_reason TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -205,7 +212,7 @@ CREATE INDEX IF NOT EXISTS idx_nodes_q_branch_status ON lineage_nodes(question_i
 CREATE INDEX IF NOT EXISTS idx_nodes_family ON lineage_nodes(question_id, family_id, node_status);
 
 -- ============================================================================
--- 7. 真相 ②：门派结构化死胡同只追加表 (lineage_dead_ends)
+-- 7. 真相 ②：学派精确界定范围的失败教训表 (lineage_dead_ends)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS lineage_dead_ends (
     dead_end_id TEXT PRIMARY KEY,
@@ -215,32 +222,17 @@ CREATE TABLE IF NOT EXISTS lineage_dead_ends (
     node_id TEXT NOT NULL,
     invalidates_ancestor_node_id TEXT,
     category TEXT NOT NULL CHECK(category IN ('SCIENTIFIC_REFUTATION','IMPL_FAILURE','ENV_FAILURE')),
+    topics_json TEXT NOT NULL DEFAULT '[]',
     scope_condition_md TEXT NOT NULL,
     failure_mechanism_md TEXT NOT NULL,
     bound_obs_id TEXT,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_dead_ends_branch ON lineage_dead_ends(branch_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_dead_ends_family ON lineage_dead_ends(family_id, created_at);
 
 -- ============================================================================
--- 8. 视图 ①：谱系状态看板 (lineage_briefings，<= 8000 字硬限)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS lineage_briefings (
-    briefing_id TEXT PRIMARY KEY,
-    branch_id TEXT NOT NULL,
-    node_id TEXT NOT NULL,
-    sec1_mechanism TEXT NOT NULL,
-    sec2_verified_baseline TEXT NOT NULL,
-    sec3_bottleneck TEXT NOT NULL,
-    sec4_dead_ends TEXT NOT NULL,
-    sec5_immediate_will TEXT NOT NULL,
-    total_chars INTEGER NOT NULL CHECK(total_chars <= 8000),
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_briefings_node ON lineage_briefings(node_id, created_at);
-
--- ============================================================================
--- 9. 真相 ③左翼：外藏文献与标准定理卡 (external_literature_cards + FTS5)
+-- 8. 真相 ③左翼：人类经典文献架 (external_literature_cards + FTS5)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS external_literature_cards (
     ref_id TEXT PRIMARY KEY,
@@ -290,7 +282,7 @@ CREATE TRIGGER IF NOT EXISTS trg_ext_lit_au AFTER UPDATE ON external_literature_
 END;
 
 -- ============================================================================
--- 11. 盲审状态机 (review_queue)
+-- 9. 四出口盲审状态机 (review_queue，支持 CLOSED_TREE_VERIFIED / VERIFIED_IN_TREE)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS review_queue (
     review_id TEXT PRIMARY KEY,
@@ -302,11 +294,13 @@ CREATE TABLE IF NOT EXISTS review_queue (
     )),
     proposer_session_id TEXT NOT NULL,
     review_status TEXT NOT NULL DEFAULT 'STAGE1_BLIND' CHECK(review_status IN (
-        'STAGE1_BLIND','STAGE2_UNBLIND','CLOSED_ACCEPTED','CLOSED_REVISE','CLOSED_REFUTED','CLOSED_DUPLICATE'
+        'STAGE1_BLIND','STAGE2_UNBLIND','CLOSED_ACCEPTED','CLOSED_TREE_VERIFIED',
+        'CLOSED_REVISE','CLOSED_REFUTED','CLOSED_DUPLICATE'
     )),
     manuscript_title TEXT NOT NULL DEFAULT '',
     non_blocking INTEGER NOT NULL DEFAULT 1,
     declared_citations_json TEXT NOT NULL DEFAULT '[]',
+    declared_supersedes_json TEXT NOT NULL DEFAULT '[]',
     composite_entry_ids_json TEXT NOT NULL DEFAULT '[]',
     rigor_score INTEGER,
     novelty_score INTEGER,
@@ -314,6 +308,8 @@ CREATE TABLE IF NOT EXISTS review_queue (
     spec_revision INTEGER NOT NULL DEFAULT 0,
     column_a_snapshot_md TEXT NOT NULL DEFAULT '',
     column_b_snapshot_md TEXT NOT NULL DEFAULT '',
+    capsule_api_md TEXT NOT NULL DEFAULT '',
+    delivery_notes_md TEXT NOT NULL DEFAULT '',
     bound_obs_ids_json TEXT NOT NULL DEFAULT '[]',
     artifact_rel_path TEXT,
     artifact_snapshot_abs_path TEXT,
@@ -321,13 +317,17 @@ CREATE TABLE IF NOT EXISTS review_queue (
     supporting_rel_paths_json TEXT NOT NULL DEFAULT '[]',
     revises_review_id TEXT NOT NULL DEFAULT '',
     manuscript_lineage_key TEXT NOT NULL DEFAULT '',
+    duplicate_of_entry_id TEXT DEFAULT NULL,
     feedback_consumed_at TEXT,
     chief_audit_focus_md TEXT NOT NULL DEFAULT '',
     sanitized_code_diff_md TEXT NOT NULL DEFAULT '',
     stage1_ledger_json TEXT,
     stage1_locked_at TEXT,
     final_locked_at TEXT,
-    final_verdict TEXT CHECK(final_verdict IN ('ACCEPT','ACCEPT_NARROWED','REVISE','REFUTED','REJECT_DUPLICATE') OR final_verdict IS NULL),
+    final_verdict TEXT CHECK(
+        final_verdict IN ('ACCEPT','ACCEPT_NARROWED','VERIFIED_IN_TREE','REVISE','REFUTED','REJECT_DUPLICATE')
+        OR final_verdict IS NULL
+    ),
     revision_requests_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -335,7 +335,7 @@ CREATE TABLE IF NOT EXISTS review_queue (
 CREATE INDEX IF NOT EXISTS idx_review_status ON review_queue(review_status, question_id);
 
 -- ============================================================================
--- 10. 真相 ③右翼：内藏确证库与否定雷达 (internal_research_ledger + FTS5)
+-- 10. 真相 ③右翼：典藏突破架与跨树反例架 (internal_research_ledger + FTS5)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS internal_research_ledger (
     entry_id TEXT PRIMARY KEY,
@@ -343,7 +343,12 @@ CREATE TABLE IF NOT EXISTS internal_research_ledger (
     ledger_type TEXT NOT NULL CHECK(ledger_type IN ('L3_VERIFIED','L2_FAILURE_RECORD')),
     l3_entry_kind TEXT CHECK(l3_entry_kind IN ('POS_THEOREM','NEG_COUNTEREXAMPLE','BARRIER_PROOF') OR l3_entry_kind IS NULL),
     goal_coverage TEXT CHECK(goal_coverage IN ('FULL_GOAL','PARTIAL_OR_LEMMA','EQUIVALENT_REDUCTION') OR goal_coverage IS NULL),
-    publish_tier TEXT NOT NULL DEFAULT 'BASELINE_UPDATE',
+    entry_tier TEXT NOT NULL DEFAULT 'CORE' CHECK(entry_tier IN ('CORE','SUPERSEDED','')),
+    updates_baseline INTEGER NOT NULL DEFAULT 0,
+    superseded_by_entry_id TEXT DEFAULT NULL,
+    supersedes_ids_json TEXT NOT NULL DEFAULT '[]',
+    capsule_api_md TEXT NOT NULL DEFAULT '',
+    delivery_notes_md TEXT NOT NULL DEFAULT '',
     verified_spec_revision INTEGER NOT NULL DEFAULT 0,
     author_node_id TEXT,
     author_branch_id TEXT,
@@ -403,7 +408,7 @@ CREATE TRIGGER IF NOT EXISTS trg_int_led_au AFTER UPDATE ON internal_research_le
 END;
 
 -- ============================================================================
--- 12. 待重评队列 (pending_revalidation_queue)
+-- 11. 待重评队列 (pending_revalidation_queue)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS pending_revalidation_queue (
     queue_id TEXT PRIMARY KEY,
@@ -418,25 +423,28 @@ CREATE TABLE IF NOT EXISTS pending_revalidation_queue (
 CREATE INDEX IF NOT EXISTS idx_reval_status ON pending_revalidation_queue(status, question_id);
 
 -- ============================================================================
--- 13. 动态方法族谱 (method_families)
+-- 12. 动态学派族谱 (method_families，含 pinned_axioms_json 置顶公理)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS method_families (
     family_id TEXT PRIMARY KEY,
     question_id TEXT NOT NULL,
     mechanism_signature TEXT NOT NULL,
     orthogonal_contrast TEXT NOT NULL,
+    declared_mechanism_signature_md TEXT NOT NULL DEFAULT '',
+    pinned_axioms_json TEXT NOT NULL DEFAULT '[]',
     family_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(family_status IN ('ACTIVE','BLOCKED','ARCHIVED')),
     blocking_lemma TEXT,
     slot_quota INTEGER NOT NULL DEFAULT 1,
     protection_waves_left INTEGER NOT NULL DEFAULT 1,
     latest_tree_mandate_md TEXT NOT NULL DEFAULT '',
     donor_node_ids_json TEXT NOT NULL DEFAULT '[]',
+    donor_family_ids_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_families_q ON method_families(question_id, family_status);
 
 -- ============================================================================
--- 14. 认知与审计边表 (epistemic_edges)
+-- 13. 认知与审计边表 (epistemic_edges)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS epistemic_edges (
     edge_id TEXT PRIMARY KEY,
@@ -446,7 +454,7 @@ CREATE TABLE IF NOT EXISTS epistemic_edges (
     edge_type TEXT NOT NULL CHECK(edge_type IN (
         'READ','RETRIEVED','USED_TOOL','MOUNTED_CAPSULE',
         'REQUIRED_PREMISE','INDEPENDENT_SUPPORT','MOTIVATING_REF',
-        'INTRA_TREE_MERGE'
+        'INTRA_TREE_MERGE','SUPERSEDES'
     )),
     session_id TEXT DEFAULT '',
     metadata_json TEXT NOT NULL DEFAULT '{}',
@@ -456,13 +464,15 @@ CREATE INDEX IF NOT EXISTS idx_edges_src_dst ON epistemic_edges(source_id, targe
 CREATE INDEX IF NOT EXISTS idx_edges_target ON epistemic_edges(target_id, edge_type);
 
 -- ============================================================================
--- 15. 部门工单表 (works_engineering_queue & survey_requests)
+-- 14. 部门工单表 (works_engineering_queue & survey_requests)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS works_engineering_queue (
     ticket_id TEXT PRIMARY KEY,
     question_id TEXT NOT NULL,
     ticket_type TEXT NOT NULL CHECK(ticket_type IN ('INSTRUMENT_ERROR','PAIN_POINT','DUPLICATE_TOOL','EXPLOIT','DISCRIMINATOR')),
     instrument_id TEXT,
+    target_node_ids_json TEXT NOT NULL DEFAULT '[]',
+    discriminator_eval_report_json TEXT NOT NULL DEFAULT '{}',
     payload_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','RESOLVED','WONTFIX','DUPLICATE')),
     resolution_note TEXT NOT NULL DEFAULT '',
@@ -478,8 +488,10 @@ CREATE TABLE IF NOT EXISTS survey_requests (
     node_id TEXT NOT NULL,
     topic_query TEXT NOT NULL,
     reason TEXT NOT NULL,
+    deepen_ref_id TEXT DEFAULT NULL,
     status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','FULFILLED','CLOSED_UNAVAILABLE')),
     fulfilled_ref_id TEXT,
+    fulfilled_ref_ids_json TEXT NOT NULL DEFAULT '[]',
     resolution_note TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -487,7 +499,7 @@ CREATE TABLE IF NOT EXISTS survey_requests (
 CREATE INDEX IF NOT EXISTS idx_survey_status ON survey_requests(status, question_id);
 
 -- ============================================================================
--- 16. 合规告警与只读图视图 (compliance_alerts & saved_graph_queries)
+-- 15. 合规告警与只读图视图 (compliance_alerts & saved_graph_queries)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS compliance_alerts (
     alert_id TEXT PRIMARY KEY,
@@ -506,7 +518,7 @@ CREATE TABLE IF NOT EXISTS saved_graph_queries (
 );
 
 -- ============================================================================
--- 17. 终局冻结与核签状态表 (project_closure_state，单行 id=1)
+-- 16. 终局冻结与核签状态表 (project_closure_state，单行 id=1)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS project_closure_state (
     id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -525,7 +537,7 @@ CREATE TABLE IF NOT EXISTS project_closure_state (
 );
 
 -- ============================================================================
--- 既有三条硬触发器
+-- 硬触发器
 -- ============================================================================
 """
 
