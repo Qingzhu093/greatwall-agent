@@ -265,7 +265,7 @@ def execute_triage_core(
                     review_id, question_id, source_node_id, source_type, proposer_session_id,
                     review_status, manuscript_title, spec_revision, column_a_snapshot_md, column_b_snapshot_md,
                     bound_obs_ids_json, artifact_rel_path, artifact_snapshot_abs_path, sanitized_code_diff_md, non_blocking, created_at, updated_at
-                ) VALUES (?, ?, ?, 'LEVEL1_MANUSCRIPT', ?, 'STAGE1_BLIND', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                ) VALUES (?, ?, ?, 'LEVEL1_MANUSCRIPT', ?, 'STAGE1_TRIAGE', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
                 (
                     rev_id,
@@ -325,7 +325,7 @@ def execute_triage_core(
                     review_id, question_id, source_node_id, source_type, proposer_session_id,
                     review_status, manuscript_title, spec_revision, column_a_snapshot_md, column_b_snapshot_md,
                     bound_obs_ids_json, artifact_rel_path, sanitized_code_diff_md, non_blocking, created_at, updated_at
-                ) VALUES (?, ?, ?, 'LEVEL4A_BARRIER', ?, 'STAGE1_BLIND', ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                ) VALUES (?, ?, ?, 'LEVEL4A_BARRIER', ?, 'STAGE1_TRIAGE', ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
                 (
                     rev_id,

@@ -260,7 +260,7 @@ def fetch_closure_gate_raw_data(conn: sqlite3.Connection) -> dict[str, Any]:
     pending_reviews = [
         dict(r)
         for r in conn.execute(
-            "SELECT review_id, question_id, review_status FROM review_queue WHERE review_status IN ('STAGE1_BLIND', 'STAGE2_UNBLIND')"
+            "SELECT review_id, question_id, review_status FROM review_queue WHERE review_status IN ('STAGE1_TRIAGE', 'STAGE2_BLIND_VERIFY', 'STAGE1_BLIND', 'STAGE2_UNBLIND')"
         ).fetchall()
     ]
     used_handoffs = int(
@@ -360,7 +360,7 @@ def fetch_snapshot_queues_and_tables(conn: sqlite3.Connection) -> dict[str, Any]
             """
             SELECT review_id, question_id, source_node_id, source_type, review_status, proposer_session_id
             FROM review_queue
-            WHERE review_status IN ('STAGE1_BLIND', 'STAGE2_UNBLIND')
+            WHERE review_status IN ('STAGE1_TRIAGE', 'STAGE2_BLIND_VERIFY', 'STAGE1_BLIND', 'STAGE2_UNBLIND')
             ORDER BY created_at ASC
             """
         ).fetchall()

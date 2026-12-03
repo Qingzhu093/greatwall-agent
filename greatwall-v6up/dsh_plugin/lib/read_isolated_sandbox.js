@@ -63,7 +63,23 @@ export const WRITE_TOOL_NAMES = new Set([
 export const PATH_ARG_KEYS = ['file_path', 'path', 'target_file', 'file', 'dir', 'directory', 'cwd', 'workdir', 'workingDirectory', 'target_path']
 export const SHELL_TOOL_NAMES = new Set(['pwsh', 'bash', 'shell', 'run_command'])
 
-const SHELL_WRITE_RE = /(?:>|>>|\bOut-File\b|\bSet-Content\b|\bAdd-Content\b|\bNew-Item\b|\bRemove-Item\b|\bMove-Item\b|\bCopy-Item\b|\btee\b|\brm\s|\bmv\s|\bcp\s|\btouch\s|\bmkdir\s)/i
+const SHELL_WRITE_RE = /(?:(?<![=\-!<>])>(?!=)|>>|\bOut-File\b|\bSet-Content\b|\bAdd-Content\b|\bNew-Item\b|\bRemove-Item\b|\bMove-Item\b|\bCopy-Item\b|\btee\b|\brm\s|\bmv\s|\bcp\s|\btouch\s|\bmkdir\s)/i
+
+/** 检查 Shell 命令是否试图向指定只读目录写入/删除/移动（允许从只读目录读取并重定向到合法可写区，排除 => / -> / >= 比较与箭头符号）。 */
+function isShellMutatingReadonlyDir(cmd, dirTokenPattern) {
+  const s = String(cmd || '')
+  if (!new RegExp(dirTokenPattern, 'i').test(s)) return false
+  // 1) 重定向写入目标直指只读目录：> / >> / Out-File / Set-Content / Add-Content / tee / New-Item / mkdir / touch 后跟只读目录
+  const writeTargetRe = new RegExp(`(?:(?<![=\\-!<>])>(?!=)|>>|\\b(?:Out-File|Set-Content|Add-Content|New-Item|tee|touch|mkdir)\\b)\\s*(?:-[a-zA-Z]+\\s+)*["']?[^\\s"'|;&]*${dirTokenPattern}`, 'i')
+  if (writeTargetRe.test(s)) return true
+  // 2) 破坏性删除/移动命令涉及只读目录（Remove-Item / Move-Item / rm / mv）
+  const destructRe = new RegExp(`\\b(?:Remove-Item|Move-Item|rm|mv)\\b[^\\n;&|]*${dirTokenPattern}`, 'i')
+  if (destructRe.test(s)) return true
+  // 3) Copy-Item / cp 的目标路径（-Destination 或最后一个参数）指向只读目录（允许只读目录作为源拷贝到工作树内！）
+  const copyDestRe = new RegExp(`\\b(?:Copy-Item|cp)\\b[^\\n;&|]*(?:-Destination\\s+|\\s+)["']?[^\\s"'|;&]*${dirTokenPattern}[^\\s"'|;&]*["']?\\s*(?:$|\\n|;|\\||&)`, 'i')
+  if (copyDestRe.test(s)) return true
+  return false
+}
 const ZERO_NATIVE_ROLES = new Set([
   'library_chronicler',
   'conference_chair',
@@ -143,10 +159,10 @@ export function evaluateShellCommandGuard(commandText, opts) {
   if (PROTECTED_TOKEN_RE.test(cmdForProtCheck)) {
     return 'SANDBOX_VIOLATION: Shell 命令严禁触及受保护数据库、隐藏校准集或外部不可变冻结资产'
   }
-  if (/(?:\.parent_archive|\.greatwall_donors|\.greatwall_intra_donors|\.greatwall_library)\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
+  if (isShellMutatingReadonlyDir(cmd, '(?:\\.parent_archive|\\.greatwall_donors|\\.greatwall_intra_donors|\\.greatwall_library)\\b')) {
     return 'SANDBOX_VIOLATION: .parent_archive/（父节点只读抽屉）、.greatwall_donors/、.greatwall_intra_donors/ 与 .greatwall_library/ 均为只读挂载目录，严禁写入、修改或删除'
   }
-  if (role === 'library_verifier' && /\bsubmission\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
+  if (role === 'library_verifier' && isShellMutatingReadonlyDir(cmd, '\\bsubmission\\b')) {
     return 'SANDBOX_VIOLATION: library_verifier 的 submission/ 目录为物理只读审稿区，仅允许在 reviewer_scratch/ 内写入复验脚本'
   }
   if (/\.(?:md)\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
@@ -192,7 +208,7 @@ export function evaluateShellCommandGuard(commandText, opts) {
     }
 
     const absRe = process.platform === 'win32'
-      ? /"((?:[a-zA-Z]:[\\/]|\\\\)[^"]+)"|'((?:[a-zA-Z]:[\\/]|\\\\)[^']+)'|(?:^|[\s`(=,;])((?:[a-zA-Z]:[\\/]|\\\\)[^\s"'`;|><&()]+)/g
+      ? /"((?:[a-zA-Z]:[\\/]|\\\\(?=[a-zA-Z0-9_.-]+[\\/]))[^"]+)"|'((?:[a-zA-Z]:[\\/]|\\\\(?=[a-zA-Z0-9_.-]+[\\/]))[^']+)'|(?:^|[\s`(=,;])((?:[a-zA-Z]:[\\/]|\\\\(?=[a-zA-Z0-9_.-]+[\\/]))[^\s"'`;|><&()]+)/g
       : /"(\/[^"]+)"|'(\/[^']+)'|(?:^|[\s`(=,;])(\/[^\s"'`;|><&()]+)/g
     let m
     while ((m = absRe.exec(maskedCmd)) !== null) {
@@ -200,9 +216,10 @@ export function evaluateShellCommandGuard(commandText, opts) {
       if (!rawHit) continue
       const candidate = resolveCanonicalTarget(rawHit)
       const inOwnSandbox = isInsideRoot(candidate, opts.sandboxCanon)
+      const isSpillRead = Boolean(opts.dshSpillPrefixCanon && candidate && candidate.startsWith(opts.dshSpillPrefixCanon) && !SHELL_WRITE_RE.test(cmd))
       const isRuntimeBin = /(?:python(?:\d+(?:\.\d+)*)?(?:\.exe)?|python3|uv(?:\.exe)?|lean(?:\.exe)?|node(?:\.exe)?|\.venv)[\\/]?$/i.test(candidate) ||
         /[\\/](?:usr[\\/]bin|bin|python\d*)[\\/][^\\/]+$/i.test(candidate)
-      if (!inOwnSandbox && !isRuntimeBin) {
+      if (!inOwnSandbox && !isSpillRead && !isRuntimeBin) {
         return `SANDBOX_VIOLATION: ${role} 命令越界引用沙箱外路径 (${rawHit})`
       }
     }
@@ -274,7 +291,7 @@ export function createSandboxCallEvaluator(opts) {
         return `SANDBOX_VIOLATION: 夜科学停码期禁止写入、终端和评测；提交 ${HOLIDAY_UNLOCK_TOOL} 或完成两回合后恢复。`
       }
       if (opts.readonlyPhase?.() === 'REFLECT_37') {
-        return `SANDBOX_VIOLATION: 37% 苏格拉底专家问诊回合禁止写入、终端与评测 (${name})；请直接用 <=500 字纯文本回答伴随助手的诊断问题，答毕自动恢复全部研究权限！`
+        return `SANDBOX_VIOLATION: 37% 苏格拉底专家问诊回合禁止写入、终端与评测 (${name})；请直接用 <=1500 字纯文本回答伴随助手的诊断问题，答毕自动恢复全部研究权限！`
       }
       return `SANDBOX_VIOLATION: 该会话已处于只读态（85% HANDOFF_SEAL 清醒交班或已封存/归档），严禁调用写入、终端或状态变更工具 (${name})`
     }
@@ -306,12 +323,18 @@ export function createSandboxCallEvaluator(opts) {
     const pathKey = DEFAULT_SANDBOX_PATH_TOOLS.get(name)
     const boundRoot = role === 'library_verifier' ? opts.sandboxAbsPath || opts.worktreeAbsPath
       : opts.worktreeAbsPath
-    if (pathKey && boundRoot && (args[pathKey] == null || args[pathKey] === '.')) {
+    if (pathKey && boundRoot) {
       const requested = name === 'read' && args[pathKey] == null ? args.path : args[pathKey]
-      const { path: _path, ...rest } = args
-      args = { ...rest, [pathKey]: requested && requested !== '.' ? requested : boundRoot }
-      // RC5 深冻结参数值，工具执行阶段从 exec 读取参数对象。
-      exec.arguments = Object.freeze(args)
+      const reqCanon = requested ? resolveCanonicalTarget(requested, boundRoot) : ''
+      const isRootRedirect = (role === 'explorer' || role === 'lineage_companion')
+        && (name === 'glob' || name === 'grep')
+        && Boolean(reqCanon && wsCanon && reqCanon === wsCanon)
+      if (args[pathKey] == null || args[pathKey] === '.' || isRootRedirect) {
+        const { path: _path, ...rest } = args
+        args = { ...rest, [pathKey]: (!isRootRedirect && requested && requested !== '.') ? requested : boundRoot }
+        // RC5 深冻结参数值，工具执行阶段从 exec 读取参数对象。
+        exec.arguments = Object.freeze(args)
+      }
     }
 
     if (isWriteTool) {
@@ -409,6 +432,7 @@ export function createSandboxCallEvaluator(opts) {
         workspaceCanon: wsCanon,
         worktreesCanon,
         evaluatorsCanon,
+        dshSpillPrefixCanon,
         protectedCanons: role === 'library_verifier'
           ? protectedCanons.filter((p) => !isInsideRoot(sandboxCanon, p))
           : protectedCanons,

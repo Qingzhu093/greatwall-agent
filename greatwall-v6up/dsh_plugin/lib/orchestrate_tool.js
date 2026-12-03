@@ -98,7 +98,10 @@ function buildNextStepGuidance(action, raw = {}) {
     return 'Parse 0 契约已落盘。请立即调用 greatwall_orchestrate(action="start", workspace_root=...) 启动后台科研事件池。'
   }
   if (action === 'start') {
-    return '后台科研事件池已非阻塞启动。请向人类简报绑定模型与阶段，并提醒后续可在右侧长城面板或「长城 · 科研总控 (gw-chief)」对话中查账、审批提案与暂停接管；启动总控无需死等轮询。'
+    const warnPrefix = Array.isArray(raw.warnings) && raw.warnings.length > 0
+      ? `【环境警告】${raw.warnings.join('；')} `
+      : ''
+    return `${warnPrefix}后台科研事件池已非阻塞启动。请向人类简报绑定模型与阶段，并提醒后续可在右侧长城面板或「长城 · 科研总控 (gw-chief)」对话中查账、审批提案与暂停接管；启动总控无需死等轮询。`
   }
   if (action === 'stop') {
     return '后台事件池已停止并释放活跃子会话与实例锁。'
@@ -168,6 +171,18 @@ export function projectOrchestrateResultForAgent(rawRes = {}) {
       ? st.runningExplorers.map((e) => ({ nodeId: e.nodeId, questionId: e.questionId }))
       : [],
     runningGovernanceTasks: Array.isArray(st.runningGovernanceTasks) ? st.runningGovernanceTasks : [],
+    pendingReviewsCount: Array.isArray(st.snapshot?.pending_reviews) ? st.snapshot.pending_reviews.length : 0,
+    ...(Array.isArray(st.snapshot?.pending_reviews) && st.snapshot.pending_reviews.length > 0
+      ? {
+          pendingReviews: st.snapshot.pending_reviews.slice(0, 12).map((r) => ({
+            reviewId: String(r?.review_id || ''),
+            questionId: String(r?.question_id || ''),
+            status: String(r?.review_status || ''),
+            ...(r?.candidate_tier ? { candidateTier: String(r.candidate_tier) } : {}),
+          })),
+        }
+      : {}),
+    ...(Array.isArray(raw.warnings) && raw.warnings.length > 0 ? { warnings: raw.warnings } : {}),
     ...(Array.isArray(st.circuitBrokenItems) && st.circuitBrokenItems.length > 0 ? { circuitBrokenItems: st.circuitBrokenItems } : {}),
     ...(st.stage === 'STAGE1_PARSE0' && st.snapshot
       ? {
@@ -198,7 +213,7 @@ export function registerOrchestrateTool(ctx, controlService) {
   const dispose = ctx.tools.register({
     name: 'greatwall_orchestrate',
     description:
-      'GreatWall v0.3 极简编排器冷启动与 Headless 薄入口：仅提供 init / start / status / stop 4 个基础动作（已废除 pause/resume/abort_node）；日常科研调度与人机协同请使用右侧长城面板或「长城 · 科研总控 (gw-chief)」。',
+      'GreatWall v0.4.3 极简编排器冷启动与 Headless 薄入口：仅提供 init / start / status / stop 4 个基础动作；日常科研调度与人机协同请使用右侧长城面板或「长城 · 科研总控 (gw-chief)」。',
     parameters: ORCHESTRATE_TOOL_SCHEMA,
     output: {
       schema: { type: 'object', additionalProperties: true },

@@ -254,32 +254,7 @@ CREATE TABLE IF NOT EXISTS external_literature_cards (
     created_at TEXT NOT NULL
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS external_literature_fts USING fts5(
-    ref_id UNINDEXED,
-    title,
-    abstract_md,
-    exact_preconditions_md,
-    formulas_or_operators_md,
-    content='external_literature_cards',
-    content_rowid='rowid'
-);
-
-CREATE TRIGGER IF NOT EXISTS trg_ext_lit_ai AFTER INSERT ON external_literature_cards BEGIN
-    INSERT INTO external_literature_fts(rowid, ref_id, title, abstract_md, exact_preconditions_md, formulas_or_operators_md)
-    VALUES (new.rowid, new.ref_id, new.title, new.abstract_md, new.exact_preconditions_md, new.formulas_or_operators_md);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_ext_lit_ad AFTER DELETE ON external_literature_cards BEGIN
-    INSERT INTO external_literature_fts(external_literature_fts, rowid, ref_id, title, abstract_md, exact_preconditions_md, formulas_or_operators_md)
-    VALUES ('delete', old.rowid, old.ref_id, old.title, old.abstract_md, old.exact_preconditions_md, old.formulas_or_operators_md);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_ext_lit_au AFTER UPDATE ON external_literature_cards BEGIN
-    INSERT INTO external_literature_fts(external_literature_fts, rowid, ref_id, title, abstract_md, exact_preconditions_md, formulas_or_operators_md)
-    VALUES ('delete', old.rowid, old.ref_id, old.title, old.abstract_md, old.exact_preconditions_md, old.formulas_or_operators_md);
-    INSERT INTO external_literature_fts(rowid, ref_id, title, abstract_md, exact_preconditions_md, formulas_or_operators_md)
-    VALUES (new.rowid, new.ref_id, new.title, new.abstract_md, new.exact_preconditions_md, new.formulas_or_operators_md);
-END;
+-- v0.4.3 净室瘦身：已退役对中文失效的 FTS5 虚表与 6 条同步触发器，统一采用类 GitHub 轻索引与多词子串相关性过滤
 
 -- ============================================================================
 -- 9. 四出口盲审状态机 (review_queue，支持 CLOSED_TREE_VERIFIED / VERIFIED_IN_TREE)
@@ -289,14 +264,16 @@ CREATE TABLE IF NOT EXISTS review_queue (
     question_id TEXT NOT NULL,
     source_node_id TEXT NOT NULL,
     source_type TEXT NOT NULL CHECK(source_type IN (
-        'LEVEL1_MANUSCRIPT','LEVEL4A_BARRIER','AUDITOR_SALVAGED_LEMMA','LOCAL_LEMMA_SUBMISSION',
+        'LEVEL1_MANUSCRIPT','LEVEL4A_BARRIER','SALVAGE','AUDITOR_SALVAGED_LEMMA','LOCAL_LEMMA_SUBMISSION',
         'SNAPSHOT_MANUSCRIPT','COMPOSITE_FULL_GOAL'
     )),
     proposer_session_id TEXT NOT NULL,
-    review_status TEXT NOT NULL DEFAULT 'STAGE1_BLIND' CHECK(review_status IN (
-        'STAGE1_BLIND','STAGE2_UNBLIND','CLOSED_ACCEPTED','CLOSED_TREE_VERIFIED',
-        'CLOSED_REVISE','CLOSED_REFUTED','CLOSED_DUPLICATE'
+    review_status TEXT NOT NULL DEFAULT 'STAGE1_TRIAGE' CHECK(review_status IN (
+        'STAGE1_TRIAGE','STAGE2_BLIND_VERIFY','STAGE1_BLIND','STAGE2_UNBLIND',
+        'CLOSED_ACCEPTED','CLOSED_TREE_VERIFIED','CLOSED_REVISE','CLOSED_LOW_VALUE',
+        'CLOSED_REFUTED','CLOSED_DUPLICATE'
     )),
+    candidate_tier TEXT NOT NULL DEFAULT '' CHECK(candidate_tier IN ('','CORE_L3','TREE_VERIFIED')),
     manuscript_title TEXT NOT NULL DEFAULT '',
     non_blocking INTEGER NOT NULL DEFAULT 1,
     declared_citations_json TEXT NOT NULL DEFAULT '[]',
@@ -322,10 +299,11 @@ CREATE TABLE IF NOT EXISTS review_queue (
     chief_audit_focus_md TEXT NOT NULL DEFAULT '',
     sanitized_code_diff_md TEXT NOT NULL DEFAULT '',
     stage1_ledger_json TEXT,
+    stage2_ledger_json TEXT,
     stage1_locked_at TEXT,
     final_locked_at TEXT,
     final_verdict TEXT CHECK(
-        final_verdict IN ('ACCEPT','ACCEPT_NARROWED','VERIFIED_IN_TREE','REVISE','REFUTED','REJECT_DUPLICATE')
+        final_verdict IN ('ACCEPT','ACCEPT_NARROWED','VERIFIED_IN_TREE','REVISE','REJECT_LOW_VALUE','REFUTED','REJECT_DUPLICATE')
         OR final_verdict IS NULL
     ),
     revision_requests_json TEXT,
@@ -379,33 +357,6 @@ CREATE INDEX IF NOT EXISTS idx_ledger_q_type ON internal_research_ledger(questio
 CREATE UNIQUE INDEX IF NOT EXISTS uq_l3_verified_review
 ON internal_research_ledger(verified_review_id)
 WHERE ledger_type = 'L3_VERIFIED';
-
-CREATE VIRTUAL TABLE IF NOT EXISTS internal_research_fts USING fts5(
-    entry_id UNINDEXED,
-    title,
-    abstract_md,
-    exact_verified_scope_md,
-    exact_refuted_scope_md,
-    content='internal_research_ledger',
-    content_rowid='rowid'
-);
-
-CREATE TRIGGER IF NOT EXISTS trg_int_led_ai AFTER INSERT ON internal_research_ledger BEGIN
-    INSERT INTO internal_research_fts(rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
-    VALUES (new.rowid, new.entry_id, new.title, new.abstract_md, COALESCE(new.exact_verified_scope_md,''), COALESCE(new.exact_refuted_scope_md,''));
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_int_led_ad AFTER DELETE ON internal_research_ledger BEGIN
-    INSERT INTO internal_research_fts(internal_research_fts, rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
-    VALUES ('delete', old.rowid, old.entry_id, old.title, old.abstract_md, COALESCE(old.exact_verified_scope_md,''), COALESCE(old.exact_refuted_scope_md,''));
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_int_led_au AFTER UPDATE ON internal_research_ledger BEGIN
-    INSERT INTO internal_research_fts(internal_research_fts, rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
-    VALUES ('delete', old.rowid, old.entry_id, old.title, old.abstract_md, COALESCE(old.exact_verified_scope_md,''), COALESCE(old.exact_refuted_scope_md,''));
-    INSERT INTO internal_research_fts(rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
-    VALUES (new.rowid, new.entry_id, new.title, new.abstract_md, COALESCE(new.exact_verified_scope_md,''), COALESCE(new.exact_refuted_scope_md,''));
-END;
 
 -- ============================================================================
 -- 11. 待重评队列 (pending_revalidation_queue)
@@ -544,17 +495,39 @@ CREATE TABLE IF NOT EXISTS project_closure_state (
 STAGE1_TRIGGER_SQL = """
 DROP TRIGGER IF EXISTS trg_reviews_lock_stage1;
 CREATE TRIGGER trg_reviews_lock_stage1
-BEFORE UPDATE OF stage1_ledger_json, stage1_locked_at, rigor_score ON review_queue
+BEFORE UPDATE OF stage1_ledger_json, stage1_locked_at, candidate_tier, novelty_score, significance_score ON review_queue
 WHEN OLD.stage1_locked_at IS NOT NULL
   AND (
       COALESCE(NEW.stage1_ledger_json, '') != COALESCE(OLD.stage1_ledger_json, '')
       OR COALESCE(NEW.stage1_locked_at, '') != COALESCE(OLD.stage1_locked_at, '')
-      OR COALESCE(NEW.rigor_score, -1) != COALESCE(OLD.rigor_score, -1)
+      OR COALESCE(NEW.candidate_tier, '') != COALESCE(OLD.candidate_tier, '')
+      OR COALESCE(NEW.novelty_score, -1) != COALESCE(OLD.novelty_score, -1)
+      OR COALESCE(NEW.significance_score, -1) != COALESCE(OLD.significance_score, -1)
   )
 BEGIN
-    SELECT RAISE(ABORT, 'STAGE1_LEDGER_IMMUTABLE');
+    SELECT RAISE(ABORT, 'STAGE1_TRIAGE_IMMUTABLE');
 END;
 
+DROP TRIGGER IF EXISTS trg_l3_require_verified_review;
+CREATE TRIGGER trg_l3_require_verified_review
+BEFORE INSERT ON internal_research_ledger
+WHEN NEW.ledger_type = 'L3_VERIFIED'
+  AND (
+      NEW.verified_review_id IS NULL
+      OR NOT EXISTS (
+          SELECT 1 FROM review_queue r
+          WHERE r.review_id = NEW.verified_review_id
+            AND r.question_id = NEW.question_id
+            AND r.review_status = 'CLOSED_ACCEPTED'
+            AND r.stage1_locked_at IS NOT NULL
+            AND r.final_locked_at IS NOT NULL
+            AND r.final_verdict IN ('ACCEPT', 'ACCEPT_NARROWED')
+            AND COALESCE(r.rigor_score, 0) >= 6
+      )
+  )
+BEGIN
+    SELECT RAISE(ABORT, 'L3_REQUIRES_MATCHING_VERIFIED_REVIEW');
+END;
 """
 
 BASE_SCHEMA_SQL += """
@@ -571,6 +544,7 @@ WHEN NEW.ledger_type = 'L3_VERIFIED'
             AND r.stage1_locked_at IS NOT NULL
             AND r.final_locked_at IS NOT NULL
             AND r.final_verdict IN ('ACCEPT', 'ACCEPT_NARROWED')
+            AND COALESCE(r.rigor_score, 0) >= 6
       )
   )
 BEGIN

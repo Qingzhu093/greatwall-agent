@@ -24,7 +24,7 @@ from ..db_schema import (
     rw_immediate_tx,
     utc_now_iso,
 )
-from ..mcp_core_helpers import load_runtime_config, record_fact_edge
+from ..mcp_core_helpers import load_runtime_config, record_fact_edge, resolve_effective_context_window
 from .effects_outbox import enqueue_runtime_effect
 from .subproblem_locks import get_subproblem_active_spec_revision
 from .tree_worktree_prep import (
@@ -96,6 +96,17 @@ def add_frontier_lead(
 
     sec_ids = [str(x).strip() for x in (secondary_node_ids or []) if str(x).strip()]
     clean_reqs = [str(r).strip() for r in (requires or []) if str(r).strip()]
+    clean_rev_id = str(target_review_id or "").strip() or None
+    if src_l == "companion" and kind_u == "REVISE_MANUSCRIPT":
+        if not clean_rev_id:
+            raise FailClosedError(ERR_INVALID_INPUT, "伴随提交 REVISE_MANUSCRIPT 必须绑定真实有效的 target_review_id（普通探索请用 EXTEND/BACKTRACK_BRANCH）")
+        rchk = conn.execute(
+            "SELECT 1 FROM review_queue WHERE review_id = ? AND question_id = ?",
+            (clean_rev_id, str(question_id)),
+        ).fetchone()
+        if rchk is None:
+            raise FailClosedError(ERR_NOT_FOUND, f"REVISE_MANUSCRIPT 指定的 target_review_id={clean_rev_id!r} 在本题审稿队列中不存在")
+    eff_priority = max(1, min(100, int(priority))) if src_l == "companion" else int(priority)
     if kind_u == "INTRA_MERGE":
         if not anchor_node_id or not sec_ids:
             raise FailClosedError(ERR_INVALID_INPUT, "INTRA_MERGE 必须同时指定 anchor_node_id 与非空 secondary_node_ids")
@@ -123,24 +134,25 @@ def add_frontier_lead(
             kind_u,
             anchor_node_id,
             json.dumps(sec_ids, ensure_ascii=False),
-            target_review_id,
+            clean_rev_id,
             json.dumps(clean_reqs, ensure_ascii=False),
             clean_goal[:4000],
-            int(priority),
+            eff_priority,
             int(bool(clean_slate)),
             now,
             now,
         ),
     )
 
-    # CHG-04：伴随自拟主线前沿执行树级 Top-5 有界滚动窗口，超出自动转 SUPERSEDED（防陈年队列堆积）
+    # CHG-04：伴随自拟主线前沿执行树级 Top-5 有界滚动窗口，超出自动转 SUPERSEDED（防陈年队列堆积）；
+    # 排序按统一 [1, 100] 标尺夹紧，避免历史迁移的 >100 旧优先级永久压死新版 1–100 主攻前沿。
     if src_l == "companion" and kind_u != "REVISE_MANUSCRIPT":
         overflow_rows = conn.execute(
             """
             SELECT lead_id FROM tree_frontier_leads
             WHERE family_id = ? AND status = 'OPEN'
               AND created_by_source = 'companion' AND lead_kind != 'REVISE_MANUSCRIPT'
-            ORDER BY priority DESC, created_at DESC
+            ORDER BY MIN(100, MAX(1, priority)) DESC, created_at DESC
             LIMIT -1 OFFSET ?
             """,
             (str(family_id), _COMPANION_OPEN_LEAD_WINDOW_CAP),
@@ -158,9 +170,9 @@ def add_frontier_lead(
         "lead_kind": kind_u,
         "anchor_node_id": anchor_node_id,
         "secondary_node_ids": sec_ids,
-        "target_review_id": target_review_id,
+        "target_review_id": clean_rev_id,
         "requires": clean_reqs,
-        "priority": int(priority),
+        "priority": eff_priority,
         "clean_slate": bool(clean_slate),
         "status": "OPEN",
     }
@@ -199,6 +211,7 @@ def spawn_node_for_frontier_lead(
             anchor_row = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (anchor_id,)).fetchone() if anchor_id else None
             secondary_intra = json.loads(lead["secondary_node_ids_json"] or "[]")
             cross_donors = json.loads(fam["donor_node_ids_json"] or "[]") if "donor_node_ids_json" in fam.keys() else []
+            fam_donor_fams = json.loads(fam["donor_family_ids_json"] or "[]") if "donor_family_ids_json" in fam.keys() else []
             lead_reqs = json.loads(lead["requires_json"] or "[]") if "requires_json" in lead.keys() else []
 
             next_gen = (int(anchor_row["generation"]) + 1) if anchor_row is not None else 1
@@ -206,7 +219,8 @@ def spawn_node_for_frontier_lead(
             if not eff_kind:
                 if str(lead["created_by_source"]) == "chief_human" and next_gen == 1:
                     eff_kind = "HUMAN_SEEDED"
-                elif cross_donors and next_gen == 1:
+                elif cross_donors or fam_donor_fams or str(lead["lead_kind"]).upper() == "SYNTHESIS_MERGE":
+                    # v0.4.2：合体树全生命周期（Gen 1, Gen 2, ... 及内部再分叉）永久继承 SYNTHESIS 血统，绝不断奶
                     eff_kind = "SYNTHESIS"
                 elif anchor_row is not None and str(anchor_row["branch_kind"] or "") == "SYNTHESIS":
                     eff_kind = "SYNTHESIS"
@@ -245,16 +259,35 @@ def spawn_node_for_frontier_lead(
                 target_review_id=target_rev_id,
             )
 
+            is_revise_lead = str(lead["lead_kind"]) == "REVISE_MANUSCRIPT"
+            init_node_status = "ACTIVE_REVISING" if is_revise_lead else "EXPLORING"
+            init_unlocked = 1 if is_revise_lead else 0
+            init_holiday_done = 1 if is_revise_lead else 0
+            init_spawn_guidance = (
+                "【独立退修杂务铲子】请严格对照根目录 REVISION_TASK.md 中的 1–3 条核心硬伤补齐证据并修订 papers/<slug>/；"
+                "完成后直接总结修改与闭环清单并结束回合，无需强刷上下文水位。"
+                if is_revise_lead
+                else ""
+            )
+            init_active_claim = (
+                f"[REVISE] {target_rev_id}"
+                if (is_revise_lead and target_rev_id)
+                else str(lead["goal_md"] or "")[:2000]
+            )
+
+            init_ctx_window = resolve_effective_context_window(conn)
             conn.execute(
                 """
                 INSERT INTO lineage_nodes(
                     node_id, question_id, branch_id, family_id, parent_node_id, generation,
                     branch_kind, protection_generations_left, companion_session_id,
                     secondary_donor_node_id, node_status, control_state, control_generation,
-                    worktree_abs_path, about_md, evidence_grade,
+                    effective_context_window,
+                    worktree_abs_path, about_md, spawn_guidance_md, evidence_grade,
                     active_claim_md, intra_merge_node_ids_json, requires_json, is_pruned,
-                    spec_revision, last_revision_requests_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXPLORING', 'AUTO_RUNNING', 1, ?, ?, 'NONE', ?, ?, ?, 0, ?, ?, ?, ?)
+                    spec_revision, last_revision_requests_json,
+                    first_reflection_unlocked, holiday_completed, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTO_RUNNING', 1, ?, ?, ?, ?, 'NONE', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     node_id,
@@ -267,13 +300,18 @@ def spawn_node_for_frontier_lead(
                     int(fam["protection_waves_left"] or 1) if "protection_waves_left" in fam.keys() else 1,
                     comp_sid,
                     sec_donor_col,
+                    init_node_status,
+                    init_ctx_window,
                     str(wt_dir),
                     "",
-                    str(lead["goal_md"] or "")[:2000],
+                    init_spawn_guidance,
+                    init_active_claim,
                     json.dumps(secondary_intra, ensure_ascii=False),
                     json.dumps(lead_reqs, ensure_ascii=False),
                     q_rev,
                     rev_reqs_json,
+                    init_unlocked,
+                    init_holiday_done,
                     now,
                     now,
                 ),
@@ -347,7 +385,7 @@ def count_active_chore_shovels_in_family(conn: sqlite3.Connection, family_id: st
         SELECT COUNT(*) AS cnt FROM lineage_nodes n
         WHERE n.family_id = ?
           AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
-          AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
+          AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE', 'DRAIN_AFTER_TURN', 'DRAIN_AFTER_HANDOFF')
           AND COALESCE(n.is_pruned, 0) = 0
           AND EXISTS (
               SELECT 1 FROM tree_frontier_leads l
@@ -365,7 +403,7 @@ def count_active_shovels_in_family(conn: sqlite3.Connection, family_id: str) -> 
         SELECT COUNT(*) AS cnt FROM lineage_nodes n
         WHERE n.family_id = ?
           AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
-          AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
+          AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE', 'DRAIN_AFTER_TURN', 'DRAIN_AFTER_HANDOFF')
           AND COALESCE(n.is_pruned, 0) = 0
           AND NOT EXISTS (
               SELECT 1 FROM tree_frontier_leads l
@@ -383,7 +421,7 @@ def count_active_shovels_in_question(conn: sqlite3.Connection, question_id: str)
         SELECT COUNT(*) AS cnt FROM lineage_nodes n
         WHERE n.question_id = ?
           AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
-          AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED')
+          AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE', 'DRAIN_AFTER_TURN', 'DRAIN_AFTER_HANDOFF')
           AND COALESCE(n.is_pruned, 0) = 0
           AND NOT EXISTS (
               SELECT 1 FROM tree_frontier_leads l
@@ -410,7 +448,8 @@ def _pick_ready_open_lead(
         SELECT lead_id, COALESCE(requires_json, '[]') AS requires_json
         FROM tree_frontier_leads
         WHERE family_id = ? AND status = 'OPEN' AND lead_kind {op} 'REVISE_MANUSCRIPT'
-        ORDER BY priority DESC, created_at ASC
+        ORDER BY CASE WHEN created_by_source = 'companion' THEN MIN(100, MAX(1, priority)) ELSE priority END DESC,
+                 created_at DESC
         """,
         (str(family_id),),
     ).fetchall()
@@ -486,142 +525,37 @@ def reconcile_tree_frontier_spawns(
         if cur_q_shovels >= max_q_shovels:
             continue
 
-        # 2) 主线研究槽位补齐（严格遵循 sum(k_i) <= M，slot_quota == 0 为可逆休耕不拉新主线铲子）
-        for fam in active_fams:
-            if cur_q_shovels >= max_q_shovels:
+        # 2) 主线研究槽位补齐（饥饿树/新树优先轮询，避免早期建树长期垄断空槽）
+        fam_states = [
+            {"fam": fam, "fid": str(fam["family_id"]), "quota": max(0, int(fam["slot_quota"] or 0)),
+             "in_fam": count_active_shovels_in_family(conn, str(fam["family_id"]))}
+            for fam in active_fams if max(0, int(fam["slot_quota"] or 0)) > 0
+        ]
+        while cur_q_shovels < max_q_shovels:
+            candidates = [s for s in fam_states if s["in_fam"] < s["quota"]]
+            if not candidates:
                 break
-            fid = str(fam["family_id"])
-            quota = max(0, int(fam["slot_quota"] or 0))
-            if quota <= 0:
-                continue
-            in_fam = count_active_shovels_in_family(conn, fid)
-            while in_fam < quota and cur_q_shovels < max_q_shovels:
-                next_lead_id = _pick_ready_open_lead(conn, fid, revise_only=False)
-                if next_lead_id is None:
+            candidates.sort(key=lambda s: (s["in_fam"], s["in_fam"] / max(1, s["quota"]), str(s["fam"]["created_at"] or "")))
+            progressed = False
+            for st in candidates:
+                if cur_q_shovels >= max_q_shovels:
                     break
+                next_lead_id = _pick_ready_open_lead(conn, st["fid"], revise_only=False)
+                if next_lead_id is None:
+                    st["quota"] = st["in_fam"]
+                    continue
                 spawned.append(spawn_node_for_frontier_lead(conn, workspace_root=workspace_root, lead_id=next_lead_id))
-                in_fam += 1
+                st["in_fam"] += 1
                 cur_q_shovels += 1
+                progressed = True
+                break
+            if not progressed:
+                break
 
     return spawned
 
 
-def ensure_parse0_seed_trees(
-    conn: sqlite3.Connection,
-    *,
-    workspace_root: str,
-) -> dict[str, Any]:
-    """根据 `parse0_contract.seed_families_json` 幂等建立首批正交学派树；当子题上限 M>=4 且未显式指定满配时默认留 1 机动席。"""
-    p0 = conn.execute(
-        "SELECT subquestions_json, seed_families_json, goal_and_completion_md FROM parse0_contract WHERE contract_id = 'active'"
-    ).fetchone()
-    if p0 is None:
-        return {"created_families": [], "spawned_nodes": []}
-
-    subqs = json.loads(p0["subquestions_json"] or "[]")
-    default_q = str(subqs[0]) if subqs else "Q1"
-    raw_seeds_parsed = json.loads(p0["seed_families_json"] or "[]")
-    raw_seeds: list[Any] = []
-    if isinstance(raw_seeds_parsed, list):
-        raw_seeds = raw_seeds_parsed
-    elif isinstance(raw_seeds_parsed, dict):
-        for sq, items in raw_seeds_parsed.items():
-            if isinstance(items, list):
-                for item in items:
-                    if isinstance(item, dict):
-                        raw_seeds.append({"question_id": sq, **item})
-                    elif isinstance(item, str) and item.strip():
-                        raw_seeds.append({"question_id": sq, "mechanism_signature": item.strip()})
-    if not raw_seeds:
-        return {"created_families": [], "spawned_nodes": []}
-
-    from .operator_policy import active_arrangements, effective_policy
-
-    cfg = load_runtime_config()
-    arrs = active_arrangements(conn)
-    parsed_by_q: dict[str, list[dict[str, Any]]] = {}
-    for idx, item in enumerate(raw_seeds):
-        if isinstance(item, str):
-            sig = item.strip()
-            if not sig:
-                continue
-            qid = default_q
-            parsed_by_q.setdefault(qid, []).append(
-                {
-                    "fid": _slugify_id(f"fam_{qid.lower()}_seed{idx + 1}", "fam"),
-                    "sig": sig,
-                    "contrast": f"Parse 0 种子正交方向 #{idx + 1}",
-                    "explicit_quota": None,
-                    "goal_md": f"围绕 Parse 0 种子方向 `{sig}` 开展首代探索与实证验证。",
-                }
-            )
-        elif isinstance(item, dict):
-            qid = str(item.get("question_id") or default_q).strip() or default_q
-            sig = str(item.get("mechanism_signature") or item.get("signature") or item.get("name") or "").strip()
-            if not sig:
-                continue
-            raw_fid = str(item.get("family_id") or "").strip()
-            fid = _slugify_id(raw_fid, "fam") if raw_fid else _slugify_id(f"fam_{qid.lower()}_seed{idx + 1}", "fam")
-            contrast = str(item.get("orthogonal_contrast") or item.get("contrast") or f"Parse 0 种子正交方向 #{idx + 1}").strip()
-            exp_q = int(item["slot_quota"]) if "slot_quota" in item and item["slot_quota"] is not None else None
-            goal_md = str(item.get("seed_goal_md") or item.get("goal_md") or f"围绕学派 `{sig}` 开展首代探索与实证。").strip()
-            parsed_by_q.setdefault(qid, []).append(
-                {
-                    "fid": fid,
-                    "sig": sig,
-                    "contrast": contrast,
-                    "explicit_quota": exp_q,
-                    "goal_md": goal_md,
-                }
-            )
-
-    now = utc_now_iso()
-    created_families: list[str] = []
-    with rw_immediate_tx(conn):
-        for qid, seeds in parsed_by_q.items():
-            qrow = conn.execute("SELECT * FROM subproblem_runtime_state WHERE question_id = ?", (qid,)).fetchone()
-            q_pol = effective_policy(arrs, question_id=qid, base=dict(qrow) if qrow else None)
-            max_m = max(1, int(q_pol.get("max_active_branches") or (qrow["max_active_branches"] if qrow else 0) or cfg.get("max_active_branches_per_question", 4)))
-            # CHG-01：当 M >= 4 且未显式传入 slot_quota 时，开局最多激活 M-1 席，天然保留 1 个机动席位供首轮合体/新树零阻力点火
-            all_implicit = all(s["explicit_quota"] is None for s in seeds)
-            budget = (max_m - 1) if (max_m >= 4 and all_implicit and len(seeds) >= max_m) else max_m
-            used = int(
-                conn.execute(
-                    "SELECT COALESCE(SUM(slot_quota), 0) AS s FROM method_families WHERE question_id = ? AND family_status = 'ACTIVE'",
-                    (qid,),
-                ).fetchone()["s"]
-                or 0
-            )
-            for s in seeds:
-                fid = s["fid"]
-                if conn.execute("SELECT 1 FROM method_families WHERE family_id = ?", (fid,)).fetchone() is not None:
-                    continue
-                wanted = max(0, int(s["explicit_quota"])) if s["explicit_quota"] is not None else 1
-                quota = min(wanted, max(0, budget - used))
-                used += quota
-                conn.execute(
-                    """
-                    INSERT INTO method_families(
-                        family_id, question_id, mechanism_signature, orthogonal_contrast,
-                        family_status, slot_quota, protection_waves_left, latest_tree_mandate_md,
-                        donor_node_ids_json, created_at
-                    ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, 1, '', '[]', ?)
-                    """,
-                    (fid, qid, s["sig"][:200], s["contrast"][:500], quota, now),
-                )
-                created_families.append(fid)
-                add_frontier_lead(
-                    conn,
-                    question_id=qid,
-                    family_id=fid,
-                    goal_md=s["goal_md"],
-                    lead_kind="EXTEND",
-                    created_by_source="parse0_seed",
-                    priority=150,
-                )
-
-    spawned = reconcile_tree_frontier_spawns(conn, workspace_root=workspace_root)
-    return {"created_families": created_families, "spawned_nodes": spawned}
+from .tree_frontier_seed import ensure_parse0_seed_trees  # noqa: F401, E402
 
 
 def propagate_ancestor_invalidation_alerts(
@@ -720,11 +654,23 @@ def _tier_view(
 
 
 def _donor_family_ids(conn: sqlite3.Connection, node_row: sqlite3.Row, fid: str, branch_kind: str) -> set[str]:
-    """计算 SYNTHESIS 合体树绑定的双亲供体学派集合。"""
+    """计算 SYNTHESIS 合体树绑定的双亲供体学派集合（优先读取 donor_family_ids_json，全代不断奶）。"""
     donor_fams: set[str] = set()
-    if not fid or branch_kind != "SYNTHESIS":
+    if not fid:
         return donor_fams
-    frow = conn.execute("SELECT donor_node_ids_json FROM method_families WHERE family_id = ?", (fid,)).fetchone()
+    frow = conn.execute(
+        "SELECT donor_node_ids_json, donor_family_ids_json FROM method_families WHERE family_id = ?",
+        (fid,),
+    ).fetchone()
+    if frow is not None:
+        try:
+            for df in json.loads(frow["donor_family_ids_json"] or "[]"):
+                if str(df or "").strip() and str(df).strip() != fid:
+                    donor_fams.add(str(df).strip())
+        except Exception:
+            pass
+    if branch_kind != "SYNTHESIS" and not donor_fams:
+        return donor_fams
     donor_ids: list[str] = []
     if frow is not None:
         try:
@@ -736,7 +682,7 @@ def _donor_family_ids(conn: sqlite3.Connection, node_row: sqlite3.Row, fid: str,
             donor_ids.append(str(node_row[col]))
     for did in donor_ids:
         drow = conn.execute("SELECT family_id FROM lineage_nodes WHERE node_id = ?", (str(did),)).fetchone()
-        if drow is not None and drow["family_id"]:
+        if drow is not None and drow["family_id"] and str(drow["family_id"]) != fid:
             donor_fams.add(str(drow["family_id"]))
     return donor_fams
 
@@ -784,18 +730,24 @@ def resolve_library_access_tier(
     if role == "library_verifier":
         rid = str(review_id or "").strip()
         if not rid:
-            raise FailClosedError(ERR_LOCKED, "盲审官调用查馆工具必须绑定有效的 review_id，且仅在 Stage 1 锁盘后开放")
+            raise FailClosedError(ERR_LOCKED, "审稿官调用查馆工具必须绑定有效的 review_id，且仅在 STAGE1_TRIAGE 编辑部横评阶段开放")
+        if rid.startswith("STAGE3_FINAL_AUDIT:"):
+            raise FailClosedError(ERR_LOCKED, "Stage 3 冻结终核禁止直接查询馆藏（仅允许读取 INST:<id> 仪器手册与冻结包目录）")
         rrow = conn.execute(
-            "SELECT stage1_locked_at FROM review_queue WHERE review_id = ?", (rid,)
+            "SELECT review_status FROM review_queue WHERE review_id = ?", (rid,)
         ).fetchone()
         if rrow is None:
             raise FailClosedError(ERR_NOT_FOUND, f"绑定的审稿单 {rid!r} 不存在")
-        if not str(rrow["stage1_locked_at"] or "").strip():
-            raise FailClosedError(
-                ERR_LOCKED,
-                f"Stage 1 盲态锁盘前物理禁止盲审官读取馆藏（review_id={rid} 尚未锁定 stage1_locked_at）",
-            )
-        return _tier_view("TIER_VERIFIER_STAGE2", False, True, True, None, set())
+        rstatus = str(rrow["review_status"] or "")
+        if rstatus == "STAGE1_TRIAGE":
+            return _tier_view("TIER_VERIFIER_TRIAGE", True, True, True, None, set())
+        if rstatus == "STAGE2_BLIND_VERIFY":
+            # v0.4.3 回归真实学术双盲审语义：只读开放脱敏已发表馆藏轻索引与正文（物理剥离作者/学派血统），供红队核查前置引理边界
+            return _tier_view("TIER_VERIFIER_BLIND_VERIFY", True, True, True, None, set())
+        raise FailClosedError(
+            ERR_LOCKED,
+            f"审稿单 review_id={rid} 当前状态为 {rstatus}，已结案或不可用查馆接口（仅放行 INST:<id>）",
+        )
 
     if node_row is None:
         raise FailClosedError(ERR_INVALID_INPUT, f"角色 {role!r} 查询图书馆必须提供有效 node_id")
@@ -819,7 +771,7 @@ def resolve_library_access_tier(
     if unlocked:
         return _tier_view("TIER_2", True, True, True, None, donor_fams)
 
-    if branch_kind == "SYNTHESIS" and gen == 1:
+    if branch_kind == "SYNTHESIS" or donor_fams:
         allowed_fams = set(donor_fams)
         if fid:
             allowed_fams.add(fid)

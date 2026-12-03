@@ -69,7 +69,7 @@ export function dispatchStage3Step(port, snap, sig) {
             shortTransaction: true,
             signal: sig,
             taskContextText: `### 独立只读冻结包终核沙箱\n- sandbox_abs_path: \`${sandboxPath}\``,
-            prompt: `Stage 3 冻结包终核：请先调 get_unblinded_manuscript_and_peers(review_id="${auditRevId}")，在只读沙箱内核对不可变冻结包 (${latestDid}) 未夸大任何 L3 范围且复现脚本一致后，调用 submit_stage2_unblind_verdict(review_id="${auditRevId}", final_verdict="ACCEPT" 或 "REVISE")——ACCEPT 将直接一步原子结项 CLOSED_VERIFIED！`,
+            prompt: `Stage 3 冻结包终核：请先调 get_blind_verify_sandbox(review_id="${auditRevId}")，在只读沙箱内核对不可变冻结包 (${latestDid}) 未夸大任何 L3 范围且复现脚本一致后，调用 submit_stage2_verify_verdict(review_id="${auditRevId}", verify_verdict="VERIFIED_FULL" 或 "NEEDS_CRITICAL_FIX")——VERIFIED_FULL 将直接一步原子结项 CLOSED_VERIFIED！`,
           })
         } finally {
           await port

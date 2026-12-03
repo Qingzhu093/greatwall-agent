@@ -22,11 +22,11 @@ OCCUPIED_BRANCHES = """
     SELECT DISTINCT n.branch_id FROM lineage_nodes n
     LEFT JOIN operator_runtime_slots s ON s.node_id = n.node_id
     WHERE n.question_id = ?
-      AND NOT (n.control_state IN ('DRAIN_AFTER_TURN','HIBERNATED') AND n.pending_handoff_reason LIKE 'HIBERNATED_BY_WAVE_CONFERENCE%')
+      AND COALESCE(n.is_pruned, 0) = 0
       AND (
         s.node_id IS NOT NULL OR (
             n.node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE','PENDING_REVIEW')
-            AND n.control_state NOT IN ('HIBERNATED','HUMAN_ACTIVE')
+            AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED','HUMAN_ACTIVE','DRAIN_AFTER_TURN','DRAIN_AFTER_HANDOFF')
         )
     )
 """

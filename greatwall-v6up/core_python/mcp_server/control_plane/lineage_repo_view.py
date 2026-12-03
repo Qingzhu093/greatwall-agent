@@ -609,7 +609,8 @@ def execute_pull_lineage(
     if not caller_wt.is_dir():
         raise FailClosedError(ERR_NOT_FOUND, f"当前节点工作树不存在: {caller_wt}")
 
-    drawer_root = caller_wt / (".greatwall_donors" if is_cross else ".greatwall_intra_donors") / tgt_id
+    # v0.4.2：同树检出与跨树双亲检出统一落盘至 .greatwall_donors/<target_node_id>/（消除两套目录命名分裂）
+    drawer_root = caller_wt / ".greatwall_donors" / tgt_id
     drawer_root.mkdir(parents=True, exist_ok=True)
 
     req_rels = [str(p).strip().replace("\\", "/").strip("/") for p in (rel_paths or []) if str(p).strip()]

@@ -224,7 +224,8 @@ export function registerGreatwallConsoleRoutes(
             const tState = ctrl.orchestrator.telemetry?.state || {}
             let inspector = null
             try {
-              const inspRes = await ctrl.bridge.control('control_plane/ui_inspector', {
+              const roBridge = getOrCreateReadonlyBridge(ctrl.workspaceRoot)
+              const inspRes = await roBridge.control('control_plane/ui_inspector', {
                 workspace_root: ctrl.workspaceRoot,
                 selected_node_id: selectedNodeId || null,
                 selected_worktree_rel_file: selectedFileRel || null,

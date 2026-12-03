@@ -19,8 +19,12 @@ from ..evaluators.isolated_runner import (
 
 from .control_plane_service import sync_public_instruments_to_all_active_worktrees
 from .db_schema import (
+    ALLOWED_ADAPTER_TYPES,
+    ALLOWED_AUTHORITY_LEVELS,
     ALLOWED_INSTRUMENT_ROLES,
+    ALLOWED_SOURCE_ORIGINS,
     ALLOWED_TICKET_RESOLUTIONS,
+    ALLOWED_TOOL_KINDS,
     ERR_CONFLICT,
     ERR_INVALID_INPUT,
     ERR_INVARIANT,
@@ -122,8 +126,22 @@ def tool_get_works_engineering_queue(
             t_nodes = json.loads(d.pop("target_node_ids_json", "") or "[]")
         except Exception:
             t_nodes = []
-        d["description"] = str(pl.get("description") or "")[:400]
+        raw_desc = str(pl.get("description") or "").strip()
+        if not raw_desc:
+            parts = [
+                f"{k}={str(pl[k]).strip()[:260]}"
+                for k in ("summary", "exploit_summary", "exploit_type", "reason", "issue", "details", "repro_steps", "evidence", "fix_suggestion")
+                if pl.get(k) not in (None, "", [], {})
+            ]
+            raw_desc = "; ".join(parts) if parts else json.dumps(
+                {k: v for k, v in pl.items() if k not in ("reporter_session_id", "report_count", "submitted_at")},
+                ensure_ascii=False,
+            )
+        d["description"] = raw_desc[:600]
         d["report_count"] = int(pl.get("report_count") or 1)
+        extra_payload = {k: v for k, v in pl.items() if k not in ("reporter_session_id", "report_count", "submitted_at")}
+        if extra_payload:
+            d["payload"] = extra_payload
         if t_nodes:
             d["target_node_ids"] = t_nodes
         tickets.append(d)
@@ -146,6 +164,26 @@ def tool_get_works_engineering_queue(
     )
 
 
+def _resolve_tool_kind_and_role(
+    instrument_role: str | None, tool_kind: str | None
+) -> tuple[str, str]:
+    """双向兼容映射历史 instrument_role (VERDICT/PROBE/ENV) 与 v0.4.3 tool_kind (VERIFIER/ANALYZER/ENV/TOOLKIT)。"""
+    role_raw = str(instrument_role or "").strip().upper()
+    kind_raw = str(tool_kind or "").strip().upper()
+    role_to_kind = {"VERDICT": "VERIFIER", "PROBE": "ANALYZER", "ENV": "ENV"}
+    kind_to_role = {"VERIFIER": "VERDICT", "ANALYZER": "PROBE", "ENV": "ENV", "TOOLKIT": "PROBE"}
+    if kind_raw and not role_raw:
+        if kind_raw not in ALLOWED_TOOL_KINDS:
+            raise FailClosedError(ERR_INVALID_INPUT, f"非法 tool_kind={tool_kind!r}，仅允许 {sorted(ALLOWED_TOOL_KINDS)}")
+        return kind_to_role[kind_raw], kind_raw
+    if role_raw:
+        if role_raw not in ALLOWED_INSTRUMENT_ROLES:
+            raise FailClosedError(ERR_INVALID_INPUT, f"非法 instrument_role={instrument_role!r}，仅允许 {sorted(ALLOWED_INSTRUMENT_ROLES)}")
+        eff_kind = kind_raw if kind_raw in ALLOWED_TOOL_KINDS else role_to_kind[role_raw]
+        return role_raw, eff_kind
+    raise FailClosedError(ERR_INVALID_INPUT, "注册工具须提供 instrument_role 或 tool_kind")
+
+
 def tool_register_question_instrument(
     conn: sqlite3.Connection,
     workspace_root: str,
@@ -153,25 +191,38 @@ def tool_register_question_instrument(
     session_id: str,
     question_id: str,
     instrument_id: str,
-    instrument_role: str,
-    instrument_rel_path: str,
+    instrument_role: str = "",
+    instrument_rel_path: str = "",
     calibration_suite_rel_path: str | None = None,
     artifact_schema: str = "python_run",
     plugin_protocol_version: str = "v3",
     default_spec: dict[str, Any] | None = None,
     purpose_one_liner: str = "",
     usage_manual_md: str = "",
+    tool_kind: str = "",
+    adapter_type: str = "python_eval",
+    source_origin: str = "WORKS_BUILT",
+    authority_level: str = "RESEARCH_TOOL",
+    env_allowlist: list[str] | None = None,
     cancel_event: Any = None,
     _enforce_manual: bool = False,
 ) -> dict[str, Any]:
-    """注册新科研仪器：VERDICT 强跑独立校准集，且强制同步交付结构化《仪器使用手册》。"""
+    """注册新科研工具或插件适配：默认 authority_level='RESEARCH_TOOL'，强制同步交付结构化《工具使用手册》。"""
     enforce_role_tool_permission(conn, caller_role, "register_question_instrument", session_id=session_id)
     iid = str(instrument_id or "").strip()
-    role_u = str(instrument_role or "").strip().upper()
     if not iid:
         raise FailClosedError(ERR_INVALID_INPUT, "instrument_id 不能为空")
-    if role_u not in ALLOWED_INSTRUMENT_ROLES:
-        raise FailClosedError(ERR_INVALID_INPUT, f"非法 instrument_role={instrument_role!r}，仅允许 {sorted(ALLOWED_INSTRUMENT_ROLES)}")
+    role_u, kind_u = _resolve_tool_kind_and_role(instrument_role, tool_kind)
+    adapter_l = str(adapter_type or "python_eval").strip().lower()
+    if adapter_l not in ALLOWED_ADAPTER_TYPES:
+        raise FailClosedError(ERR_INVALID_INPUT, f"非法 adapter_type={adapter_type!r}，仅允许 {sorted(ALLOWED_ADAPTER_TYPES)}")
+    origin_u = str(source_origin or "WORKS_BUILT").strip().upper()
+    if origin_u not in ALLOWED_SOURCE_ORIGINS:
+        raise FailClosedError(ERR_INVALID_INPUT, f"非法 source_origin={source_origin!r}，仅允许 {sorted(ALLOWED_SOURCE_ORIGINS)}")
+    auth_u = str(authority_level or "RESEARCH_TOOL").strip().upper()
+    if auth_u not in ALLOWED_AUTHORITY_LEVELS:
+        raise FailClosedError(ERR_INVALID_INPUT, f"非法 authority_level={authority_level!r}，仅允许 {sorted(ALLOWED_AUTHORITY_LEVELS)}")
+    env_allow_json = json.dumps([str(x).strip() for x in (env_allowlist or []) if str(x).strip()], ensure_ascii=False)
 
     eff_one_liner, eff_manual = _normalize_and_validate_manual(
         instrument_id=iid,
@@ -227,16 +278,22 @@ def tool_register_question_instrument(
         conn.execute(
             """
             INSERT INTO instruments(
-                instrument_id, version, question_id, instrument_role, instrument_rel_path,
+                instrument_id, version, question_id, instrument_role, tool_kind, adapter_type,
+                source_origin, authority_level, env_allowlist_json, instrument_rel_path,
                 frozen_snapshot_path, instrument_sha256, calibration_suite_rel_path, artifact_schema,
                 plugin_protocol_version, health_status, consecutive_error_count, is_active,
                 default_spec_json, purpose_one_liner, usage_manual_md, created_at, updated_at
-            ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 'HEALTHY', 0, 1, ?, ?, ?, ?, ?)
+            ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HEALTHY', 0, 1, ?, ?, ?, ?, ?)
             """,
             (
                 iid,
                 question_id,
                 role_u,
+                kind_u,
+                adapter_l,
+                origin_u,
+                auth_u,
+                env_allow_json,
                 norm_inst_rel,
                 frozen_snap,
                 inst_sha,
@@ -314,11 +371,11 @@ def tool_upgrade_instrument_with_calibration(
                 SELECT ticket_id FROM works_engineering_queue
                 WHERE ticket_id = ? AND status = 'OPEN'
                   AND ticket_type IN ('INSTRUMENT_ERROR', 'EXPLOIT')
-                  AND (question_id = ? OR question_id = 'ALL')
+                  AND (? = 'ALL' OR question_id = ? OR question_id = 'ALL')
                   AND (instrument_id = ? OR instrument_id IS NULL)
                 LIMIT 1
                 """,
-                (tid, question_id, instrument_id),
+                (tid, question_id, question_id, instrument_id),
             ).fetchone()
             if trow is not None:
                 has_valid_trigger_ticket = True
@@ -390,20 +447,34 @@ def tool_upgrade_instrument_with_calibration(
             "UPDATE instruments SET is_active = 0, updated_at = ? WHERE instrument_id = ? AND is_active = 1",
             (now, instrument_id),
         )
+        cur_keys = set(cur.keys())
+        cur_kind = str(cur["tool_kind"] or "") if "tool_kind" in cur_keys else ""
+        if not cur_kind:
+            _, cur_kind = _resolve_tool_kind_and_role(role_u, "")
+        cur_adapter = str(cur["adapter_type"] or "python_eval") if "adapter_type" in cur_keys else "python_eval"
+        cur_origin = str(cur["source_origin"] or "WORKS_BUILT") if "source_origin" in cur_keys else "WORKS_BUILT"
+        cur_auth = str(cur["authority_level"] or "RESEARCH_TOOL") if "authority_level" in cur_keys else "RESEARCH_TOOL"
+        cur_env_allow = str(cur["env_allowlist_json"] or "[]") if "env_allowlist_json" in cur_keys else "[]"
         conn.execute(
             """
             INSERT INTO instruments(
-                instrument_id, version, question_id, instrument_role, instrument_rel_path,
+                instrument_id, version, question_id, instrument_role, tool_kind, adapter_type,
+                source_origin, authority_level, env_allowlist_json, instrument_rel_path,
                 frozen_snapshot_path, instrument_sha256, calibration_suite_rel_path, artifact_schema,
                 plugin_protocol_version, health_status, consecutive_error_count, is_active,
                 default_spec_json, purpose_one_liner, usage_manual_md, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HEALTHY', 0, 1, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HEALTHY', 0, 1, ?, ?, ?, ?, ?)
             """,
             (
                 instrument_id,
                 new_ver,
                 question_id,
                 role_u,
+                cur_kind,
+                cur_adapter,
+                cur_origin,
+                cur_auth,
+                cur_env_allow,
                 norm_new_rel,
                 frozen_snap,
                 new_sha,
@@ -464,10 +535,10 @@ def tool_upgrade_instrument_with_calibration(
                 """
                 UPDATE works_engineering_queue
                 SET status = 'RESOLVED', resolution_note = ?, resolved_by_version = ?, updated_at = ?
-                WHERE ticket_id = ? AND (question_id = ? OR question_id = 'ALL') AND (instrument_id = ? OR instrument_id IS NULL) AND status = 'OPEN'
+                WHERE ticket_id = ? AND (? = 'ALL' OR question_id = ? OR question_id = 'ALL') AND (instrument_id = ? OR instrument_id IS NULL) AND status = 'OPEN'
                 """,
                 (f"[Instrument v{new_ver} 校准通过自动结案] {summary}", new_ver, now,
-                 ticket_id, question_id, instrument_id),
+                 ticket_id, question_id, question_id, instrument_id),
             )
             if updated.rowcount != 1:
                 raise FailClosedError(ERR_INVALID_INPUT, f"工单 {ticket_id!r} 必须属于本子题、仪器且处于 OPEN")
@@ -511,74 +582,6 @@ def tool_recompute_stage_b_only(
         obs_id=obs_id,
         question_id=question_id,
         cancel_event=cancel_event,
-    )
-
-
-def tool_update_skill_ledger(
-    conn: sqlite3.Connection,
-    workspace_root: str,
-    caller_role: str,
-    session_id: str,
-    skill_id: str,
-    applicable_scope: str,
-    version: int,
-    raw_success_count: int,
-    raw_failure_count: int,
-    verified_artifact_rel_path: str,
-    rollback_pointer: str,
-    usage_summary: str = "",
-) -> dict[str, Any]:
-    """No-File 校验后向工作区隔离 `$PLUGIN_DATA/.../skills/SKILL_LEDGER.json` 登记共享技能/探针。"""
-    enforce_role_tool_permission(conn, caller_role, "update_skill_ledger", session_id=session_id)
-    sid = str(skill_id or "").strip()
-    if not _SKILL_ID_RE.match(sid):
-        raise FailClosedError(ERR_INVALID_INPUT, f"skill_id 必须匹配 ^[a-z0-9_]+$（无空格连字符）：{skill_id!r}")
-    ver_int = int(version)
-    succ_int = int(raw_success_count)
-    fail_int = int(raw_failure_count)
-    if ver_int < 1:
-        raise FailClosedError(ERR_INVALID_INPUT, f"version 必须 >= 1，实收 {version!r}")
-    if succ_int < 0 or fail_int < 0:
-        raise FailClosedError(
-            ERR_INVALID_INPUT,
-            f"raw_success_count 与 raw_failure_count 必须 >= 0，实收 ({raw_success_count!r}, {raw_failure_count!r})",
-        )
-
-    art_abs = _resolve_ws_or_core_file(workspace_root, verified_artifact_rel_path)
-    if art_abs.stat().st_size <= 0:
-        raise FailClosedError(ERR_INVARIANT, f"No File 物理验证失败：产物为空文件 {verified_artifact_rel_path!r}")
-
-    paths = resolve_storage_paths(workspace_root)
-    ledger_path = paths["skills_ledger_path"]
-    if ledger_path.is_file():
-        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-    else:
-        src_default = core_python_root() / "skills" / "SKILL_LEDGER.json"
-        ledger = json.loads(src_default.read_text(encoding="utf-8")) if src_default.is_file() else {"schema_version": "3.0.0", "skills": {}}
-
-    skills_map = ledger.setdefault("skills", {})
-    entry = {
-        "skill_id": sid,
-        "applicable_scope": str(applicable_scope or "").strip(),
-        "version": int(version),
-        "raw_success_count": int(raw_success_count),
-        "raw_failure_count": int(raw_failure_count),
-        "verified_artifact_rel_path": _norm_rel_path(workspace_root, art_abs, verified_artifact_rel_path),
-        "rollback_pointer": str(rollback_pointer or "none").strip(),
-        "usage_summary": str(usage_summary or "").strip()[:400],
-        "last_no_file_passed": True,
-        "updated_at": utc_now_iso(),
-    }
-    skills_map[sid] = entry
-    ledger_path.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
-    sync_public_instruments_to_all_active_worktrees(conn, workspace_root)
-
-    return build_tool_receipt(
-        conn=conn,
-        tool_name="update_skill_ledger",
-        question_id="ALL",
-        next_step_guidance=f"共享技能 {sid} v{version} 已通过 No-File 校验并写入工作区隔离台账。",
-        data={"skill_id": sid, "ledger_path": str(ledger_path), "entry": entry},
     )
 
 
@@ -677,20 +680,18 @@ def tool_resolve_works_ticket(
                 tid,
             ),
         )
-        # 一次性判别器防熵增：对冻结快照直测出报告后自动退役（不误退 ENV 或全局通用仪器），历史手册仍可凭 INST:<id> 溯源查阅
+        # 一次性判别器防熵增：DISCRIMINATOR 工单结案即自动退役关联的专属 PROBE 仪器（不误退 ENV / VERDICT / ALL 通用仪器）
         retired_discriminator = False
         if (
             str(row["ticket_type"]).upper() == "DISCRIMINATOR"
             and res_u == "RESOLVED"
             and eff_inst_id
-            and disc_report is not None
-            and disc_report.get("executed")
         ):
             cur_ret = conn.execute(
                 """
                 UPDATE instruments SET is_active = 0, updated_at = ?
                 WHERE instrument_id = ? AND is_active = 1
-                  AND question_id != 'ALL' AND instrument_role != 'ENV'
+                  AND question_id != 'ALL' AND instrument_role IN ('PROBE', 'VERDICT')
                 """,
                 (now, eff_inst_id),
             )

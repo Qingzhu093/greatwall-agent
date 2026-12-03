@@ -124,10 +124,10 @@ CREATE TABLE IF NOT EXISTS open_lemma_gaps (
     blocked_family_id TEXT REFERENCES method_families(family_id),
     origin_review_id TEXT REFERENCES review_queue(review_id),
     created_by_source TEXT NOT NULL DEFAULT 'companion'
-        CHECK(created_by_source IN ('companion', 'composite_verifier', 'chief_human')),
+        CHECK(created_by_source IN ('companion', 'composite_verifier', 'conference_communique', 'chief_human')),
     formal_statement_md TEXT NOT NULL,
     verification_spec_md TEXT NOT NULL DEFAULT '',
-    gap_tier TEXT NOT NULL DEFAULT 'LOAD_BEARING' CHECK(gap_tier IN ('LOAD_BEARING', 'IMPROVEMENT')),
+    gap_tier TEXT NOT NULL DEFAULT 'NON_BLOCKING' CHECK(gap_tier IN ('LOAD_BEARING', 'NON_BLOCKING', 'IMPROVEMENT')),
     source_entry_id TEXT,
     status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'FULFILLED', 'CANCELLED')),
     fulfilled_by_entry_id TEXT REFERENCES internal_research_ledger(entry_id),

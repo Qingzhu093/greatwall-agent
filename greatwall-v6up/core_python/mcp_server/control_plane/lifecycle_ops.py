@@ -443,8 +443,8 @@ def submit_works_ticket(
     3. **全院 OPEN 队列软上限**：OPEN 总数 >= 8 时拦截非总控/非人类的低优工单（PAIN_POINT / DUPLICATE_TOOL）。
     """
     desc = str(description or "").strip()
-    if not desc:
-        raise FailClosedError(ERR_INVALID_INPUT, "工单描述 description 不能为空")
+    if len(desc) < 8:
+        raise FailClosedError(ERR_INVALID_INPUT, "工单描述 description 至少需要 8 个有效字符，请写清复现现象、影响范围或期望能力")
     if _NON_SCIENTIFIC_TICKET_RE.search(desc):
         raise FailClosedError(
             ERR_INVALID_INPUT,
@@ -462,6 +462,27 @@ def submit_works_ticket(
     sid = str(reporter_session_id or "").strip()
     clean_targets = list(dict.fromkeys(str(n).strip() for n in (target_node_ids or []) if str(n).strip()))
     is_privileged = src in ("main_controller", "human_ui", "gw_chief_human", "branch_handback", "chief_direct", "wave_conference_verdict")
+    if ttype == "DISCRIMINATOR":
+        if src == "external_surveyor" or sid.startswith("gw_external_surveyor"):
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                "外藏文献采编官（external_surveyor）与院内分支物理隔离，禁止发起面向院内节点的 DISCRIMINATOR 工单；如需建议全院公共工具请改用 ticket_type='PAIN_POINT' 并将 target_node_ids 留空。",
+            )
+        if clean_targets:
+            placeholders = ",".join("?" for _ in clean_targets)
+            found = {
+                str(r["node_id"])
+                for r in conn.execute(
+                    f"SELECT node_id FROM lineage_nodes WHERE node_id IN ({placeholders})",
+                    tuple(clean_targets),
+                ).fetchall()
+            }
+            missing = [n for n in clean_targets if n not in found]
+            if missing:
+                raise FailClosedError(
+                    ERR_INVALID_INPUT,
+                    f"DISCRIMINATOR 工单的 target_node_ids 包含不存在的节点 ID: {missing}（请填写真实 node_id，切勿填入子题名如 'Q1'）",
+                )
     now = utc_now_iso()
 
     with rw_immediate_tx(conn):

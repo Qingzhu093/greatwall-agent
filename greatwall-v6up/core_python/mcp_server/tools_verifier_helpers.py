@@ -51,8 +51,8 @@ def validate_review_score(name: str, score: int | None) -> None:
 
 def require_unclosed_stage2(conn: sqlite3.Connection, review_id: str) -> None:
     row = conn.execute("SELECT review_status FROM review_queue WHERE review_id = ?", (review_id,)).fetchone()
-    if row["review_status"] != "STAGE2_UNBLIND":
-        raise FailClosedError(ERR_LOCKED, f"审稿单 {review_id} 已有终判")
+    if row is None or row["review_status"] != "STAGE2_BLIND_VERIFY":
+        raise FailClosedError(ERR_LOCKED, f"审稿单 {review_id} 未处于 STAGE2_BLIND_VERIFY 或已有终判")
 
 
 def review_author(conn: sqlite3.Connection, review: sqlite3.Row) -> tuple[str | None, str | None, str | None]:
@@ -104,7 +104,7 @@ def composite_entries(conn: sqlite3.Connection, review: sqlite3.Row) -> list[dic
         WHERE entry_id IN (SELECT value FROM json_each(?)) AND question_id = ?
           AND ledger_type = 'L3_VERIFIED' AND is_active = 1
           AND COALESCE(entry_tier, 'CORE') = 'CORE' AND superseded_by_entry_id IS NULL
-          AND verified_spec_revision >= ? AND rigor_score >= 7
+          AND verified_spec_revision >= ? AND rigor_score >= 6
         ORDER BY entry_id
         """,
         (review["composite_entry_ids_json"], review["question_id"],
@@ -329,56 +329,26 @@ def apply_revise_or_exhaust(
                 rel_dir = str(rev["manuscript_dir_rel_path"] or "").strip() if "manuscript_dir_rel_path" in rev.keys() else ""
                 goal_txt = (
                     f"修订退修稿 {rev_id}（{rev['manuscript_title']}，目录 {rel_dir or '行内稿'}，第 {total_revise_after} 次退修）："
-                    + "; ".join(revision_items[:4])
+                    + "; ".join(revision_items[:3])
                 )
+                nv = int(rev["novelty_score"] or 7)
+                sv = int(rev["significance_score"] or 7)
+                revise_priority = 300 + (nv + sv) * 5
                 ld = add_frontier_lead(
                     conn,
                     question_id=qid,
                     family_id=fid,
                     source_node_id=str(src_node["node_id"]),
-                    created_by_source="companion",
+                    created_by_source="verifier_revise",
                     lead_kind="REVISE_MANUSCRIPT",
                     anchor_node_id=str(src_node["node_id"]),
                     target_review_id=rev_id,
                     goal_md=goal_txt,
-                    priority=400,
+                    priority=revise_priority,
                 )
                 created_revise_lead_id = ld["lead_id"]
 
-        # 将审稿意见同步推送给同树最新活跃节点（若有）
-        latest = conn.execute(
-            """
-            SELECT node_id FROM lineage_nodes
-            WHERE question_id = ? AND ((? != '' AND family_id = ?) OR branch_id = ?)
-            ORDER BY CASE WHEN node_status IN ('EXPLORING', 'ACTIVE_REVISING') THEN 0 ELSE 1 END,
-                     generation DESC, created_at DESC
-            LIMIT 1
-            """,
-            (qid, fid, fid, str(src_node["branch_id"])),
-        ).fetchone()
-        if latest is not None:
-            item = {
-                "review_id": rev_id,
-                "manuscript_lineage_key": lineage_key,
-                "revise_round": total_revise_after,
-                "revision_requests": revision_items,
-                "created_at": now,
-            }
-            conn.execute(
-                """
-                UPDATE lineage_nodes SET pending_review_feedback_json =
-                    json_insert(pending_review_feedback_json, '$[#]', json(?)) WHERE node_id = ?
-                """,
-                (json.dumps(item, ensure_ascii=False), latest["node_id"]),
-            )
-            enqueue_runtime_effect(
-                conn,
-                effect_key=f"review_feedback:{rev_id}",
-                kind="DELIVER_BRANCH_NOTE",
-                target_type="NODE",
-                target_id=str(latest["node_id"]),
-                payload={"message": f"投稿 {rev_id} 已退修（第 {total_revise_after} 轮），请查阅待处理审稿意见。"},
-            )
+    # v0.4.2-alpha.2 封堵暗道 3：退修任务严格由本树独立杂务铲子承接，绝不向同树活跃主线节点倒灌 pending_review_feedback_json 或 DELIVER_BRANCH_NOTE！
 
     return {
         "exhausted_to_l2": False,
@@ -422,16 +392,24 @@ def fulfill_open_gaps_and_wake_branches(
     fulfilled_by_l3_id: str,
     now: str,
 ) -> list[dict[str, Any]]:
-    """原子核销 open_lemma_gaps 并自动唤醒受阻的 BLOCKED_L4B 分支（建新代 EXPLORING + 投递 WAKE_BLOCKED_BRANCH）。"""
+    """原子核销 open_lemma_gaps（含 LOAD_BEARING 与 NON_BLOCKING 备忘池）并通过正门前沿队列唤醒受阻分支。
+
+    v0.4.2：彻底废除旁路 INSERT 复用旧工作树目录的野节点插入；核销阻塞引理后：
+    1. 将原 BLOCKED_L4B 节点平滑封存为 SEALED（完整保留原目录与快照）；
+    2. 若所属学派树处于 BLOCKED，恢复为 ACTIVE；
+    3. 向目标树 tree_frontier_leads 写入 priority=240 的高优唤醒前沿（source='gap_fulfilled'），
+       由事务提交后的 reconcile_tree_frontier_spawns 建洁净新目录并严格按 slot_quota 守恒派发。
+    """
     clean_ids = [str(g).strip() for g in (fulfilled_gap_ids or []) if str(g).strip()]
     if not clean_ids:
         return []
 
+    from .control_plane.tree_frontier import add_frontier_lead
+
     woken: list[dict[str, Any]] = []
-    active_spec_rev = get_subproblem_active_spec_revision(conn, question_id)
     for gid in clean_ids:
         gap = conn.execute(
-            "SELECT * FROM open_lemma_gaps WHERE gap_id = ? AND question_id = ? AND status = 'OPEN' AND gap_tier = 'LOAD_BEARING'",
+            "SELECT * FROM open_lemma_gaps WHERE gap_id = ? AND question_id = ? AND status = 'OPEN'",
             (gid, question_id),
         ).fetchone()
         if gap is None:
@@ -450,10 +428,8 @@ def fulfill_open_gaps_and_wake_branches(
             if blk_nid
             else None
         )
-        next_node_id = None
+        queued_lead_id: str | None = None
         if blk_node is not None:
-            next_node_id = f"node_{question_id.lower()}_{uuid.uuid4().hex[:8]}"
-            # 清理已失效（被撤回 is_active=0）的旧前置，并把刚核销的新 L3 注入下代依赖与交接遗嘱
             try:
                 old_reqs = json.loads(blk_node["requires_json"] or "[]")
                 if not isinstance(old_reqs, list):
@@ -477,68 +453,34 @@ def fulfill_open_gaps_and_wake_branches(
             if fulfilled_by_l3_id and fulfilled_by_l3_id not in cleaned_reqs:
                 cleaned_reqs.append(fulfilled_by_l3_id)
 
-            gap_stmt = str(gap["formal_statement_md"] or "").strip()[:300]
-            prev_about = str(blk_node["about_md"] or "").strip()
-            wake_about = (
-                f"[悬赏缺口 {gid} 已由 {fulfilled_by_l3_id} 核销唤醒] "
-                f"核销引理 {fulfilled_by_l3_id}（原缺口：{gap_stmt}），请直接检索并复用其结论继续推进。"
-                + (f" 原节点 About：{prev_about}" if prev_about else "")
-            )[:160]
-            prev_readme = str(blk_node["readme_md"] or "").strip()
-            wake_readme = (
-                f"# 悬赏缺口 {gid} 已核销唤醒\n\n"
-                f"- **核销引理**：{fulfilled_by_l3_id}\n"
-                f"- **原缺口**：{gap_stmt}\n\n"
-                f"{prev_readme or '（原节点无 README 正文）'}\n"
-            )[:3000]
-
             conn.execute(
-                "UPDATE lineage_nodes SET node_status = 'CLOSED', updated_at = ? WHERE node_id = ?",
-                (now, blk_nid),
+                "UPDATE lineage_nodes SET node_status = 'SEALED', reopen_condition = ?, updated_at = ? WHERE node_id = ?",
+                (f"悬赏缺口 {gid} 已由 {fulfilled_by_l3_id} 核销唤醒", now, blk_nid),
             )
-            conn.execute(
-                """
-                INSERT INTO lineage_nodes(
-                    node_id, question_id, branch_id, family_id, parent_node_id, generation, node_status,
-                    worktree_abs_path, retained_snapshot_abs_path, about_md, requires_json,
-                    revise_count, inplace_repair_count, last_revision_requests_json, spec_revision,
-                    branch_kind, protection_generations_left, branch_budget_nodes_left, companion_session_id,
-                    readme_md, reopen_condition, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'EXPLORING', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    next_node_id,
-                    question_id,
-                    str(blk_node["branch_id"]),
-                    blk_node["family_id"],
-                    blk_nid,
-                    int(blk_node["generation"]) + 1,
-                    str(blk_node["worktree_abs_path"]),
-                    blk_node["retained_snapshot_abs_path"],
-                    wake_about,
-                    json.dumps(cleaned_reqs, ensure_ascii=False),
-                    int(blk_node["revise_count"] or 0),
-                    str(blk_node["last_revision_requests_json"] or "[]"),
-                    active_spec_rev,
-                    str(blk_node["branch_kind"] or "PURE"),
-                    max(1, int(blk_node["protection_generations_left"] or 0)),
-                    blk_node["branch_budget_nodes_left"] if "branch_budget_nodes_left" in blk_node.keys() else None,
-                    f"gw-comp-{next_node_id}",
-                    wake_readme,
-                    f"悬赏缺口 {gid} 已由 {fulfilled_by_l3_id} 核销唤醒",
-                    now,
-                    now,
-                ),
-            )
-            enqueue_runtime_effect(
-                conn,
-                effect_key=f"wake_gap:{gid}:{next_node_id}",
-                kind="WAKE_BLOCKED_BRANCH",
-                target_type="NODE",
-                target_id=next_node_id,
-                payload={"gap_id": gid, "fulfilled_by_l3_id": fulfilled_by_l3_id, "previous_node_id": blk_nid, "question_id": question_id},
-            )
-            # 若子题此前因 ALL_BRANCHES_BLOCKED 暂停，自动恢复 DISPATCHING
+            fam_id = str(blk_node["family_id"] or gap["blocked_family_id"] or "").strip()
+            if fam_id:
+                conn.execute(
+                    "UPDATE method_families SET family_status = 'ACTIVE', blocking_lemma = NULL WHERE family_id = ? AND family_status = 'BLOCKED'",
+                    (fam_id,),
+                )
+                gap_stmt = str(gap["formal_statement_md"] or "").strip()[:400]
+                wake_goal = (
+                    f"【悬赏 {gid} 已由 {fulfilled_by_l3_id} 核销唤醒】原阻塞命题已确立（{gap_stmt}）。"
+                    f"请从锚点 `{blk_nid}` 继续推进，并按需挂载复用 `{fulfilled_by_l3_id}` 结论与胶囊。"
+                )
+                lead = add_frontier_lead(
+                    conn,
+                    question_id=question_id,
+                    family_id=fam_id,
+                    source_node_id=blk_nid,
+                    created_by_source="gap_fulfilled",
+                    lead_kind="EXTEND",
+                    anchor_node_id=blk_nid,
+                    requires=cleaned_reqs,
+                    goal_md=wake_goal,
+                    priority=240,
+                )
+                queued_lead_id = str(lead["lead_id"])
             conn.execute(
                 """
                 UPDATE subproblem_runtime_state
@@ -548,7 +490,14 @@ def fulfill_open_gaps_and_wake_branches(
                 """,
                 (now, question_id),
             )
-        woken.append({"gap_id": gid, "woken_node_id": next_node_id, "fulfilled_by_l3_id": fulfilled_by_l3_id})
+        woken.append(
+            {
+                "gap_id": gid,
+                "blocked_node_id": blk_nid or None,
+                "queued_lead_id": queued_lead_id,
+                "fulfilled_by_l3_id": fulfilled_by_l3_id,
+            }
+        )
     return woken
 
 
@@ -579,15 +528,21 @@ def apply_stage2_core_and_supersedes(
         sup_candidates = [str(s).strip() for s in confirmed_supersedes_ids if str(s).strip()]
 
     superseded_done: list[str] = []
+    skipped_drifted: list[str] = []
     for old_id in dict.fromkeys(sup_candidates):
         if old_id == entry_id:
             continue
         old_row = conn.execute(
-            "SELECT entry_id, question_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1",
+            "SELECT entry_id, question_id, superseded_by_entry_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1",
             (old_id,),
         ).fetchone()
         if old_row is None or str(old_row["question_id"]) != question_id:
-            raise FailClosedError(ERR_INVALID_INPUT, f"待取代旧条目 {old_id!r} 不存在或不属于同子题 {question_id}")
+            skipped_drifted.append(old_id)
+            continue
+        if str(old_row["superseded_by_entry_id"] or "").strip():
+            # 馆藏漂移幂等过滤：退修期间该旧 L3 已被他稿抢先取代，静默跳过绝不炸终审
+            skipped_drifted.append(old_id)
+            continue
         conn.execute(
             "UPDATE internal_research_ledger SET entry_tier = 'SUPERSEDED', superseded_by_entry_id = ? WHERE entry_id = ?",
             (entry_id, old_id),
@@ -614,6 +569,7 @@ def apply_stage2_core_and_supersedes(
     return {
         "entry_tier": "CORE",
         "superseded_entry_ids": superseded_done,
+        "skipped_drifted_supersedes_ids": skipped_drifted,
         "has_delivery_notes": bool(d_notes),
     }
 
@@ -622,7 +578,9 @@ def record_verifier_ambiguous_alert(
 ) -> str | None:
     """盲审官发现题面歧义时登记合规告警并通知 gw_chief（供 Stage 1/2/3 共用）。"""
     clean = str(alert_md or "").strip()
-    if len(clean) < 5:
+    s_norm = "".join(ch for ch in clean.lower() if ch not in " \t\r\n，。、：:；;（）()[]【】-—_")
+    noop_prefixes = ("无歧义", "无新歧义", "无题面歧义", "未发现歧义", "暂无歧义", "无须告警", "无需告警", "无告警", "none", "null", "n/a", "na", "noambigu")
+    if len(clean) < 5 or any(s_norm.startswith(p) for p in noop_prefixes):
         return None
     aid = f"ca_{uuid.uuid4().hex[:10]}"
     conn.execute(

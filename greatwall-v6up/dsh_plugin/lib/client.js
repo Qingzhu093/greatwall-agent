@@ -1305,17 +1305,23 @@ window.__ModuleLoader__.load({
 		  });
 		}
 
+		function normWsPath(p) {
+		  return String(p || "").trim().replace(/[\\/]+$/, "").replace(/\//g, "\\").toLowerCase();
+		}
+
 		function GreatwallConsoleBody({ getUiWorkspace }) {
 		  const [tab, setTab] = React.useState("overview");
 		  const [selectedWs, setSelectedWs] = React.useState(() => readPersistedWs());
 		  const [snapshot, setData] = React.useState(null);
 		  const selectedWsRef = React.useRef(selectedWs);
-		  const isSwitchingWs = Boolean(selectedWs && snapshot?.workspaceRoot && snapshot.workspaceRoot !== selectedWs);
-		  const data = !selectedWs || snapshot?.workspaceRoot === selectedWs ? snapshot : null;
+		  const sameWs = (a, b) => Boolean(a && b && normWsPath(a) === normWsPath(b));
+		  const isSwitchingWs = Boolean(selectedWs && snapshot?.workspaceRoot && !sameWs(snapshot.workspaceRoot, selectedWs));
+		  const data = !selectedWs || !snapshot?.workspaceRoot || sameWs(snapshot.workspaceRoot, selectedWs) ? snapshot : null;
 		  const [busy, setBusy] = React.useState(false);
 		  const [banner, setBanner] = React.useState(null);
 		  const [confirmHumanStop, setConfirmHumanStop] = React.useState(false);
 		  const reqSeqRef = React.useRef(0);
+		  const inFlightRef = React.useRef(false);
 		  const bannerTimerRef = React.useRef(null);
 
 		  const showBanner = React.useCallback((kind, text, autoHideMs = 6000) => {
@@ -1340,8 +1346,10 @@ window.__ModuleLoader__.load({
 		    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
 		  }, []);
 
-		  const refresh = React.useCallback(async (wsOverride) => {
+		  const refresh = React.useCallback(async (wsOverride, { fromPoll = false } = {}) => {
+		    if (fromPoll && inFlightRef.current) return;
 		    const seq = ++reqSeqRef.current;
+		    inFlightRef.current = true;
 		    try {
 		      const ws = wsOverride !== undefined ? wsOverride : selectedWs;
 		      const uiWs = typeof getUiWorkspace === "function" ? getUiWorkspace() : null;
@@ -1350,27 +1358,33 @@ window.__ModuleLoader__.load({
 		      if (seq !== reqSeqRef.current) return;
 		      if (res && res.ok) {
 		        setData(res);
-		        if (!ws && res.workspaceRoot) {
-		          selectedWsRef.current = res.workspaceRoot;
-		          setSelectedWs(res.workspaceRoot);
-		          persistSelectedWs(res.workspaceRoot);
+		        if (res.workspaceRoot && (!ws || sameWs(ws, res.workspaceRoot))) {
+		          if (selectedWsRef.current !== res.workspaceRoot) {
+		            selectedWsRef.current = res.workspaceRoot;
+		            setSelectedWs(res.workspaceRoot);
+		            persistSelectedWs(res.workspaceRoot);
+		          }
 		        }
+		      } else if (res && res.ok === false) {
+		        showBanner("err", `状态查询失败: ${String(res.error || "未知错误")}`);
 		      }
 		    } catch (err) {
 		      if (seq !== reqSeqRef.current) return;
 		      showBanner("err", `刷新失败: ${String(err?.message || err)}`);
+		    } finally {
+		      if (seq === reqSeqRef.current) inFlightRef.current = false;
 		    }
 		  }, [selectedWs, getUiWorkspace, showBanner]);
 
 		  React.useEffect(() => {
 		    void refresh();
-		    const timer = setInterval(() => { void refresh(); }, 4000);
+		    const timer = setInterval(() => { void refresh(undefined, { fromPoll: true }); }, 4000);
 		    return () => clearInterval(timer);
 		  }, [refresh]);
 
 		  const handleControl = async (action, payload = {}) => {
 		    const ws = selectedWsRef.current || data?.workspaceRoot;
-		    if (!ws || data?.workspaceRoot !== ws) {
+		    if (!ws || !data?.workspaceRoot || !sameWs(data.workspaceRoot, ws)) {
 		      showBanner("info", "正在切换项目快照，请稍候再试。", 3000);
 		      return;
 		    }

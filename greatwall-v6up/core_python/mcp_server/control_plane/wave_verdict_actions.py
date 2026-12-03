@@ -27,12 +27,17 @@ from .effects_outbox import cancel_stale_effects_for_target
 from .lifecycle_ops import submit_works_ticket
 from .subproblem_locks import evaluate_subproblem_locks, get_subproblem_active_spec_revision, set_subproblem_state
 from .tree_frontier import add_frontier_lead
+from .wave_verdict_gap_actions import (
+    exec_manage_lemma_gap_action,
+    exec_spawn_synthesis_action,
+    validate_manage_lemma_gap_action,
+)
 
 
 _PHASES = (
     ("ARCHIVE_FAMILY", "PRUNE_BRANCH_TIP", "SET_TREE_SLOTS"),
     ("OPEN_NEW_TREE", "SPAWN_SYNTHESIS"),
-    ("DISCRIMINATOR", "CONVERGE_SUBPROBLEM", "PAUSE_FOR_HUMAN"),
+    ("DISCRIMINATOR", "MANAGE_LEMMA_GAP", "CONVERGE_SUBPROBLEM", "PAUSE_FOR_HUMAN"),
 )
 _PHASE_BY_ACTION = {action: phase for phase, actions in enumerate(_PHASES) for action in actions}
 
@@ -141,6 +146,9 @@ def validate_wave_actions(actions: list[dict[str, Any]]) -> None:
             desc = str(action.get("description") or action.get("probe_requirement_md") or "").strip()
             if not desc:
                 raise FailClosedError(ERR_INVALID_INPUT, f"actions[{idx}] DISCRIMINATOR 必须提供 description")
+
+        elif kind == "MANAGE_LEMMA_GAP":
+            pass
 
         elif kind == "CONVERGE_SUBPROBLEM":
             mode = str(action.get("mode") or action.get("convergence_mode") or "").strip().upper()
@@ -269,6 +277,12 @@ def preflight_validate_wave_actions(
             if row is None:
                 violations.append(f"actions[{idx}] PRUNE_BRANCH_TIP：子题 {qid} 无节点 {nid!r}")
 
+        elif kind == "MANAGE_LEMMA_GAP":
+            try:
+                validate_manage_lemma_gap_action(conn, qid, action, idx)
+            except FailClosedError as exc:
+                violations.append(exc.message)
+
         elif kind == "OPEN_NEW_TREE":
             fid = str(action.get("family_id") or "").strip()
             if fid:
@@ -393,7 +407,7 @@ def enqueue_salvage_review(conn: sqlite3.Connection, node: sqlite3.Row, now: str
     if (not readme_text and not about_text) or str(node["evidence_grade"] or "NONE") not in ("MEASURED", "ARTIFACT_ONLY"):
         return None
     if conn.execute(
-        "SELECT 1 FROM review_queue WHERE source_node_id = ? AND review_status NOT IN ('CLOSED_REFUTED', 'CLOSED_REVISE', 'CLOSED_DUPLICATE')",
+        "SELECT 1 FROM review_queue WHERE source_node_id = ? AND review_status NOT IN ('CLOSED_REFUTED', 'CLOSED_REVISE', 'CLOSED_LOW_VALUE', 'CLOSED_DUPLICATE')",
         (node["node_id"],),
     ).fetchone() is not None:
         return None
@@ -504,9 +518,20 @@ def _exec_prune_branch_tip(conn: sqlite3.Connection, conf: sqlite3.Row, action: 
     reason = _action_reason(action, "PRUNED_BY_WAVE_CONFERENCE")
     target = _node(conn, qid, nid)
     conn.execute("UPDATE lineage_nodes SET is_pruned = 1, updated_at = ? WHERE node_id = ?", (now, nid))
+    target_bid = str(target["branch_id"] or "")
     cur_ab = conn.execute(
-        "UPDATE tree_frontier_leads SET status = 'DROPPED', updated_at = ? WHERE question_id = ? AND status = 'OPEN' AND (anchor_node_id = ? OR source_node_id = ?)",
-        (now, qid, nid, nid),
+        """
+        UPDATE tree_frontier_leads SET status = 'DROPPED', updated_at = ?
+        WHERE question_id = ? AND status = 'OPEN'
+          AND (
+              anchor_node_id = ? OR source_node_id = ?
+              OR (? != '' AND (
+                  anchor_node_id IN (SELECT node_id FROM lineage_nodes WHERE question_id = ? AND branch_id = ?)
+                  OR source_node_id IN (SELECT node_id FROM lineage_nodes WHERE question_id = ? AND branch_id = ?)
+              ))
+          )
+        """,
+        (now, qid, nid, nid, target_bid, qid, target_bid, qid, target_bid),
     )
     cancelled_gaps: list[str] = []
     for gid in action.get("cancel_gap_ids") or []:
@@ -677,72 +702,22 @@ def _exec_open_new_tree(conn: sqlite3.Connection, conf: sqlite3.Row, action: dic
     }
 
 
-def _exec_spawn_synthesis(conn: sqlite3.Connection, conf: sqlite3.Row, action: dict[str, Any], now: str) -> dict[str, Any]:
-    qid = str(conf["question_id"])
-    primary = _node(conn, qid, str(action["primary_node_id"]).strip())
-    secondary = _node(conn, qid, str(action["secondary_node_id"]).strip())
-    if str(primary["family_id"] or "") == str(secondary["family_id"] or ""):
-        raise FailClosedError(ERR_LOCKED, "SPAWN_SYNTHESIS 双供体必须来自不同学派树")
-
-    fid = str(action.get("target_family_id") or f"fam_{qid.lower()}_syn_{uuid.uuid4().hex[:6]}").strip()
-    slot_quota = int(action.get("slot_quota", 1))
-    goal = str(action["synthesis_goal_md"]).strip()
-    sig = str(action.get("mechanism_signature") or f"跨树合体({primary['family_id']}+{secondary['family_id']}): {goal}").strip()[:200]
-    contrast = str(
-        action.get("orthogonal_contrast") or f"跨树嫁接主供体 {primary['node_id']} 与副供体 {secondary['node_id']}"
-    ).strip()
-    clean_reqs = _validate_wave_requires(action.get("requires"))
-
-    existing = conn.execute(
-        "SELECT family_status FROM method_families WHERE question_id = ? AND family_id = ?",
-        (qid, fid),
-    ).fetchone()
-    if existing is not None:
-        raise FailClosedError(ERR_LOCKED, f"目标合体学派树 {fid!r} 已存在")
-
-    conn.execute(
-        """
-        INSERT INTO method_families(
-            family_id, question_id, mechanism_signature, declared_mechanism_signature_md, orthogonal_contrast,
-            family_status, slot_quota, protection_waves_left, latest_tree_mandate_md,
-            donor_node_ids_json, donor_family_ids_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, 1, ?, ?, ?, ?)
-        """,
-        (
-            fid,
-            qid,
-            sig,
-            sig,
-            contrast,
-            slot_quota,
-            goal[:4000],
-            json.dumps([str(primary["node_id"]), str(secondary["node_id"])], ensure_ascii=False),
-            json.dumps([str(primary["family_id"]), str(secondary["family_id"])], ensure_ascii=False),
-            now,
-        ),
-    )
-    goal_with_reqs = goal + (f"\n\n[前置条件] {', '.join(clean_reqs)}" if clean_reqs else "")
-    lead = add_frontier_lead(
+def _exec_spawn_synthesis(
+    conn: sqlite3.Connection,
+    conf: sqlite3.Row,
+    action: dict[str, Any],
+    now: str,
+    *,
+    all_actions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    return exec_spawn_synthesis_action(
         conn,
-        question_id=qid,
-        family_id=fid,
-        goal_md=goal_with_reqs,
-        lead_kind="EXTEND",
-        created_by_source="conference_communique",
-        anchor_node_id=None,
-        secondary_node_ids=[],
-        requires=clean_reqs,
-        priority=220,
+        conf,
+        action,
+        now,
+        all_actions=all_actions or [],
+        clean_reqs=_validate_wave_requires(action.get("requires")),
     )
-    return {
-        "family_id": fid,
-        "primary_node_id": str(primary["node_id"]),
-        "secondary_node_id": str(secondary["node_id"]),
-        "slot_quota": slot_quota,
-        "protection_waves_left": 1,
-        "seed_lead_id": lead["lead_id"],
-        "requires": clean_reqs,
-    }
 
 
 def _exec_converge(conn: sqlite3.Connection, conf: sqlite3.Row, action: dict[str, Any], now: str) -> dict[str, Any]:
@@ -775,38 +750,45 @@ def _exec_converge(conn: sqlite3.Connection, conf: sqlite3.Row, action: dict[str
             WHERE question_id = ?
               AND entry_id IN (SELECT value FROM json_each(?))
               AND ledger_type = 'L3_VERIFIED' AND is_active = 1
-              AND verified_spec_revision >= ? AND rigor_score >= 7
+              AND verified_spec_revision >= ? AND rigor_score >= 6
               AND COALESCE(entry_tier, 'CORE') = 'CORE'
             """,
             (qid, ids_json, active_rev),
         ).fetchall()
         if len(rows) != len(entry_ids):
-            raise FailClosedError(ERR_LOCKED, "组合子篇须为当前口径、有效且 rigor_score >= 7 的核心 L3")
+            raise FailClosedError(ERR_LOCKED, "组合子篇须为当前口径、有效且 rigor_score >= 6 的核心 L3")
         obs_ids = sorted({obs for row in rows for obs in json.loads(row["bound_obs_ids_json"] or "[]")})
         review_id = next_prefixed_id(conn, "review_queue", "review_id", "rev_")
         mlk = f"mlk_comp_{qid.lower()}_{uuid.uuid4().hex[:8]}"
+        pre_s1 = json.dumps(
+            {
+                "triage_verdict": "PRE_APPROVED_COMPOSITE",
+                "candidate_tier": "CORE_L3",
+                "claims_to_verify": [
+                    {
+                        "claim_id": "C1",
+                        "statement_md": f"组合子篇 {entry_ids} 拼接后覆盖子题 {qid} 完整目标且无胶水缺口",
+                        "falsification_check_md": "核查子篇边界前提衔接与完整目标覆盖",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
         conn.execute(
             """
             INSERT INTO review_queue(
                 review_id, question_id, source_node_id, source_type, proposer_session_id,
+                review_status, candidate_tier, novelty_score, significance_score,
+                stage1_ledger_json, stage1_locked_at,
                 manuscript_title, spec_revision, column_a_snapshot_md, composite_entry_ids_json,
                 declared_citations_json, bound_obs_ids_json, manuscript_lineage_key,
                 non_blocking, created_at, updated_at
-            ) VALUES (?, ?, '', 'COMPOSITE_FULL_GOAL', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            ) VALUES (?, ?, '', 'COMPOSITE_FULL_GOAL', ?, 'STAGE2_BLIND_VERIFY', 'CORE_L3', 8, 9, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
             (
-                review_id,
-                qid,
-                conf["chair_session_id"],
-                f"{qid} 组合完备核验",
-                active_rev,
-                summary,
-                ids_json,
-                ids_json,
-                json.dumps(obs_ids, ensure_ascii=False),
-                mlk,
-                now,
-                now,
+                review_id, qid, conf["chair_session_id"], pre_s1, now,
+                f"{qid} 组合完备核验", active_rev, summary, ids_json, ids_json,
+                json.dumps(obs_ids, ensure_ascii=False), mlk, now, now,
             ),
         )
         data = {"review_id": review_id, "composite_entry_ids": entry_ids, "manuscript_lineage_key": mlk}
@@ -841,8 +823,10 @@ def execute_wave_phases(
                 result = _exec_open_new_tree(conn, conf, action, ts)
                 newly_created_fids.add(str(result["family_id"]))
             elif kind == "SPAWN_SYNTHESIS":
-                result = _exec_spawn_synthesis(conn, conf, action, ts)
+                result = _exec_spawn_synthesis(conn, conf, action, ts, all_actions=actions)
                 newly_created_fids.add(str(result["family_id"]))
+            elif kind == "MANAGE_LEMMA_GAP":
+                result = exec_manage_lemma_gap_action(conn, conf, action, ts)
             elif kind == "DISCRIMINATOR":
                 desc = str(action.get("description") or action.get("probe_requirement_md") or "").strip()
                 tgt_nodes = [str(x).strip() for x in (action.get("target_node_ids") or []) if str(x).strip()]

@@ -436,7 +436,6 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
             about_md: '通过 Helly 三点归约与锐钝角分情况分析，确立欧氏平面最小覆盖圆 Jung 紧上界证明与复核脚本。',
             topics: ['helly-theorem', 'jung-bound', 'covering-circle'],
             readme_md: '# 最小覆盖圆 Jung 上界研究手记\n\n利用 Helly 定理将欧氏平面上任意直径为 d 的有限点集最小覆盖圆归约至至多三个支撑点；钝角情形外接圆以最长边为直径得半径 d/2，锐角情形由正弦定理证得 R <= d/sqrt(3)，并附可运行脚本 proof_check.py 复核。论文胶囊已整理至 papers/jung_bound/paper.md 异步送审。',
-            headline_summary: '确立平面有限点集最小覆盖圆 Jung 上界 R <= d/sqrt(3)',
             evidence_grade: 'ARTIFACT_ONLY',
             obs_ids: [],
             dead_ends: [],
@@ -516,7 +515,7 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           return '已推进至 37.5% (102k/272k)，等待反思。'
         }
         // 先跨过 62% 停码水位，恢复后再进入 85% 清醒交班。
-        await api.callTool('query_library_catalog', { node_id: createdNodeId, question_id: 'Q1', scope: 'ALL', keyword: 'Jung' })
+        await api.callTool('get_library_overview', { node_id: createdNodeId, question_id: 'Q1', scope: 'ALL', filter_text: 'Jung' })
         if (expStep === 2) {
           api.setPressureTokens(172_000)
           await api.triggerPreStep()
@@ -527,26 +526,47 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
         return '已推进至 86.0% (234k/272k)，准备 HANDOFF_SEAL 清醒交班。'
       }
 
-      // 7) 图书馆盲审官：空白沙箱 Stage 1 + Stage 2 与 Stage 3 一步原子终签
+      // 7) 颠倒双盲审 Stage 1 编辑部价值初筛（零沙箱）
+      if (sid.startsWith('gw_tri_')) {
+        const m = api.promptText.match(/rev_\d+/)
+        const revId = m ? m[0] : 'rev_001'
+        const tr = await api.callTool('get_triage_manuscript_and_peers', { review_id: revId })
+        assert.equal(tr.ok, true, JSON.stringify(tr))
+        const dec = await api.callTool('submit_stage1_triage_decision', {
+          review_id: revId,
+          question_id: 'Q1',
+          triage_verdict: 'PASS_TO_VERIFY',
+          novelty_score: 8,
+          significance_score: 8,
+          candidate_tier: 'CORE_L3',
+          claims_to_verify: [{ claim_id: 'C1', statement_md: '平面直径为 d 的有限点集最小覆盖圆半径不超过 d/sqrt(3)', falsification_check_md: '复核钝角与锐角三角形边界情形并运行 proof_check.py' }],
+          triage_rationale_md: '定理直接回答 Q1 核心目标，思路独立清晰，通过 Stage 1 送入空白沙箱红队验真。',
+        })
+        assert.equal(dec.ok, true, JSON.stringify(dec))
+        return 'Stage 1 价值横评通过，送入 Stage 2 盲审沙箱。'
+      }
+
+      // 8) 图书馆盲审官 Stage 2 盲化红队验真 与 Stage 3 冻结包一步原子终签
       if (sid.startsWith('gw_ver_') || sid.startsWith('gw_library_verifier_')) {
         if (api.promptText.includes('STAGE3_FINAL_AUDIT:')) {
           const m = api.promptText.match(/STAGE3_FINAL_AUDIT:[a-zA-Z0-9_-]+/)
           const auditRevId = m ? m[0] : ''
-          const ub = await api.callTool('get_unblinded_manuscript_and_peers', { review_id: auditRevId })
-          assert.equal(ub.ok, true, JSON.stringify(ub))
-          const sv = await api.callTool('submit_stage2_unblind_verdict', {
+          const sb = await api.callTool('get_blind_verify_sandbox', { review_id: auditRevId })
+          assert.equal(sb.ok, true, JSON.stringify(sb))
+          const sv = await api.callTool('submit_stage2_verify_verdict', {
             review_id: auditRevId,
-            final_verdict: 'ACCEPT',
-          novelty_score: 8, significance_score: 8,
+            verify_verdict: 'VERIFIED_FULL',
+            rigor_score: 9,
+            ledger_items: [{ claim: 'Stage 3 冻结交付包复现核验', evidence_location_and_quote: 'verified_l3_scopes.json 与复现套件一致', is_verified: true }],
             title: 'Stage 3 终核通过',
             abstract_md: '已对照 verified_l3_scopes.json 核验五件套报告与复现脚本一致，无任何边界夸大。',
           })
           assert.equal(sv.ok, true, JSON.stringify(sv))
-          return 'Stage 3 终核已落签 ACCEPT。'
+          return 'Stage 3 终核已落签 VERIFIED_FULL。'
         }
         const m = api.promptText.match(/rev_\d+/)
         const revId = m ? m[0] : 'rev_001'
-        const bm = await api.callTool('get_blind_manuscript', { review_id: revId })
+        const bm = await api.callTool('get_blind_verify_sandbox', { review_id: revId })
         assert.equal(bm.ok, true, JSON.stringify(bm))
         // 实测：双区盲审沙箱 submission/inputs/problem_pack/problem.md 可只读，reviewer_scratch/ 可写
         const sbRead = await api.callTool('read', { file_path: path.join(bm.data.blind_sandbox_abs_path, 'submission', 'inputs', 'problem_pack', 'problem.md') })
@@ -559,20 +579,12 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
         if (!dbAttempt?.ok && String(dbAttempt?.error || '').includes('SANDBOX_VIOLATION')) {
           auditTrail.verifierDbReadBlocked = true
         }
-        const s1 = await api.callTool('submit_stage1_blind_ledger', {
+        const s2 = await api.callTool('submit_stage2_verify_verdict', {
           review_id: revId,
           question_id: 'Q1',
+          verify_verdict: 'VERIFIED_FULL',
+          rigor_score: 9,
           ledger_items: [{ claim: 'Jung 上界成立', evidence_location_and_quote: 'proof_check.py 实跑通过', is_verified: true }],
-          stage1_verdict: 'PASS',
-          rigor_score: 8,
-        })
-        assert.equal(s1.ok, true, JSON.stringify(s1))
-        const ub = await api.callTool('get_unblinded_manuscript_and_peers', { review_id: revId })
-        assert.equal(ub.ok, true, JSON.stringify(ub))
-        const s2 = await api.callTool('submit_stage2_unblind_verdict', {
-          review_id: revId,
-          final_verdict: 'ACCEPT',
-          novelty_score: 8, significance_score: 8,
           l3_entry_kind: 'POS_THEOREM',
           goal_coverage: 'FULL_GOAL',
           is_equivalent_reduction: false,
@@ -581,7 +593,7 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           exact_verified_scope_md: '欧氏平面 R^2 上所有直径有限的非空有限点集（spec_revision=v0）',
         })
         assert.equal(s2.ok, true, JSON.stringify(s2))
-        return '盲审 Stage 1 + 2 终判 ACCEPT 入库 L3。'
+        return '盲审 Stage 2 终判 VERIFIED_FULL 入库 CORE L3。'
       }
 
       return 'ok'

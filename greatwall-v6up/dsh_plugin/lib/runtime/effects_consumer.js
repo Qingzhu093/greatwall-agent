@@ -12,7 +12,7 @@
  */
 
 const CONTROL_SLOW_KINDS = ['DRAIN_AND_STOP_NODE']
-const WORK_SLOW_KINDS = ['REFRESH_ARCHIVE_MAP', 'RUN_WAVE_CONFERENCE', 'RUN_INTERNAL_SURVEY']
+const WORK_SLOW_KINDS = ['REFRESH_ARCHIVE_MAP', 'RUN_TOPIC_SURVEY', 'RUN_WAVE_CONFERENCE']
 const SLOW_KINDS = [...CONTROL_SLOW_KINDS, ...WORK_SLOW_KINDS]
 const FAST_KINDS = [
   'NOTIFY_CHIEF', 'CANCEL_NODE_SESSION', 'NOTIFY_POLICY_CHANGED',
@@ -166,37 +166,33 @@ export async function deliverBranchNote({ host, bridge, workspaceRoot, runningSe
   if (!queued?.ok) throw new Error(queued?.error || '便签入队失败')
 }
 
-/** `REFRESH_ARCHIVE_MAP`：拉起一次无状态 `library_chronicler` 会话，针对 `target_id` 子题重算客观《馆藏生态地图》。 */
+/** `RUN_TOPIC_SURVEY` / `REFRESH_ARCHIVE_MAP`：双路径（按需专题 / 研讨会后汇流）拉起无状态 `library_chronicler` 发布独立专题综述 `SURVEY-###`。 */
 export async function runArchiveMapRefresh(spawnAndRunAgent, effect, payload = {}, { signal } = {}) {
   const targetId = String(payload.question_id || effect?.target_id || '').trim()
-  if (!targetId) throw new Error('REFRESH_ARCHIVE_MAP 缺少目标子题 target_id')
+  if (!targetId) throw new Error('RUN_TOPIC_SURVEY 缺少目标子题 target_id')
+  const surveyKind = String(payload.survey_kind || (payload.request_id ? 'ON_DEMAND_TOPIC' : 'POST_CONFERENCE_SYNTHESIS')).toUpperCase()
+  const topicSlug = String(payload.topic_slug || 'wave_overview').trim() || 'wave_overview'
   const trigger = String(payload.trigger_reason || payload.reason || 'WAVE_ADJUDICATED')
+  const confId = String(payload.conference_id || '').trim()
+  const reqId = String(payload.request_id || '').trim()
+  const focusMd = String(payload.focus_md || '').trim()
+  const confArg = confId ? `, conference_id="${confId}"` : ''
+  const reqArg = reqId ? `, request_id="${reqId}"` : ''
+  const labelPrefix = surveyKind === 'ON_DEMAND_TOPIC' ? `[按需专题综述:${topicSlug}]` : `[会后汇流综述:${topicSlug}]`
+  const focusHint = focusMd ? `本次按需专题焦点：${focusMd}。` : ''
   const result = await spawnAndRunAgent({
     role: 'library_chronicler',
     questionId: targetId,
-    uiLabel: `[馆藏生态地图] ${targetId}`,
+    uiLabel: `${labelPrefix} ${targetId}`,
     shortTransaction: true, archiveOnComplete: true, signal,
-    prompt: `请调用 get_chronicler_snapshot(question_id="${targetId}") 精读该子题三书架馆藏（在役 CORE L3 典藏架 / L2 跨树反例架 / R### 经典文献架）与学派演化树前沿，` +
-      `随后调用 publish_archive_map(question_id="${targetId}", trigger_reason="${trigger}", archive_map_md="...") 发布 <= 2000 字客观《馆藏生态地图》：` +
-      '只陈述已证事实、适用边界、反例与明确缺口，逐条标注条目编号（L3-### / L2-### / R###），不评价路线优劣、不向探索者下达路线指令、不做排名。',
+    prompt: `请先调用 get_chronicler_snapshot(question_id="${targetId}"${confArg}) 获取已发布专题综述目录、待办按需请求、本波 Delta、全量无截断紧凑索引与外藏 [R###] 覆盖度矩阵；${focusHint}` +
+      `随后按需调用 read_chronicler_items(question_id="${targetId}", kind="L3"|"L2"|"R"|"SURVEY"|"POSTS", ids=[...]) 分批精读关键条目全文。` +
+      `最后调用 publish_topic_survey(question_id="${targetId}", topic_slug="${topicSlug}", survey_kind="${surveyKind}", title="...", one_line_summary="...", body_md="...", cited_entry_ids=[...]${confArg}${reqArg}, trigger_reason="${trigger}") 发布本篇独立专题综述（倡导 1500–8000 字，宽松熔断 24000 字；同子题允许并存多篇不同专题，互不覆盖；标题与一句话摘要将自动进入图书馆轻索引）：` +
+      '清晰呈现已确立定理/构造底座、跨学派机理对比与 L2 证伪禁区、外藏 [R###] 覆盖度与未探空白矿脉；逐条标注真实条目编号，严守纯客观测绘、零路线指令。',
   })
   const published = (result?.turnSignals || []).some(
-    ({ toolName, receipt }) => toolName === 'publish_archive_map' && receipt?.ok !== false,
+    ({ toolName, receipt }) => (toolName === 'publish_topic_survey' || toolName === 'publish_archive_map') && receipt?.ok !== false,
   )
-  if (!published) throw new Error(`馆藏生态地图 ${targetId} 会话结束时未调用 publish_archive_map`)
-  return { externalHandleId: result?.sessionId || `gw-chron-${targetId}` }
-}
-
-export async function runInternalSurvey(spawnAndRunAgent, effect, { survey_req_id: surveyId }, { signal }) {
-  if (effect.survey_status === 'FULFILLED') return
-  const result = await spawnAndRunAgent({
-    role: 'library_chronicler', questionId: effect.target_id,
-    uiLabel: `[院内专题综述] ${effect.target_id} ${surveyId}`,
-    shortTransaction: true, archiveOnComplete: true, signal,
-    prompt: `请调用 get_internal_survey_task(survey_req_id="${surveyId}")，按需用 get_chronicler_snapshot 精读。只综合证据、逐段标明编号、保留适用条件、不替探索者下达路线指令，调用 publish_internal_survey_report 发布 200–4000 字报告。`,
-  })
-  if (!result.turnSignals.some(({ toolName, receipt }) => toolName === 'publish_internal_survey_report' && receipt.ok)) {
-    throw new Error(`专题综述 ${surveyId} 会话结束时未提交报告`)
-  }
-  return { externalHandleId: result.sessionId }
+  if (!published) throw new Error(`专题综述 ${targetId}/${topicSlug} 会话结束时未调用 publish_topic_survey`)
+  return { externalHandleId: result?.sessionId || `gw-chron-${targetId}-${topicSlug}` }
 }

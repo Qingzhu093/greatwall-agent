@@ -249,7 +249,7 @@ test('v0.3-6: WaveConferenceRunner 四拍圆桌（封存伴随零写权唤醒 Ro
     chair_session_id: 'gw-chair-wc_q1_1',
   })
   assert.equal(res1.advanced, true)
-  assert.equal(res1.nextExpectedStatus, 'ROUND_2_PEER_REPLIES')
+  assert.equal(res1.nextExpectedStatus, 'FREE_DISCUSSION')
 
   const compCalls = trace.filter((x) => x.role === 'lineage_companion')
   assert.equal(compCalls.length, 2, 'Round 1 应唤醒 2 名参会封存伴随')
@@ -290,7 +290,7 @@ test('v0.3-6: WaveConferenceRunner 四拍圆桌（封存伴随零写权唤醒 Ro
   })
   assert.equal(resFu.nextExpectedStatus, 'CHAIR_MODERATION')
   assert.equal(trace.length, 1)
-  assert.equal(trace[0].sessionId, 'gw-comp-node_a-wc_q1_1')
+  assert.equal(trace[0].sessionId, 'gw-comp-node_a')
 
   // 第 4 拍：原地 resume 同一主席会话签发三段式《研讨会公报》并归档
   trace.length = 0
@@ -473,8 +473,8 @@ test('v0.4-10: 全部 8 份角色 System Prompt 具备科学品味宪章与工�
     const fp = path.join(agentsDir, `${role}.md`)
     assert.equal(fs.existsSync(fp), true, `缺失角色提示词: ${role}.md`)
     const text = fs.readFileSync(fp, 'utf8')
-    assert.ok(text.includes('第一部分'), `${role}.md 必须包含第一部分科学品味与认识论宪章`)
-    assert.ok(text.includes('第二部分'), `${role}.md 必须包含第二部分工具契约速查`)
+    assert.ok(text.includes('第一部分') || text.includes('## 一、'), `${role}.md 必须包含第一部分/## 一、科学品味与认识论宪章`)
+    assert.ok(text.includes('第二部分') || text.includes('## 二、'), `${role}.md 必须包含第二部分/## 二、工具契约速查`)
     for (const toolName of ROLE_MCP_TOOLS[role] || []) {
       assert.ok(text.includes(toolName), `${role}.md 缺少授权工具说明: ${toolName}`)
     }

@@ -333,6 +333,23 @@ def tool_chief_read(conn: sqlite3.Connection, caller_role: str, session_id: str,
     elif len(parts) == 3 and parts[0] == "node" and parts[2] == "transcript":
         node = _active_node(conn, parts[1])
         return {"ok": True, "data": {"resource": resource, "session_id": f"gw-exp-{node['node_id']}"}}
+    elif len(parts) == 2 and parts[0] in ("archive_map", "survey"):
+        if parts[0] == "survey" and parts[1].upper().startswith("SURVEY-"):
+            row = conn.execute(
+                "SELECT body_md AS content FROM library_surveys WHERE survey_id=?",
+                (parts[1].upper(),),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT body_md AS content FROM library_surveys WHERE question_id=? AND status='ACTIVE' ORDER BY created_at DESC LIMIT 1",
+                (parts[1],),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT archive_map_md AS content FROM subproblem_archive_maps WHERE question_id=? ORDER BY revision DESC LIMIT 1",
+                    (parts[1],),
+                ).fetchone()
+        text = str(row["content"] or "") if row else None
     elif len(parts) == 3 and (parts[0], parts[2]) in _TEXT_QUERIES:
         row = conn.execute(_TEXT_QUERIES[parts[0], parts[2]], (parts[1],)).fetchone()
         text = str(row["content"] or "") if row else None

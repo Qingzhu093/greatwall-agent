@@ -6,6 +6,9 @@ from copy import deepcopy
 from typing import Any
 
 from .db.enums import (
+    ALLOWED_ADAPTER_TYPES,
+    ALLOWED_AUTHORITY_LEVELS,
+    ALLOWED_CANDIDATE_TIERS,
     ALLOWED_CONFERENCE_SPEECH_ACTS,
     ALLOWED_CONVERGENCE_MODES,
     ALLOWED_HOLIDAY_OUTCOMES,
@@ -14,7 +17,12 @@ from .db.enums import (
     ALLOWED_LIBRARY_DETAIL_LEVELS,
     ALLOWED_MODERATE_DECISIONS,
     ALLOWED_PULL_LINEAGE_MODES,
+    ALLOWED_SOURCE_ORIGINS,
+    ALLOWED_SURVEY_KINDS,
+    ALLOWED_TOOL_KINDS,
     ALLOWED_TREE_NEXT_ACTIONS,
+    ALLOWED_TRIAGE_VERDICTS,
+    ALLOWED_VERIFY_VERDICTS,
 )
 from .db_schema import (
     ALLOWED_CLAIMED_EDGE_TYPES,
@@ -149,30 +157,33 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "job_id": {"description": "仅 heavy 幂等取回时传入先前 job_id，首次传 null。"},
     },
     "get_library_overview": {
-        "node_id": {"description": "explorer / lineage_companion 调用必填；conference_chair 调用可留空。"},
+        "node_id": {"description": "explorer / lineage_companion 调用必填；conference_chair / library_verifier 调用可留空。"},
+        "review_id": {"description": "library_verifier Stage 1 或 Stage 2 绑定审稿单号（宿主自动注入；Stage 2 物理剥离作者/学派血统）。"},
         "conference_id": {"description": "conference_chair 或参会态伴随传入当前 conference_id。"},
-    },
-    "query_library_catalog": {
         "scope": {
-            "enum": ["EXTERNAL_R", "INTERNAL_L3", "INTERNAL_L2", "AVOIDANCE_RADAR", "ALL"],
-            "description": "检索范围（0–37% 自动允许 EXTERNAL_R；37%+ 解锁全馆三书架）。",
+            "enum": ["ALL", "EXTERNAL_R", "INTERNAL_L3", "INTERNAL_L2", "SURVEYS", "INSTRUMENTS"],
+            "description": "索引范围：默认 ALL 返回全馆首屏轻索引；超首屏翻页时传单书架名称。",
         },
-        "keyword": {"description": "FTS5 中英文关键词（空串返回全部）。"},
-        "node_id": {"description": "explorer / lineage_companion 调用必填；conference_chair 调用可留空。"},
-        "conference_id": {"description": "conference_chair 或参会伴随传入当前 conference_id。"},
-        "include_superseded": {"description": "是否同时展示已被新成果折叠取代的 SUPERSEDED L3 条目（默认 false）。"},
+        "include_superseded": {"description": "是否展开已被新版取代的 SUPERSEDED 历史 L3 条目（默认 false）。"},
+        "filter_text": {"description": "可选：中英/数学公式多词子串相关性筛选词（馆藏很少时留空直接读目录即可）。"},
+        "offset": {"description": "可选：单书架超首屏翻页偏移量（默认 0）。"},
     },
     "get_library_entry": {
-        "entry_id": {"description": "条目编号（R### / L3-### / L2-### 或 INST:<instrument_id>）。"},
+        "entry_id": {"description": "条目编号（R### / L3-### / L2-### / SURVEY-### 或 INST:<instrument_id>）。"},
         "node_id": {"description": "explorer / lineage_companion 调用必填；conference_chair / library_verifier 可留空。"},
-        "review_id": {"description": "library_verifier Stage 2 横审查重绑定单号。"},
+        "review_id": {"description": "library_verifier Stage 1 或 Stage 2 绑定单号（Stage 2 自动脱敏剥离作者与学派血统）。"},
         "conference_id": {"description": "conference_chair 查卷或参会态伴随传入当前 conference_id。"},
         "detail_level": {
             "enum": ["", *sorted(ALLOWED_LIBRARY_DETAIL_LEVELS)],
-            "description": "详情粒度：'summary_and_api'（<3KB 摘要+成立域+CAPSULE_API.md+文件表，挂载时默认启用）| 'full'（完整正文）。",
+            "description": "详情粒度：'summary_and_api'（<3.6KB 摘要+成立域+CAPSULE_API.md+文件表，挂载时默认启用）| 'full'（完整正文）。",
         },
         "attachment_rel_path": {"description": "可选：按相对路径单读该 L3 胶囊内的附件源码或数据（如 appendix/solver.py）。"},
         "mount_to_worktree": {"description": "可选：explorer 设为 true 将该 L3 胶囊只读挂载至 .greatwall_library/<entry_id>/。"},
+    },
+    "request_topic_survey": {
+        "topic_slug": {"description": "专题短标识（如 geometry_bounds / spectral_gap），同子题不同专题多篇并存互不覆盖。"},
+        "focus_md": {"minLength": 10, "description": "本次按需专题综述希望客观梳理或对比的科学子问题与关注焦点。"},
+        "seed_entry_ids": {"description": "可选：建议重点精读的种子馆藏/外藏编号列表（如 ['L3-001', 'R002']）。"},
     },
     "pull_lineage": {
         "mode": {
@@ -195,23 +206,22 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     "save_spawn_guidance": {
         "focus_guidance_md": {
             "minLength": 10,
-            "maxLength": 600,
-            "description": "开局战略聚焦寄语（10–600 字：点明本代核心科学问题与本学派正交思想边界，严禁凑字数流水账）。",
+            "maxLength": 1800,
+            "description": "开局战略聚焦寄语（倡导 10–600 字，内核宽松熔断 1800 字：点明本代核心科学问题与本学派正交思想边界）。",
         },
         "claimed_lead_id": {"description": "可选：确认本节点预认领的 tree_frontier_leads.lead_id。"},
         "active_claim_md": {"description": "可选：本节点的在途探索焦点声明（向同树兄弟铲子公示防撞车）。"},
         "pinned_axioms": {"description": "可选：更新本学派树 <=5 条置顶公理（本树实验已确立的底层不变量与边界铁律）。"},
     },
     "record_reflection_and_unlock_pull": {
-        "holiday_prompt_id": {"minimum": 1, "maximum": 28, "description": "可选兼容参数，默认 null。"},
         "turns": {
             "minItems": 1,
             "maxItems": 2,
             "items": {
                 "type": "object",
                 "properties": {
-                    "question": {"type": "string", "maxLength": 500},
-                    "answer": {"type": "string", "maxLength": 500},
+                    "question": {"type": "string", "maxLength": 4000},
+                    "answer": {"type": "string", "maxLength": 4000},
                 },
                 "required": ["question", "answer"],
             },
@@ -221,8 +231,8 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     "submit_node_handoff": {
         "about_md": {
             "minLength": 15,
-            "maxLength": 160,
-            "description": "必填（15–160 字）：节点微仓库完整一句话定位与核心结论（展示在多叉演化树图上，绝不截断）。",
+            "maxLength": 400,
+            "description": "必填（倡导 15–160 字，内核宽松熔断 400 字）：节点微仓库完整一句话定位与核心结论（内核自动同步回填轻量徽章摘要）。",
         },
         "topics": {
             "minItems": 1,
@@ -230,12 +240,8 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
             "description": "必填（推荐 2–4 个）：具体底层数学/科学机制标签（严禁填写泛化空词 'general'）。",
         },
         "readme_md": {
-            "maxLength": 3000,
-            "description": "必填（常规交班 150–3000 字）：自然学术散文撰写的节点微仓库 README（阐述研究动机、核心推导/构造或实验发现、精确成立/失效边界）。",
-        },
-        "headline_summary": {
-            "maxLength": 80,
-            "description": "可选（<=80 字）：精炼关键进展徽章摘要（若有重要发现但暂未凑齐送审，在树图显示为 [📌 ...]）。",
+            "maxLength": 9000,
+            "description": "必填（倡导 300–3000 字，内核宽松熔断 9000 字）：自然学术散文撰写的节点微仓库 README。",
         },
         "evidence_grade": {"enum": sorted(ALLOWED_EVIDENCE_GRADES)},
         "pinned_axioms": {"description": "可选：更新本学派树 <=5 条置顶公理。"},
@@ -287,8 +293,8 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "acknowledged_review_ids": {"description": "本班已消化的历史审稿单 review_id 列表。"},
     },
     "submit_conference_statement": {
-        "round_no": {"minimum": 1, "maximum": 6, "description": "1=背靠背独立学派立论，2=横向盲点交锋与交叉授粉，3–5=主席焦点追辩。"},
-        "statement_md": {"minLength": 20, "maxLength": 6000, "description": "本轮学术研讨发言正文（20–6000 字）。"},
+        "round_no": {"minimum": 1, "maximum": 6, "description": "1=背靠背独立学派立论，2=横向盲点交锋与交叉授粉，3–5=自由讨论或主席焦点追辩。"},
+        "statement_md": {"minLength": 20, "maxLength": 12000, "description": "本轮学术研讨发言正文（倡导 <=4000 字，内核宽松熔断 12000 字）。"},
         "speech_act": {"enum": sorted(ALLOWED_CONFERENCE_SPEECH_ACTS), "description": "发言类型动作枚举。"},
         "unverified_ideas": {"description": "微观探索中浮现但尚未及验证的高潜构想清单。"},
         "target_node_ids": {"description": "点名交锋或拟议嫁接的参会代表节点 ID 列表。"},
@@ -297,11 +303,11 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     "moderate_conference_round": {
         "decision": {
             "enum": sorted(ALLOWED_MODERATE_DECISIONS),
-            "description": "主持调度决策：CONTINUE_DEBATE（点名 1–3 名代表正面交锋，<=3 轮）| CONVERGE_TO_COMMUNIQUE（收敛签发公报）。",
+            "description": "主持调度决策：CONTINUE_DEBATE（1–3 组独立战略焦点 focus_topics 点穴追辩，上限 2 轮）| CONVERGE_TO_COMMUNIQUE（收敛签发公报）。",
         },
-        "target_node_ids": {"description": "CONTINUE_DEBATE 时必填：点名追问的 1–3 名参会节点 ID。"},
-        "focus_md": {"description": "CONTINUE_DEBATE 时必填：单一具体关键科学争议质询。"},
-        "minutes_md": {"description": "CONVERGE_TO_COMMUNIQUE 时必填（>=20 字）：交锋纪要与共识/分歧汇总。"},
+        "target_node_ids": {"description": "单焦点兼容字段：点名追问的 1–3 名参会节点 ID（多焦点请优先传 focus_topics）。"},
+        "focus_md": {"description": "单焦点兼容字段：具体关键科学争议质询（多焦点请优先传 focus_topics）。"},
+        "minutes_md": {"description": "CONVERGE_TO_COMMUNIQUE 时必填（>=30 字）：交锋纪要与共识/分歧汇总。"},
     },
     "publish_external_literature_card": {
         "outcome": {"enum": sorted(ALLOWED_SURVEY_OUTCOMES)},
@@ -309,15 +315,20 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "support_scope": {"enum": [*sorted(ALLOWED_SUPPORT_SCOPES), None]},
         "abstract_md": {"minLength": 60, "maxLength": 1500, "description": "文献高密度核心摘要（60–1500 字）。"},
     },
-    "publish_archive_map": {
-        "archive_map_md": {
+    "publish_topic_survey": {
+        "topic_slug": {"description": "专题标识短语（如 wave_overview / geometry_bounds）；不同专题多篇并存互不覆盖，同专题迭代递增版本号。"},
+        "survey_kind": {"enum": sorted(ALLOWED_SURVEY_KINDS), "description": "综述产出路径：ON_DEMAND_TOPIC（按需专题）| POST_CONFERENCE_SYNTHESIS（会后汇流）。"},
+        "title": {"minLength": 4, "maxLength": 120, "description": "专题综述标题（将自动展示于图书馆轻索引）。"},
+        "one_line_summary": {"maxLength": 200, "description": "一句话高信噪比摘要（将自动展示于图书馆轻索引，便于研究者决定是否按需精读）。"},
+        "body_md": {
             "minLength": 80,
-            "maxLength": 2500,
-            "description": "80–2500 字客观《馆藏生态地图》单正文（综合共性结构、已证阶梯、带前提的证伪边界与开放空白区，禁下路线指令）。",
+            "maxLength": 24000,
+            "description": "独立专题综述正文（倡导 1500–8000 字，内核宽松熔断 24000 字；纯客观测绘，严禁下达路线指令）。",
         },
-        "cited_entry_ids": {"description": "正文引用的在役 L3、L2 或 R### 条目编号列表。"},
-        "trigger_reason": {"description": "触发原因标识（如 REFRESH_ARCHIVE_MAP / PRE_CONFERENCE）。"},
-        "conference_id": {"description": "可选：关联的研讨会 ID，自动写回 wave_conferences.linked_archive_map_id。"},
+        "cited_entry_ids": {"description": "正文引用的在役 L3 / L2 / R### / SURVEY-### 条目编号列表。"},
+        "conference_id": {"description": "可选：关联的研讨会 ID，自动写回 wave_conferences.linked_survey_id。"},
+        "request_id": {"description": "可选：关联的按需专题综述请求单 req_id，自动核销该请求。"},
+        "trigger_reason": {"description": "触发原因标识（如 RUN_TOPIC_SURVEY / ON_DEMAND_TOPIC_REQUEST / WAVE_ADJUDICATED）。"},
     },
     "export_stage3_final_delivery": {
         "delivery_mode": {"enum": sorted(ALLOWED_DELIVERY_MODES)},
@@ -328,8 +339,16 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "node_takeaways": {"description": "按参会 node_id 映射的关键学术反馈。"},
         "actions": {
             "description": (
-                "《研讨会公报》第三段 8 类标准组合治理动作：SET_TREE_SLOTS | PRUNE_BRANCH_TIP | ARCHIVE_FAMILY | "
-                "OPEN_NEW_TREE | SPAWN_SYNTHESIS | DISCRIMINATOR | CONVERGE_SUBPROBLEM | PAUSE_FOR_HUMAN。"
+                "《研讨会公报》第三段 9 类标准组合治理动作数组（每项用 type 指定动作类型）："
+                "SET_TREE_SLOTS(family_id, slot_quota) | "
+                "PRUNE_BRANCH_TIP(node_id, reason, cancel_gap_ids?) | "
+                "ARCHIVE_FAMILY(family_id, reason, salvage_audit?, salvage_node_ids?) | "
+                "OPEN_NEW_TREE(mechanism_signature, orthogonal_contrast, slot_quota?, seed_goal_md?, requires?) | "
+                "SPAWN_SYNTHESIS(primary_node_id, secondary_node_id, synthesis_goal_md, borrowed_slot_from?, target_family_id?, slot_quota?, requires?) | "
+                "DISCRIMINATOR(description, target_node_ids?, instrument_id?) | "
+                "MANAGE_LEMMA_GAP(op='CREATE'|'PROMOTE_LOAD_BEARING'|'DEMOTE_NON_BLOCKING'|'CANCEL', gap_id|gap_ids 或 CREATE 时 formal_statement_md + gap_tier) | "
+                "CONVERGE_SUBPROBLEM(mode, summary_md, composite_entry_ids?) | "
+                "PAUSE_FOR_HUMAN(reason，AUTOPILOT 下禁用)。"
             ),
             "items": {
                 "type": "object",
@@ -348,10 +367,32 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
                     "primary_node_id": {"type": "string"},
                     "secondary_node_id": {"type": "string"},
                     "synthesis_goal_md": {"type": "string"},
+                    "target_family_id": {"type": "string", "description": "SPAWN_SYNTHESIS 可选目标合体学派 ID。"},
+                    "borrowed_slot_from": {"type": "string", "description": "SPAWN_SYNTHESIS 借调槽位的休耕母树 family_id（合体失败可原路退槽）。"},
+                    "requires": {"type": "array", "items": {"type": "string"}, "description": "前置条件数组（仅允许 L3-### 或 OBS:<instrument_id>:PASS）。"},
+                    "op": {
+                        "type": "string",
+                        "enum": ["CREATE", "PROMOTE_LOAD_BEARING", "DEMOTE_NON_BLOCKING", "CANCEL"],
+                        "description": "MANAGE_LEMMA_GAP 必填子操作类型。",
+                    },
+                    "gap_id": {"type": "string", "description": "MANAGE_LEMMA_GAP(PROMOTE/DEMOTE/CANCEL) 目标单条悬赏 ID（如 gap_005）。"},
+                    "gap_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "MANAGE_LEMMA_GAP(PROMOTE/DEMOTE/CANCEL) 批量目标悬赏 ID 数组（可选替代 gap_id）。",
+                    },
+                    "formal_statement_md": {"type": "string", "description": "MANAGE_LEMMA_GAP(CREATE) 必填（>=12 字）：悬赏正式陈述。"},
+                    "verification_spec_md": {"type": "string", "description": "MANAGE_LEMMA_GAP(CREATE) 可选：核验标准说明。"},
+                    "gap_tier": {
+                        "type": "string",
+                        "enum": ["LOAD_BEARING", "NON_BLOCKING"],
+                        "description": "MANAGE_LEMMA_GAP(CREATE) 悬赏层级，默认 LOAD_BEARING。",
+                    },
                     "question_id": {"type": "string"},
                     "description": {"type": "string"},
                     "probe_requirement_md": {"type": "string"},
                     "instrument_id": {"type": "string"},
+                    "target_node_ids": {"type": "array", "items": {"type": "string"}, "description": "DISCRIMINATOR 关联的节点 ID 列表。"},
                     "mode": {"type": "string", "enum": sorted(ALLOWED_CONVERGENCE_MODES)},
                     "convergence_mode": {"type": "string"},
                     "composite_entry_ids": {"type": "array", "items": {"type": "string"}},
@@ -368,21 +409,39 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "testable_hypothesis_md": {"minLength": 30, "maxLength": 500, "description": "可证伪的新科学假说。"},
         "falsification_experiment_md": {"minLength": 30, "maxLength": 500, "description": "最小证伪判别实验方案。"},
     },
-    "request_internal_survey": {
-        "query_md": {"minLength": 10, "maxLength": 1500, "description": "院内专题检索问题。"},
-        "focus_scope": {"enum": sorted(ALLOWED_INTERNAL_SURVEY_SCOPES), "description": "限当前子题或跨子题。"},
-    },
-    "publish_internal_survey_report": {
-        "report_md": {"minLength": 200, "maxLength": 16000, "description": "200–16000 字客观院内专题综述。"},
-        "cited_entry_ids": {"description": "正文引用的 L3、L2 或 R### 编号。"},
-        "cited_obs_ids": {"description": "正文引用的有效正式观测编号。"},
-    },
     "upgrade_instrument_with_calibration": {
         "resolved_ticket_ids": {"description": "本次升版明确修复的 OPEN 工单编号（STAGE2_EVOLVE 健康主仪器升版须绑真实故障或漏洞工单）。"},
         "upgrade_summary_md": {"description": "修复与校准回归说明。"},
     },
-    "submit_stage1_blind_ledger": {
-        "rigor_score": {"minimum": 1, "maximum": 10, "description": "阶段一锁定的严密性分（1–10）；PASS 或 PARTIAL_PASS 须 >=7。"},
+    "get_triage_manuscript_and_peers": {
+        "paper_offset": {"minimum": 0, "description": "正文分页字符偏移（默认 0；长稿翻页时传 next_paper_offset）。"},
+        "paper_limit": {"minimum": 1000, "maximum": 16000, "description": "单页最多返回正文字符数（硬上限 16000，确保单次回执 <28KB 防 Spill）。"},
+    },
+    "submit_stage1_triage_decision": {
+        "triage_verdict": {
+            "enum": sorted(ALLOWED_TRIAGE_VERDICTS),
+            "description": "Stage 1 编辑部价值横评裁决：PASS_TO_VERIFY | REJECT_DUPLICATE | REJECT_LOW_VALUE。",
+        },
+        "novelty_score": {"minimum": 1, "maximum": 10, "description": "原创性 1–10（Assume-True 价值假设下穿透新造词汇评估机制增量）。"},
+        "significance_score": {"minimum": 1, "maximum": 10, "description": "原题因果相关性与决策改变级价值 1–10（脱离原题的元审计一律 <=4）。"},
+        "candidate_tier": {
+            "enum": ["", *sorted(ALLOWED_CANDIDATE_TIERS)],
+            "description": "PASS_TO_VERIFY 时必填：CORE_L3（须 N>=7 或 S>=7 且 S>=5）| TREE_VERIFIED（N<=6 且 S<=6，同样进 Stage 2 独立盲审）。",
+        },
+        "claims_to_verify": {
+            "minItems": 1,
+            "maxItems": 3,
+            "description": "PASS_TO_VERIFY 时必填（1–3 条精确可证伪核心待验主张，交 Stage 2 盲化红队定向复验）。",
+        },
+        "triage_rationale_md": {"minLength": 10, "description": "编辑部价值横评依据（>=10 字）。"},
+        "duplicate_of_entry_id": {"description": "REJECT_DUPLICATE 时必填：撞车的在役 CORE L3 条目编号。"},
+    },
+    "submit_stage2_verify_verdict": {
+        "verify_verdict": {
+            "enum": [*sorted(ALLOWED_VERIFY_VERDICTS), "ACCEPT", "REVISE"],
+            "description": "Stage 2 盲化红队实证终裁：VERIFIED_FULL | VERIFIED_NARROWED | NEEDS_CRITICAL_FIX | REFUTED（Stage 3 终核仅接受 VERIFIED_FULL 或 NEEDS_CRITICAL_FIX）。",
+        },
+        "rigor_score": {"minimum": 1, "maximum": 10, "description": "红队独立复验严谨度分（VERIFIED_FULL: 7–10; VERIFIED_NARROWED: 6–10; NEEDS_CRITICAL_FIX: 4–6; REFUTED: 1–4）。"},
         "ledger_items": {
             "minItems": 1,
             "items": {
@@ -396,27 +455,21 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
                 "required": ["claim", "evidence_location_and_quote"],
             },
         },
-        "stage1_verdict": {
-            "enum": sorted(ALLOWED_STAGE1_VERDICTS),
-            "description": "Stage 1 四出口裁决：PASS | PARTIAL_PASS | REVISE | REFUTED。",
+        "narrowed_scope_still_substantive": {"description": "VERIFIED_NARROWED 专用：剥离越界后核心发现是否仍具实质突破性（false 则自动降级 VERIFIED_IN_TREE）。"},
+        "salvage_assessment_md": {"description": "REFUTED 时必填（>=10 字）：显式说明废稿中是否存在可独立打捞的局部定理/构造（若有须先调 propose_salvaged_lemma）。"},
+        "revision_requests": {
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {"type": "string", "maxLength": 1000},
+            "description": "NEEDS_CRITICAL_FIX 时必填（硬限 1–3 条致命硬伤，每条倡导 <=300 字、宽松熔断 1000 字）。",
         },
-    },
-    "submit_stage2_unblind_verdict": {
-        "novelty_score": {"minimum": 1, "maximum": 10, "description": "原创性 1–10（穿透新造词汇审视底层机制增量）。"},
-        "significance_score": {"minimum": 1, "maximum": 10, "description": "决策改变级学术价值 1–10（其他学派读后是否会改变研究决策或站上新阶梯）。"},
         "reviewer_comment_md": {"description": "公开审稿评语（入 CORE L3 固化为 PEER_REVIEW.md；VERIFIED_IN_TREE 回写源节点 verifier_receipt_md）。"},
-        "confirmed_citations": {"description": "确认实存的馆藏或外藏引用编号。"},
+        "confirmed_citations": {"description": "可选：经脱敏查阅中央馆藏/外藏核实成立的引用 ID（如 L3-### / R###），留空则自动承接原稿实存引用；严禁填入实验观测编号 Obs-###。"},
         "is_equivalent_reduction": {"description": "若本稿仅停留在等价未证难题归约则设为 true（禁标 FULL_GOAL）。"},
-        "final_verdict": {
-            "enum": sorted(ALLOWED_FINAL_VERDICTS),
-            "description": "Stage 2 终判：ACCEPT | ACCEPT_NARROWED | VERIFIED_IN_TREE | REVISE | REFUTED | REJECT_DUPLICATE。",
-        },
         "l3_entry_kind": {"enum": [*sorted(ALLOWED_L3_ENTRY_KINDS), None]},
         "goal_coverage": {"enum": [*sorted(ALLOWED_GOAL_COVERAGES), None]},
-        "entry_tier": {"enum": ["CORE", None], "description": "入驻中央典藏时固定为 CORE。"},
         "updates_baseline": {"description": "是否显著刷新当前子题最佳基准或主定理界。"},
-        "record_refuted_scope_to_l2": {"description": "VERIFIED_IN_TREE 时，若越界失灵区间属跨学派易踩普遍反例，设为 true 同步提取 1 条 [L2]。"},
-        "duplicate_of_entry_id": {"description": "REJECT_DUPLICATE 时明确指明撞车的在役 CORE L3 条目编号。"},
+        "record_refuted_scope_to_l2": {"description": "VERIFIED_NARROWED 时，若越界失灵区间属跨学派易踩反例，设为 true 同步沉淀 1 条 [L2]。"},
         "edge_type_overrides": {
             "description": f"按引用 ID 升级承重前提边类型，合法值 {sorted(ALLOWED_CLAIMED_EDGE_TYPES)}。",
         },
@@ -426,7 +479,11 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "scope_notes_md": {"description": "精确适用前提与边界条件说明。"},
     },
     "register_question_instrument": {
-        "instrument_role": {"enum": sorted(ALLOWED_INSTRUMENT_ROLES)},
+        "instrument_role": {"enum": ["", *sorted(ALLOWED_INSTRUMENT_ROLES)], "description": "兼容历史角色枚举（可与 tool_kind 二选一）。"},
+        "tool_kind": {"enum": ["", *sorted(ALLOWED_TOOL_KINDS)], "description": "科学功能形态：ENV | ANALYZER | VERIFIER | TOOLKIT。"},
+        "adapter_type": {"enum": sorted(ALLOWED_ADAPTER_TYPES), "description": "执行载体类型（默认 python_eval）。"},
+        "source_origin": {"enum": sorted(ALLOWED_SOURCE_ORIGINS), "description": "工具来源归属（默认 WORKS_BUILT）。"},
+        "authority_level": {"enum": sorted(ALLOWED_AUTHORITY_LEVELS), "description": "验收权威层级（默认 RESEARCH_TOOL；仅 Parse 0 显式指定官方尺时为 BENCHMARK_GATE）。"},
     },
     "resolve_works_ticket": {
         "resolution": {"enum": sorted(ALLOWED_TICKET_RESOLUTIONS)},
@@ -435,7 +492,7 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
 
 
 def enrich_tool_definitions(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """为全量 46 个窄工具 JSON Schema 统一注入中文说明、权威枚举与内嵌对象结构。"""
+    """为全量 43 个窄工具 JSON Schema 统一注入中文说明、权威枚举与内嵌对象结构。"""
     enriched: list[dict[str, Any]] = []
     for tool in tools:
         t = deepcopy(tool)

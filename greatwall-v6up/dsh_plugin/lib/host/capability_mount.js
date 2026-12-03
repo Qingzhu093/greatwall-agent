@@ -10,6 +10,7 @@ import { installLiveClockObservers, registerScopedMcpTools } from '../clock_and_
 import { buildBlackboxTrajectorySummary } from '../blackbox_projection.js'
 
 const READONLY_NATIVE_TOOLS = new Set(['read', 'glob', 'grep'])
+const MOUNTED_AGENT_CTXS = new WeakSet()
 
 export function mountCapabilitiesOnAgentSession(
   hostDeps,
@@ -27,6 +28,7 @@ export function mountCapabilitiesOnAgentSession(
     extraContextProvider = null,
     onBeforeStep = null,
     allowedMcpOverride = null,
+    allowedNativeOverride = null,
     readonly = false,
     cleanupFns = [],
     turnSignals = [],
@@ -34,8 +36,15 @@ export function mountCapabilitiesOnAgentSession(
     sessionEpochId = 1,
   },
 ) {
+  if (agentCtx && typeof agentCtx === 'object') {
+    if (MOUNTED_AGENT_CTXS.has(agentCtx)) return
+    MOUNTED_AGENT_CTXS.add(agentCtx)
+    cleanupFns.push(() => { MOUNTED_AGENT_CTXS.delete(agentCtx) })
+  }
   const nativeTools = resolvePlatformAllowedTools(role, process.platform)
-  const allowNative = readonly ? nativeTools.filter((name) => READONLY_NATIVE_TOOLS.has(name)) : nativeTools
+  const allowNative = readonly
+    ? nativeTools.filter((name) => READONLY_NATIVE_TOOLS.has(name))
+    : (Array.isArray(allowedNativeOverride) ? allowedNativeOverride : nativeTools)
 
   const mcpToolNames = readonly
     ? []

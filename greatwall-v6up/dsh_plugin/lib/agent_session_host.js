@@ -12,6 +12,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { CANONICAL_ROLES, ROLE_EFFORT_MAP, formatNodeSessionTitle } from './prompts.js'
 import { ROLE_TO_PRESET } from './presets.js'
 import { syncLivePressureToDb } from './clock_and_turn_gap.js'
@@ -107,13 +108,18 @@ export class AgentSessionHost {
       if (ident.workspaceRoot && this._isCrossCwd(ident.workspaceRoot)) return
       const sessionEpochId = Number(ident.sessionEpochId ?? 1)
       const epoch = await this.readSessionEpoch()
+      if (this.hasSessionSetup(agent)) return
       const readonly = this._isSessionSettled(agent.session) || sessionEpochId !== epoch
+      const toolSchemas = readonly ? [] : await this.bridge.listTools()
+      if (this.hasSessionSetup(agent)) return
+      this._setupHandledAgentIds.add(agent.id)
+      if (agent.session?.id) this._setupHandledAgentIds.add(agent.session.id)
       this.mountCapabilitiesOnAgent(agent.ctx, agent, {
         role: ident.role,
         nodeId: ident.nodeId,
         cwd: ident.worktreeAbsPath || this.workspaceRoot,
         sandboxAbsPath: ident.sandboxAbsPath,
-        toolSchemas: readonly ? [] : await this.bridge.listTools(),
+        toolSchemas,
         readonly,
         sessionEpochId,
         taskContextText: readonly ? '该会话为只读档案。' : '',
@@ -122,7 +128,9 @@ export class AgentSessionHost {
   }
 
   hasSessionSetup(agent) {
+    if (!agent) return false
     return this._setupHandledAgentIds.has(agent.id)
+      || Boolean(agent.session?.id && this._setupHandledAgentIds.has(agent.session.id))
   }
 
   async readSessionEpoch() {
@@ -269,6 +277,7 @@ export class AgentSessionHost {
     agentCtx.effect?.(() => async () => {
       await Promise.allSettled(cleanupFns.splice(0).map(async (dispose) => dispose?.()))
       this._setupHandledAgentIds.delete(agent.id)
+      if (agent.session?.id) this._setupHandledAgentIds.delete(agent.session.id)
       this._sessionReadonlyFlags.delete(agent.id)
     }, 'greatwall:session-capabilities')
     return mountCapabilitiesOnAgentSession(
@@ -393,6 +402,32 @@ export class AgentSessionHost {
     } catch {}
   }
 
+  async _resolveRoleModelOverride(role) {
+    try {
+      const cfgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'core_python', 'config.json')
+      if (!fs.existsSync(cfgPath)) return null
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+      const map = parsed?.orchestration_and_eval?.role_model_overrides
+      const ov = map && typeof map === 'object' ? map[role] : null
+      if (!ov || typeof ov !== 'object') return null
+      const prov = String(ov.provider || '').trim()
+      const mod = String(ov.model || '').trim()
+      if (!prov || !mod) return null
+      const llmSvc = typeof this.ctx?.get === 'function' ? this.ctx.get('llm') : this.ctx?.llm
+      const catalog = typeof llmSvc?.listModels === 'function' ? await llmSvc.listModels().catch(() => null) : null
+      if (Array.isArray(catalog) && catalog.length > 0) {
+        const exists = catalog.some((m) => String(m?.provider || '') === prov && String(m?.id || m?.model || '') === mod)
+        if (!exists) {
+          this.telemetry?.recordEvent?.('role_model_override_skipped', { role, provider: prov, model: mod, reason: 'model_not_registered_in_profile' })
+          return null
+        }
+      }
+      return { provider: prov, model: mod, ...(ov.reasoningEffort ? { reasoningEffort: String(ov.reasoningEffort) } : {}) }
+    } catch {
+      return null
+    }
+  }
+
   /**
    * 优先通过 DSH RC5 原生 `ctx.agents.resume(sessionId)` 从磁盘恢复确定性会话；
    * 若会话尚未落盘或宿主无 `resume`，自动透明回退到 `spawnAndRunAgent`。
@@ -423,6 +458,7 @@ export class AgentSessionHost {
     extraContextProvider = null,
     onBeforeStep = null,
     allowedMcpOverride = null,
+    allowedNativeOverride = null,
     agentOptions = {},
     keepAliveAfterIdle = false,
     uiLabel = '',
@@ -442,7 +478,8 @@ export class AgentSessionHost {
     const effSid = sessionId || `gw_${role}_${crypto.randomUUID().slice(0, 8)}`
     const effWorktree = (role === 'explorer' || role === 'lineage_companion') && cwd ? path.resolve(cwd) : this.workspaceRoot
     const effSandbox = role === 'library_verifier' && sandboxAbsPath ? path.resolve(sandboxAbsPath) : ''
-    if (role === 'library_verifier' && !effSandbox) {
+    const isZeroNativeTriage = role === 'library_verifier' && Array.isArray(allowedNativeOverride) && allowedNativeOverride.length === 0
+    if (role === 'library_verifier' && !effSandbox && !isZeroNativeTriage) {
       throw new Error('BLIND_SANDBOX_REQUIRED: library_verifier 必须挂载独立空白盲审沙箱 sandboxAbsPath！')
     }
     const epochId = await this.readSessionEpoch()
@@ -452,7 +489,7 @@ export class AgentSessionHost {
     const toolSchemas = readonly ? [] : await this.bridge.listTools()
     // 裁决二 & 三：探索者与伴随的 header.cwd 归入主工作区根目录（确保显示在主工作区左侧栏且可直接点开历史伴随对话），
     // 创建后立刻通过 DSH 原生 workingDirectory.set(agent, effWorktree) 切入隔离 Worktree，并继续叠加沙箱 Guard 物理锁死！
-    const metaCwd = role === 'library_verifier' ? effSandbox : this.workspaceRoot
+    const metaCwd = (role === 'library_verifier' && effSandbox) ? effSandbox : this.workspaceRoot
 
     const sessionTitle = uiLabel || formatNodeSessionTitle(role, { questionId, branchId, nodeId })
     const turnSignals = []
@@ -461,7 +498,8 @@ export class AgentSessionHost {
     let liveHandleRef = null
     let thresholdCancelled = false
 
-    const mergedAgentOptions = { ...this.defaultAgentOptions, ...agentOptions }
+    const roleOverride = await this._resolveRoleModelOverride(role)
+    const mergedAgentOptions = { ...this.defaultAgentOptions, ...(roleOverride || {}), ...agentOptions }
     delete mergedAgentOptions.contextWindowTokens
     delete mergedAgentOptions.effectiveContextWindow
     const effEffort = await this._resolveSafeReasoningEffort(
@@ -485,7 +523,9 @@ export class AgentSessionHost {
     }
 
     const setupFn = async (agentCtx, agent) => {
+      this._setupHandledAgentIds.add(effSid)
       this._setupHandledAgentIds.add(agent.id)
+      if (agent.session?.id) this._setupHandledAgentIds.add(agent.session.id)
       const scopedPresets = (typeof agentCtx?.get === 'function' ? agentCtx.get('agentPresets') : null) || agentPresetsSvc
       if (resolvedPresetId && scopedPresets && typeof scopedPresets.mount === 'function') {
         await scopedPresets.mount(agentCtx, resolvedPresetId)
@@ -504,6 +544,7 @@ export class AgentSessionHost {
         extraContextProvider,
         onBeforeStep,
         allowedMcpOverride,
+        allowedNativeOverride,
         cleanupFns,
         turnSignals,
         onNativeThresholdHit: (ev) => {
@@ -515,7 +556,7 @@ export class AgentSessionHost {
           }
         },
       })
-      if (resolvedPresetId && !readonly) {
+      if (resolvedPresetId && !readonly && !Array.isArray(allowedNativeOverride)) {
         const mountedNames = (agentCtx.tools?.schemas?.(agent) || []).map((s) => s.name)
         assertRequiredNativeTools(role, mountedNames, process.platform)
       }
@@ -530,30 +571,39 @@ export class AgentSessionHost {
 
     let handle = null
     let resumedFromDisk = false
-    if (preferResume && typeof this.ctx.agents.resume === 'function') {
-      // 提前登记 setup 归属并解档已归档会话，防止 DSH 拦截已归档会话（turn/end: blocked）或被全局监听器误挂载只读档案
-      this._setupHandledAgentIds.add(effSid)
-      if (!readonly) await this.unarchiveSession(effSid)
-      try {
-        // DSH RC5 `ctx.agents.resume` 权威字段名为 `resumeSessionId`（同时保留 sessionId 兼容测试 mock）
-        const resumeOpts = {
-          resumeSessionId: effSid,
-          sessionId: effSid,
-          agentOptions: mergedAgentOptions,
-          signal: signal || undefined,
-          setup: setupFn,
-        }
-        handle = await this.ctx.agents.resume(resumeOpts)
-        resumedFromDisk = true
-      } catch (resumeErr) {
-        const msg = String(resumeErr?.message || resumeErr)
-        // 首次建会时磁盘尚无会话属预期常态（not found / enoent），静默回退 create；仅在异常恢复失败时记录遥测
-        this._setupHandledAgentIds.delete(effSid)
-        if (!/(?:not\s*found|enoent|does\s*not\s*exist|no\s*such|unknown session)/i.test(msg)) throw resumeErr
-      }
+    // 若自家进程内仍残留同 effSid 的旧写句柄，先强制 dispose 防止撞 DSH active write handle 锁
+    const staleEntry = this.liveSessions.get(effSid)
+    if (staleEntry?.handleDispose) {
+      await staleEntry.handleDispose('superseded_before_resume').catch(() => {})
     }
-    if (!handle) {
-      handle = await this.ctx.agents.create(commonOpts)
+    // 无论走 resume 还是 create，提前登记 effSid 阻止全局 agent/created 自动重挂监听器抢跑导致 prompt section 重复注册
+    this._setupHandledAgentIds.add(effSid)
+    try {
+      if (preferResume && typeof this.ctx.agents.resume === 'function') {
+        if (!readonly) await this.unarchiveSession(effSid)
+        try {
+          // DSH RC5 `ctx.agents.resume` 权威字段名为 `resumeSessionId`（同时保留 sessionId 兼容测试 mock）
+          const resumeOpts = {
+            resumeSessionId: effSid,
+            sessionId: effSid,
+            agentOptions: mergedAgentOptions,
+            signal: signal || undefined,
+            setup: setupFn,
+          }
+          handle = await this.ctx.agents.resume(resumeOpts)
+          resumedFromDisk = true
+        } catch (resumeErr) {
+          const msg = String(resumeErr?.message || resumeErr)
+          // 首次建会时磁盘尚无会话属预期常态（not found / enoent），静默回退 create（保留 effSid 占坑，防 create 时竞态重挂）
+          if (!/(?:not\s*found|enoent|does\s*not\s*exist|no\s*such|unknown session)/i.test(msg)) throw resumeErr
+        }
+      }
+      if (!handle) {
+        handle = await this.ctx.agents.create(commonOpts)
+      }
+    } catch (spawnErr) {
+      this._setupHandledAgentIds.delete(effSid)
+      throw spawnErr
     }
 
     liveHandleRef = handle
@@ -640,46 +690,55 @@ export class AgentSessionHost {
       handleDispose: disposeAll,
     })
 
-    if (prompt && !readonly) {
-      await this._runFollowupTurn(effSid, handle, prompt, signal, role)
-    }
+    try {
+      if (prompt && !readonly) {
+        await this._runFollowupTurn(effSid, handle, prompt, signal, role)
+      }
 
-    if (signal?.aborted) {
-      await disposeAll('aborted', { kind: 'aborted' })
-      const err = new Error('GREATWALL_RUN_ABORTED')
-      err.code = 'GREATWALL_RUN_ABORTED'
-      throw err
-    }
+      if (signal?.aborted) {
+        await disposeAll('aborted', { kind: 'aborted' })
+        const err = new Error('GREATWALL_RUN_ABORTED')
+        err.code = 'GREATWALL_RUN_ABORTED'
+        throw err
+      }
 
-    const turnEndReason = await this.inspectLastTurnEndReason(effSid, handle?.agent?.session)
-    this._recordContentRefusal(effSid, role, turnEndReason)
-    const isAbnormalEnd = Boolean(!thresholdCancelled && turnEndReason && (turnEndReason.kind === 'error' || turnEndReason.kind === 'aborted'))
-    thresholdCancelled = false
+      const turnEndReason = await this.inspectLastTurnEndReason(effSid, handle?.agent?.session)
+      this._recordContentRefusal(effSid, role, turnEndReason)
+      const isAbnormalEnd = Boolean(!thresholdCancelled && turnEndReason && (turnEndReason.kind === 'error' || turnEndReason.kind === 'aborted'))
+      thresholdCancelled = false
 
-    if (role === 'explorer' && nodeId) {
-      await syncLivePressureToDb(this.ctx, handle.agent, this.bridge, this.workspaceRoot, nodeId, this.effectiveContextWindow)
-    }
+      if (role === 'explorer' && nodeId) {
+        await syncLivePressureToDb(this.ctx, handle.agent, this.bridge, this.workspaceRoot, nodeId, this.effectiveContextWindow)
+      }
 
-    const blackboxSummary = role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, effSid, 4800, handle?.agent?.session) : ''
-    const lastAssistantText = await this._readLastAssistantText(effSid, handle?.agent?.session)
+      const blackboxSummary = role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, effSid, 4800, handle?.agent?.session) : ''
+      const lastAssistantText = await this._readLastAssistantText(effSid, handle?.agent?.session)
 
-    if (!keepAliveAfterIdle) {
-      await disposeAll(isAbnormalEnd ? 'interrupted_unclaimed' : 'completed', turnEndReason)
-    }
+      if (!keepAliveAfterIdle) {
+        await disposeAll(isAbnormalEnd ? 'interrupted_unclaimed' : 'completed', turnEndReason)
+      }
 
-    return {
-      sessionId: effSid,
-      role,
-      nodeId,
-      resumedFromDisk,
-      turnSignals,
-      nativeThresholds,
-      turnEndReason,
-      isAbnormalEnd: Boolean(isAbnormalEnd),
-      blackboxSummary,
-      lastAssistantText,
-      handle: keepAliveAfterIdle ? handle : null,
-      dispose: (st, rs, opts) => disposeAll(st, rs, opts),
+      return {
+        sessionId: effSid,
+        role,
+        nodeId,
+        resumedFromDisk,
+        turnSignals,
+        nativeThresholds,
+        turnEndReason,
+        isAbnormalEnd: Boolean(isAbnormalEnd),
+        blackboxSummary,
+        lastAssistantText,
+        handle: keepAliveAfterIdle ? handle : null,
+        dispose: (st, rs, opts) => disposeAll(st, rs, opts),
+      }
+    } catch (runErr) {
+      // 任何异常路径都必须释放 DSH active write handle，杜绝跨回合永久死锁
+      await disposeAll(
+        runErr?.code === 'GREATWALL_RUN_ABORTED' ? 'aborted' : 'error',
+        { kind: runErr?.code === 'GREATWALL_RUN_ABORTED' ? 'aborted' : 'error', error: { message: String(runErr?.message || runErr) } },
+      ).catch(() => {})
+      throw runErr
     }
   }
 

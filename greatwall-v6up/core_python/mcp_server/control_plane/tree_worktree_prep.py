@@ -104,8 +104,11 @@ def _copy_curated_clean_desktop(src_base: Path, wt_dir: Path, candidate_rel_path
                 except OSError:
                     pass
 
+    _EPHEMERAL_TASK_FILES = frozenset({"REVISION_TASK.md", "MERGE_BRIEF.md"})
     for child in sorted(src_base.iterdir()):
         if not child.is_file() or child.name.startswith("."):
+            continue
+        if child.name in _EPHEMERAL_TASK_FILES:
             continue
         if child.suffix.lower() not in _CLEAN_TOP_EXTS:
             continue
@@ -198,46 +201,80 @@ def _prepare_revision_task_bundle(
     *,
     target_review_id: str,
     wt_dir: Path,
+    anchor_node: sqlite3.Row | None = None,
 ) -> None:
-    """`REVISE_MANUSCRIPT` 专属装配：从送审冻结快照恢复 `papers/<slug>/` 与 `tools/`，并生成 `REVISION_TASK.md`。"""
+    """`REVISE_MANUSCRIPT` 专属装配：首次退修恢复母稿快照；中断接盘续修优先继承前任杂务已改一半的代码与正文，并生成 `REVISION_TASK.md`。"""
     rrow = conn.execute("SELECT * FROM review_queue WHERE review_id = ?", (target_review_id,)).fetchone()
     if rrow is None:
         return
-    snap_p = str(rrow["artifact_snapshot_abs_path"] or "").strip()
-    if snap_p and Path(snap_p).is_dir():
-        _copy_curated_clean_desktop(Path(snap_p), wt_dir, rrow["artifact_rel_path"])
+
+    # 暗雷 1 修复：若为中断接盘续修（anchor_node 不是原始母稿源节点），严禁用旧母稿快照覆写前任杂务已修改的工作树！
+    is_resuming_interrupted = (
+        anchor_node is not None and str(anchor_node["node_id"] or "") != str(rrow["source_node_id"] or "")
+    )
+    copied_source = False
+    if is_resuming_interrupted and anchor_node is not None:
+        anc_snap = str(anchor_node["retained_snapshot_abs_path"] or "").strip()
+        anc_wt = str(anchor_node["worktree_abs_path"] or "").strip()
+        src_cand = Path(anc_snap) if (anc_snap and Path(anc_snap).is_dir()) else (Path(anc_wt) if (anc_wt and Path(anc_wt).is_dir()) else None)
+        if src_cand is not None:
+            _copy_curated_clean_desktop(src_cand, wt_dir, anchor_node["candidate_rel_path"] or rrow["artifact_rel_path"])
+            copied_source = True
+    if not copied_source:
+        snap_p = str(rrow["artifact_snapshot_abs_path"] or "").strip()
+        if snap_p and Path(snap_p).is_dir():
+            _copy_curated_clean_desktop(Path(snap_p), wt_dir, rrow["artifact_rel_path"])
 
     rev_reqs = []
     try:
         rev_reqs = json.loads(rrow["revision_requests_json"] or "[]")
     except Exception:
         rev_reqs = []
+
+    # 暗雷 2 修复：新架构中红队验真账本位于 stage2_ledger_json（兼容旧库回退 stage1_ledger_json），并同步附上 Stage 1 锁定的 claims_to_verify
+    claims_md = ""
+    try:
+        s1_obj = json.loads(rrow["stage1_ledger_json"] or "{}")
+        if isinstance(s1_obj, dict) and isinstance(s1_obj.get("claims_to_verify"), list):
+            c_lines = []
+            for idx, c in enumerate(s1_obj["claims_to_verify"], 1):
+                if isinstance(c, dict) and str(c.get("statement_md") or "").strip():
+                    c_lines.append(f"- **{c.get('claim_id') or f'C{idx}'}**: {c['statement_md']}")
+            claims_md = "\n".join(c_lines)
+    except Exception:
+        claims_md = ""
+
     ledger_md = ""
     try:
-        l_obj = json.loads(rrow["stage1_ledger_json"] or "{}")
+        raw_s2 = (rrow["stage2_ledger_json"] if "stage2_ledger_json" in rrow.keys() else None) or rrow["stage1_ledger_json"] or "{}"
+        l_obj = json.loads(raw_s2)
         if isinstance(l_obj, dict):
-            reason = str(l_obj.get("revision_or_refutation_reason") or "").strip()
             items = l_obj.get("ledger_items") or []
             lines = []
-            if reason:
-                lines.append(f"- **Stage 1 退修核心原因**：{reason}")
             for it in items[:10]:
                 if isinstance(it, dict):
                     mark = "✅" if it.get("is_verified") else "❌"
-                    lines.append(f"  - {mark} {it.get('claim', '')}: {it.get('sandbox_check_cmd_or_note') or ''}")
+                    lines.append(f"  - {mark} {it.get('claim', '')}: {it.get('sandbox_check_cmd_or_note') or it.get('evidence_location_and_quote') or ''}")
             ledger_md = "\n".join(lines)
     except Exception:
         ledger_md = ""
 
-    req_bullets = "\n".join(f"{i}. {req}" for i, req in enumerate(rev_reqs, 1)) or "（请对照下方 Stage 1 账本消除推导跳步或补齐关键对照实验）"
+    req_bullets = "\n".join(f"{i}. {req}" for i, req in enumerate(rev_reqs, 1)) or "（请对照下方红队验真账本消除核心硬伤）"
     dir_hint = str(rrow["manuscript_dir_rel_path"] or "").strip() or "papers/<slug>"
+    resume_note = (
+        f"- **续修接盘提示**：本工作树已继承前任中断杂务节点 `{anchor_node['node_id']}` 的在研代码与正文修改，请先核查现有进度再补齐剩余硬伤。\n"
+        if is_resuming_interrupted and anchor_node is not None
+        else ""
+    )
     task_md = (
         f"# 异步盲审退修任务单 (`{target_review_id}`)\n\n"
         f"- **原稿标题**：{rrow['manuscript_title']}\n"
         f"- **原稿目录**：`{dir_hint}`\n"
-        f"- **重投契约**：请在修复全部硬伤并通过沙箱自测后，于交班时通过 `manuscript_submissions` 传入 `revises_review_id='{target_review_id}'` 重投。\n\n"
-        f"## 审稿人具体修改要求\n{req_bullets}\n\n"
-        f"## Stage 1 验真账本摘要\n{ledger_md or '（无附加账本明细）'}\n"
+        f"{resume_note}"
+        f"- **重投契约**：请严格围绕原锁定待验主张补齐下方 1–3 条核心硬伤（严禁偷换为无关新命题），自测通过后直接总结修改清单并结束回合，由伴随通过 `manuscript_submissions` 传入 `revises_review_id='{target_review_id}'` 直通 Stage 2 重投。\n\n"
+        + (f"## 原锁定核心待验主张 (claims_to_verify)\n{claims_md}\n\n" if claims_md else "")
+        + f"## 红队硬伤修改要求 (1–3 条)\n{req_bullets}\n\n"
+        f"## Stage 2 红队验真账本摘要\n{ledger_md or '（无附加账本明细）'}\n"
     )
     (wt_dir / "REVISION_TASK.md").write_text(task_md, encoding="utf-8")
 
@@ -266,12 +303,13 @@ def prepare_node_worktree(
     (wt_dir / "runs").mkdir(parents=True, exist_ok=True)
 
     kind_u = str(lead_kind or "EXTEND").strip().upper()
+    is_symmetric_merge = kind_u in ("INTRA_MERGE", "SYNTHESIS_MERGE") or bool(cross_donor_ids) or bool(secondary_intra_ids)
 
-    # 1. 异步退修短槽（REVISE_MANUSCRIPT）优先恢复送审快照并生成 REVISION_TASK.md
+    # 1. 异步退修短槽（REVISE_MANUSCRIPT）优先恢复送审快照（或接盘续修继承前任杂务修改）并生成 REVISION_TASK.md
     if kind_u == "REVISE_MANUSCRIPT" and target_review_id:
-        _prepare_revision_task_bundle(conn, target_review_id=str(target_review_id), wt_dir=wt_dir)
-    elif anchor_node is not None and not cross_donor_ids:
-        # 2. 顺延深挖（EXTEND）/ 回溯分叉（BACKTRACK_BRANCH）/ 同树内融主锚点（INTRA_MERGE）
+        _prepare_revision_task_bundle(conn, target_review_id=str(target_review_id), wt_dir=wt_dir, anchor_node=anchor_node)
+    elif anchor_node is not None and not is_symmetric_merge:
+        # 2. 单亲顺延深挖（EXTEND）/ 单亲回溯分叉（BACKTRACK_BRANCH）
         snap_p = str(anchor_node["retained_snapshot_abs_path"] or "").strip()
         parent_wt = str(anchor_node["worktree_abs_path"] or "").strip()
         src_base = (
@@ -289,62 +327,36 @@ def prepare_node_worktree(
     # 3. 为本树已过审 L3 的旧论文目录写只读防重投标记
     write_published_markers_to_worktree(conn, str(family_row["family_id"]), wt_dir)
 
-    # 4. 同树内融（INTRA_MERGE）：副供体只读挂载至 .greatwall_intra_donors/<sibling_node_id>/ 并渲染微仓库 SIBLING_SUMMARY.md
-    if secondary_intra_ids:
-        intra_root = wt_dir / ".greatwall_intra_donors"
-        intra_root.mkdir(parents=True, exist_ok=True)
-        for sid in secondary_intra_ids:
-            srow = conn.execute(
-                """
-                SELECT node_id, retained_snapshot_abs_path, worktree_abs_path,
-                       about_md, topics_json, packages_json, readme_md
-                FROM lineage_nodes WHERE node_id = ?
-                """,
-                (sid,),
-            ).fetchone()
-            if srow is None:
-                continue
-            src_s = str(srow["retained_snapshot_abs_path"] or "").strip()
-            if not src_s or not Path(src_s).is_dir():
-                src_s = str(srow["worktree_abs_path"] or "").strip()
-            dst_s = intra_root / sid
-            dst_s.mkdir(parents=True, exist_ok=True)
-            if src_s and Path(src_s).is_dir():
-                hardlink_or_copy_readonly_tree(Path(src_s), dst_s, skip_names=_SKIP_MOUNT_NAMES)
-            topics_str = ", ".join(str(x) for x in json.loads(srow["topics_json"] or "[]"))
-            pkgs_str = ", ".join(str(x) for x in json.loads(srow["packages_json"] or "[]"))
-            summary_fp = dst_s / "SIBLING_SUMMARY.md"
-            if summary_fp.exists():
-                try:
-                    os.chmod(summary_fp, stat.S_IWRITE | stat.S_IREAD)
-                except OSError:
-                    pass
-            summary_fp.write_text(
-                f"# 同树融合副供体微仓库 `{sid}`\n\n"
-                f"- **About**：{srow['about_md'] or ''}\n"
-                f"- **Topics**：{topics_str or '（无）'}\n"
-                f"- **Packages**：{pkgs_str or '（无）'}\n\n"
-                f"## README\n{srow['readme_md'] or ''}\n",
-                encoding="utf-8",
-            )
-            _set_tree_readonly(dst_s)
+    # 4. 统一多亲对称交融工作台（树内 INTRA_MERGE 与跨树 SYNTHESIS_MERGE 100% 同构）：
+    #    主桌面 tools/ 与 papers/ 保持中立空白（绝不偏袒任一亲本），全部供体平等只读挂载至 .greatwall_donors/<nid>/
+    merge_donor_ids: list[str] = []
+    if is_symmetric_merge:
+        raw_donors: list[str] = []
+        if cross_donor_ids:
+            raw_donors.extend(str(x).strip() for x in cross_donor_ids if str(x).strip())
+        else:
+            if anchor_node is not None:
+                raw_donors.append(str(anchor_node["node_id"]))
+            raw_donors.extend(str(x).strip() for x in secondary_intra_ids if str(x).strip())
+        merge_donor_ids = list(dict.fromkeys(raw_donors))
 
-    # 5. 跨树合体初代（SYNTHESIS Gen 1）：根 tools/ 保持中立空白，双亲只读挂载至 .greatwall_donors/<nid>/
-    if cross_donor_ids:
+    if merge_donor_ids:
+        is_cross_merge = bool(cross_donor_ids) or kind_u == "SYNTHESIS_MERGE"
         donors_root = wt_dir / ".greatwall_donors"
         donors_root.mkdir(parents=True, exist_ok=True)
+        merge_title = "跨树合体双亲交融导览" if is_cross_merge else "同树多枝对称交融导览"
         index_lines = [
-            "# 跨树合体双亲供体微仓库导览 (`DONOR_INDEX.md`)\n",
-            "- 主工作目录已保持中立空白（防止先入为主偏袒单方路线）；双亲快照与全树历史微仓库完整开放：",
-            "  1. 浏览双亲完整演化树图：`pull_lineage(node_id=..., mode='tree', family_id='<donor_family_id>')`；",
-            "  2. 检出双亲任意历史节点干净资产：`pull_lineage(node_id=..., mode='checkout', family_id='<donor_family_id>', target_node_id='<nid>')`；",
-            "  3. 挂载双亲在役 CORE L3 胶囊：`get_library_entry(entry_id='<L3-ID>', node_id=..., mount_to_worktree=True)`。\n",
+            f"# {merge_title} (`MERGE_BRIEF.md`)\n",
+            "- 主工作目录 `tools/` 与 `papers/` 已保持中立空白（防止先入为主偏袒任一供体）；全部供体快照平等挂载于 `.greatwall_donors/<node_id>/`：",
+            "  1. 浏览供体完整演化树图：`pull_lineage(node_id=..., mode='tree', family_id='<donor_family_id>')`；",
+            "  2. 按需检出任意历史节点模块：`pull_lineage(node_id=..., mode='checkout', target_node_id='<nid>', copy_to_local_tools=True)`；",
+            "  3. 如需复用公开馆藏定理胶囊：`get_library_entry(entry_id='<L3-ID>', node_id=..., mount_to_worktree=True)`。\n",
         ]
-        for did in cross_donor_ids:
+        for did in merge_donor_ids:
             drow = conn.execute(
                 """
                 SELECT node_id, family_id, retained_snapshot_abs_path, worktree_abs_path,
-                       about_md, topics_json, readme_md
+                       about_md, topics_json, packages_json, readme_md
                 FROM lineage_nodes WHERE node_id = ?
                 """,
                 (did,),
@@ -360,28 +372,48 @@ def prepare_node_worktree(
             if src_d and Path(src_d).is_dir():
                 hardlink_or_copy_readonly_tree(Path(src_d), dst_d, skip_names=_SKIP_MOUNT_NAMES)
             files_preview = _list_compact_file_tree(dst_d, max_files=20)
+            topics_str = ", ".join(str(x) for x in json.loads(drow["topics_json"] or "[]"))
+            pkgs_str = ", ".join(str(x) for x in json.loads(drow["packages_json"] or "[]"))
             donor_l3s = conn.execute(
                 """
                 SELECT entry_id, title
                 FROM internal_research_ledger
                 WHERE ledger_type = 'L3_VERIFIED' AND is_active = 1 AND author_family_id = ?
-                  AND COALESCE(entry_tier, 'CORE') = 'CORE'
+                  AND COALESCE(entry_tier, 'CORE') = 'CORE' AND superseded_by_entry_id IS NULL
                 ORDER BY created_at DESC LIMIT 4
                 """,
                 (dfam,),
             ).fetchall()
+            donor_des = conn.execute(
+                """
+                SELECT category, scope_condition_md, failure_mechanism_md
+                FROM lineage_dead_ends WHERE node_id = ? ORDER BY created_at DESC LIMIT 3
+                """,
+                (did,),
+            ).fetchall()
             index_lines.append(f"## 供体节点 `{did}`（隶属学派树 `{dfam}`）")
             index_lines.append(f"- **About**：{drow['about_md'] or '（详见节点 README）'}")
+            if topics_str:
+                index_lines.append(f"- **Topics**：{topics_str}")
+            if pkgs_str:
+                index_lines.append(f"- **Packages**：`{pkgs_str}`")
             if files_preview:
-                index_lines.append(f"- **快照文件清单**（`.greatwall_donors/{did}/`）：`{', '.join(files_preview)}`")
+                index_lines.append(f"- **只读快照路径**（`.greatwall_donors/{did}/`）：`{', '.join(files_preview)}`")
             if donor_l3s:
                 l3_briefs = [f"`{r['entry_id']}` ({r['title'][:50]})" for r in donor_l3s]
-                index_lines.append(f"- **在役 CORE L3 胶囊**：{'; '.join(l3_briefs)}")
+                index_lines.append(f"- **所属家族在役 CORE L3**：{'; '.join(l3_briefs)}")
+            if donor_des:
+                de_briefs = [f"[{d['category']}] {str(d['scope_condition_md'])[:60]} -> {str(d['failure_mechanism_md'])[:80]}" for d in donor_des]
+                index_lines.append(f"- **已知死胡同**：{' | '.join(de_briefs)}")
+            readme_excerpt = str(drow["readme_md"] or "").strip()[:900]
+            if readme_excerpt:
+                index_lines.append(f"\n### 供体 `{did}` README 摘录\n{readme_excerpt}")
             index_lines.append("")
             _set_tree_readonly(dst_d)
         index_text = "\n".join(index_lines)
+        (donors_root / "MERGE_BRIEF.md").write_text(index_text, encoding="utf-8")
         (donors_root / "DONOR_INDEX.md").write_text(index_text, encoding="utf-8")
-        (donors_root / "DONOR_MANIFEST.md").write_text(index_text, encoding="utf-8")
+        _set_tree_readonly(donors_root)
 
     # 6. 同步公开题面/生效裁决与活跃科研仪器
     p0 = conn.execute("SELECT shared_inputs_json FROM parse0_contract WHERE contract_id = 'active'").fetchone()

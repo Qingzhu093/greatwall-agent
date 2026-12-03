@@ -148,8 +148,13 @@ def sync_public_inputs_to_worktree(
         src = ws / rel_posix
         if not src.exists():
             continue
-        # 若来源本身就是工作区顶层的 `inputs/`，展开其子项避免出现 `inputs/inputs/...`
-        dst = inputs_dir if rel_posix == "inputs" else (inputs_dir / rel_posix)
+        # 若来源本身就是工作区顶层的 `inputs/` 或 `inputs/...`，剥去重复前缀避免出现 `inputs/inputs/...`
+        if rel_posix == "inputs":
+            dst = inputs_dir
+        elif rel_posix.startswith("inputs/"):
+            dst = inputs_dir / rel_posix[len("inputs/") :]
+        else:
+            dst = inputs_dir / rel_posix
         try:
             if src.is_dir():
                 for fp in sorted(src.rglob("*")):

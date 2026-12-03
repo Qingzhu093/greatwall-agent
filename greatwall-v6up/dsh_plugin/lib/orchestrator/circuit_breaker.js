@@ -173,14 +173,16 @@ export function buildWaveConferenceFingerprints(snap) {
     if (!c?.conference_id) continue
     let postsLen = 0
     let followups = 0
+    let curRound = 0
     try {
       const bs = typeof c.board_state_json === 'string' ? JSON.parse(c.board_state_json || '{}') : (c.board_state || {})
       postsLen = Array.isArray(bs?.posts) ? bs.posts.length : 0
       followups = Number(bs?.followup_rounds_used || 0)
+      curRound = Number(bs?.current_round_no || 0)
     } catch {
       postsLen = 0
     }
-    map.set(`wave:${c.conference_id}`, `wave:${c.conference_id}:${c.status || ''}:p=${postsLen}:f=${followups}`)
+    map.set(`wave:${c.conference_id}`, `wave:${c.conference_id}:${c.status || ''}:r=${curRound}:p=${postsLen}:f=${followups}`)
   }
   return map
 }

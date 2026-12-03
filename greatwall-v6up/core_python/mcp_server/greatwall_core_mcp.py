@@ -55,17 +55,10 @@ from .tools_explorer import (  # noqa: E402
     tool_get_library_overview,
     tool_handback_to_chief,
     tool_pull_lineage,
-    tool_query_library_catalog,
     tool_request_literature_survey,
     tool_run_isolated_eval,
 )
 from .tools_explorer_eval import tool_submit_holiday_bet  # noqa: E402
-from .tools_internal_survey import (  # noqa: E402
-    tool_get_internal_survey_report,
-    tool_get_internal_survey_task,
-    tool_publish_internal_survey_report,
-    tool_request_internal_survey,
-)
 from .academic_search_engine import tool_query_academic_sources  # noqa: E402
 from .tools_library_roles import (  # noqa: E402
     tool_export_stage3_final_delivery,
@@ -73,10 +66,15 @@ from .tools_library_roles import (  # noqa: E402
     tool_get_conference_dossier,
     tool_get_survey_requests,
     tool_moderate_conference_round,
-    tool_publish_archive_map,
     tool_publish_external_literature_card,
+    tool_read_chronicler_items,
+    tool_read_conference_posts,
     tool_submit_conference_statement,
     tool_submit_conference_verdict,
+)
+from .tools_topic_surveys import (  # noqa: E402
+    tool_publish_topic_survey,
+    tool_request_topic_survey,
 )
 from .tools_operator import (  # noqa: E402
     tool_chief_operate,
@@ -85,11 +83,11 @@ from .tools_operator import (  # noqa: E402
     tool_chief_send_branch_note,
 )
 from .tools_verifier import (  # noqa: E402
-    tool_get_blind_manuscript,
-    tool_get_unblinded_manuscript_and_peers,
+    tool_get_blind_verify_sandbox,
+    tool_get_triage_manuscript_and_peers,
     tool_propose_salvaged_lemma,
-    tool_submit_stage1_blind_ledger,
-    tool_submit_stage2_unblind_verdict,
+    tool_submit_stage1_triage_decision,
+    tool_submit_stage2_verify_verdict,
 )
 from .tools_works import (  # noqa: E402
     tool_get_works_engineering_queue,
@@ -97,14 +95,13 @@ from .tools_works import (  # noqa: E402
     tool_register_question_instrument,
     tool_resolve_works_ticket,
     tool_submit_works_ticket,
-    tool_update_skill_ledger,
     tool_upgrade_instrument_with_calibration,
 )
 
-SERVER_INFO = {"name": "greatwall-v6up-core", "version": "0.4.0"}
+SERVER_INFO = {"name": "greatwall-v6up-core", "version": "0.4.3"}
 PROTOCOL_VERSION = "2024-11-05"
 
-# 纯只读且无任何写库副作用的窄工具集合（排除写 FACT_LOG 的 get_library_entry 与挂载沙箱的 get_blind_manuscript / get_unblinded_manuscript_and_peers）
+# 纯只读且无任何写库副作用的窄工具集合（Stage 1 零沙箱 get_triage_manuscript_and_peers 可走快池只读连接）
 _PURE_READONLY_TOOLS: frozenset[str] = frozenset(
     {
         "chief_get_overview_snapshot",
@@ -112,14 +109,14 @@ _PURE_READONLY_TOOLS: frozenset[str] = frozenset(
         "chief_read",
         "chief_preview_impact",
         "get_library_overview",
-        "query_library_catalog",
         "get_companion_context",
         "get_survey_requests",
         "query_academic_sources",
         "get_chronicler_snapshot",
-        "get_internal_survey_report",
-        "get_internal_survey_task",
+        "read_chronicler_items",
         "get_conference_dossier",
+        "read_conference_posts",
+        "get_triage_manuscript_and_peers",
         "get_works_engineering_queue",
     }
 )
@@ -147,9 +144,9 @@ _TOOL_HANDLERS: dict[str, Any] = {
     "run_isolated_eval": tool_run_isolated_eval,
     "submit_holiday_bet": tool_submit_holiday_bet,
     "get_library_overview": tool_get_library_overview,
-    "query_library_catalog": tool_query_library_catalog,
     "get_library_entry": tool_get_library_entry,
     "request_literature_survey": tool_request_literature_survey,
+    "request_topic_survey": tool_request_topic_survey,
     "pull_lineage": tool_pull_lineage,
     "handback_to_chief": tool_handback_to_chief,
     # lineage_companion (5)
@@ -162,32 +159,29 @@ _TOOL_HANDLERS: dict[str, Any] = {
     "get_survey_requests": tool_get_survey_requests,
     "query_academic_sources": tool_query_academic_sources,
     "publish_external_literature_card": tool_publish_external_literature_card,
-    # library_chronicler & 生态地图 / 院内综述 (7)
+    # library_chronicler · 双路径专题综述与终稿 (4)
     "get_chronicler_snapshot": tool_get_chronicler_snapshot,
-    "publish_archive_map": tool_publish_archive_map,
+    "read_chronicler_items": tool_read_chronicler_items,
+    "publish_topic_survey": tool_publish_topic_survey,
     "export_stage3_final_delivery": tool_export_stage3_final_delivery,
-    "request_internal_survey": tool_request_internal_survey,
-    "get_internal_survey_report": tool_get_internal_survey_report,
-    "get_internal_survey_task": tool_get_internal_survey_task,
-    "publish_internal_survey_report": tool_publish_internal_survey_report,
-    # conference_chair (3)
+    # conference_chair · 四幕研讨会与分批读帖 (4)
     "get_conference_dossier": tool_get_conference_dossier,
+    "read_conference_posts": tool_read_conference_posts,
     "moderate_conference_round": tool_moderate_conference_round,
     "submit_conference_verdict": tool_submit_conference_verdict,
     # 全院共享报修 (1)
     "submit_works_ticket": tool_submit_works_ticket,
     # library_verifier (5)
-    "get_blind_manuscript": tool_get_blind_manuscript,
-    "submit_stage1_blind_ledger": tool_submit_stage1_blind_ledger,
-    "get_unblinded_manuscript_and_peers": tool_get_unblinded_manuscript_and_peers,
-    "submit_stage2_unblind_verdict": tool_submit_stage2_unblind_verdict,
+    "get_triage_manuscript_and_peers": tool_get_triage_manuscript_and_peers,
+    "submit_stage1_triage_decision": tool_submit_stage1_triage_decision,
+    "get_blind_verify_sandbox": tool_get_blind_verify_sandbox,
+    "submit_stage2_verify_verdict": tool_submit_stage2_verify_verdict,
     "propose_salvaged_lemma": tool_propose_salvaged_lemma,
-    # works_engineer (6)
+    # works_engineer (5)
     "get_works_engineering_queue": tool_get_works_engineering_queue,
     "register_question_instrument": tool_register_question_instrument,
     "upgrade_instrument_with_calibration": tool_upgrade_instrument_with_calibration,
     "recompute_stage_b_only": tool_recompute_stage_b_only,
-    "update_skill_ledger": tool_update_skill_ledger,
     "resolve_works_ticket": tool_resolve_works_ticket,
 }
 # 由 tool_registry.py 自动派生 (handler, needs_workspace_root, accepts_cancel_event) 映射
@@ -264,7 +258,7 @@ def dispatch_tool_call(
     if not isinstance(meta, dict):
         meta = {}
 
-    for spoof_k in ("workspace_root", "caller_role", "role", "session_id", "human_rpc_id", "human_message", "session_epoch_id", "bound_node_id", "bound_review_id", "bound_conference_id", "_enforce_manual"):
+    for spoof_k in ("workspace_root", "caller_role", "role", "session_id", "caller_node_id", "human_rpc_id", "human_message", "session_epoch_id", "bound_node_id", "bound_review_id", "bound_conference_id", "_enforce_manual"):
         raw_args.pop(spoof_k, None)
 
     if host_meta is not None:
@@ -287,13 +281,13 @@ def dispatch_tool_call(
             base_kwargs["human_rpc_id"] = str((host_meta or {}).get("human_rpc_id") or "")
         if name == "handback_to_chief":
             base_kwargs["human_message"] = str((host_meta or {}).get("human_message") or "")
-        if name == "get_internal_survey_report":
-            base_kwargs["bound_node_id"] = (host_meta or {}).get("bound_node_id")
-        if name == "get_library_entry" and eff_role == "library_verifier":
+        if name == "read_conference_posts":
+            base_kwargs["caller_node_id"] = str((host_meta or {}).get("bound_node_id") or "")
+        if name in ("get_library_entry", "get_library_overview") and eff_role == "library_verifier":
             bound_rev = str((host_meta or {}).get("bound_review_id") or "").strip()
             if bound_rev:
                 base_kwargs["review_id"] = bound_rev
-        if name in ("get_library_overview", "query_library_catalog", "get_library_entry") and eff_role == "conference_chair":
+        if name in ("get_library_overview", "get_library_entry") and eff_role == "conference_chair":
             bound_conf = str((host_meta or {}).get("bound_conference_id") or "").strip()
             if bound_conf and not str(base_kwargs.get("conference_id") or "").strip():
                 base_kwargs["conference_id"] = bound_conf

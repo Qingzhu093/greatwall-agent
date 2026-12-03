@@ -94,7 +94,7 @@ def check_and_open_wave_conference(
     cfg = load_runtime_config()
     mult = int(cfg.get("wave_conference_branch_multiplier", 2))
     min_nodes = int(cfg.get("wave_conference_min_completed_nodes", 2))
-    raw_rounds = cfg.get("wave_conference_discussion_rounds", 2) if discussion_rounds is None else discussion_rounds
+    raw_rounds = cfg.get("wave_conference_discussion_rounds", 3) if discussion_rounds is None else discussion_rounds
     try:
         max_rounds = int(raw_rounds)
     except (TypeError, ValueError) as exc:
@@ -109,18 +109,8 @@ def check_and_open_wave_conference(
         ).fetchone()["s"]
         or 0
     )
-    active_node_cnt = int(
-        conn.execute(
-            """
-            SELECT COUNT(*) AS cnt FROM lineage_nodes
-            WHERE question_id = ?
-              AND node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE','PENDING_REVIEW')
-              AND control_state NOT IN ('HIBERNATED','DRAIN_AFTER_TURN')
-            """,
-            (qid,),
-        ).fetchone()["cnt"]
-        or 0
-    )
+    from .tree_frontier import count_active_shovels_in_question
+    active_node_cnt = count_active_shovels_in_question(conn, qid)
     effective_slots = max(slot_sum, active_node_cnt)
     threshold = max(min_nodes, effective_slots * max(1, mult))
     completed_since = int(qrow["completed_nodes_since_last_conference"] or 0)
@@ -148,10 +138,12 @@ def check_and_open_wave_conference(
     }
     board_state = {
         "current_round_no": 1,
+        "max_discussion_rounds": max_rounds,
         "followup_rounds_used": 0,
         "posts": [],
         "pending_followup_targets": [],
         "responded_followup_targets": [],
+        "focus_topics": [],
         "moderation_history": [],
     }
     init_minutes = (
@@ -257,7 +249,7 @@ def _check_cross_tree_library_read_gate(
         sample = sorted(other_ids)[:5]
         raise FailClosedError(
             ERR_LOCKED,
-            f"跨树查卷门禁：本子题存在他树馆藏（如 {sample}），请先在参会态调用 query_library_catalog / get_library_entry 查阅至少 1 篇异树 L3/L2 后再发首帖！",
+            f"跨树查卷门禁：本子题存在他树馆藏（如 {sample}），请先在参会态调用 get_library_overview / get_library_entry 查阅至少 1 篇异树 L3/L2 后再发首帖！",
         )
 
 
@@ -272,18 +264,22 @@ def append_conference_statement(
     reply_to_post_nos: list[int] | None = None,
     speech_act: str = "PROPOSE_AND_SELF_AUDIT",
     unverified_ideas: list[str] | None = None,
+    ready_to_converge: bool = False,
 ) -> dict[str, Any]:
-    """参会末端发言写入共享讨论看板（单帖 <=6000 字），并自动推进状态机。"""
+    """参会末端发言写入共享讨论看板（单帖 <=6000 字），支持 R1 盲发 + R2..Rk 多轮自由交流自然收口。"""
     clean_stmt = str(statement_md or "").strip()
     ideas = [norm for raw in (unverified_ideas or []) if (norm := _normalize_unverified_idea(raw))]
     total_chars = len(clean_stmt) + sum(len(x) for x in ideas)
-    if len(clean_stmt) < 20 or total_chars > 6000:
+    cfg = load_runtime_config()
+    post_soft = int(cfg.get("conference_post_soft_chars", 4000) or 4000)
+    post_hard = max(6000, int(cfg.get("conference_post_hard_chars", 12000) or 12000))
+    if len(clean_stmt) < 20 or total_chars > post_hard:
         raise FailClosedError(
             ERR_INVALID_INPUT,
-            f"研讨会发言当前 {total_chars} 字，正文至少 20 字、总长上限 6000 字",
+            f"研讨会发言当前 {total_chars} 字，正文至少 20 字、硬上限 {post_hard} 字（倡导 <= {post_soft} 字）",
         )
-    if type(round_no) is not int or not 1 <= round_no <= 5:
-        raise FailClosedError(ERR_INVALID_INPUT, "研讨会轮次 round_no 须为 1–5 的整数")
+    if type(round_no) is not int or not 1 <= round_no <= 8:
+        raise FailClosedError(ERR_INVALID_INPUT, "研讨会轮次 round_no 须为 1–8 的整数")
     if speech_act not in ALLOWED_CONFERENCE_SPEECH_ACTS:
         raise FailClosedError(ERR_INVALID_INPUT, f"非法 speech_act={speech_act!r}")
     if round_no == 1 and speech_act != "PROPOSE_AND_SELF_AUDIT":
@@ -317,7 +313,14 @@ def append_conference_statement(
         posts = list(board_state.get("posts") or [])
         ledger = json.loads(conf["critiques_ledger_json"] or "[]")
 
-        # 状态机准入判定
+        # 状态机准入判定（真正消费 agenda.discussion_rounds，支持 FREE_DISCUSSION 多轮自由交流）
+        agenda_obj = json.loads(conf["agenda_json"] or "{}") if "agenda_json" in conf.keys() else {}
+        max_disc_rounds = int(
+            board_state.get("max_discussion_rounds")
+            or (agenda_obj.get("discussion_rounds") if isinstance(agenda_obj, dict) else 0)
+            or 3
+        )
+        max_disc_rounds = max(2, min(5, max_disc_rounds))
         if cur_status in ("ROUND_1_OPEN_POSTS", "ROUND_1_CRITIQUE"):
             if round_no != 1:
                 raise FailClosedError(ERR_LOCKED, f"会议当前处于 {cur_status}，仅接受第 1 轮首帖")
@@ -327,16 +330,17 @@ def append_conference_statement(
                 node_id=node_id,
                 speaker_family_id=str(part_by_node[node_id].get("family_id") or ""),
             )
-        elif cur_status in ("ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
-            if round_no != 2:
-                raise FailClosedError(ERR_LOCKED, f"会议当前处于 {cur_status}，仅接受第 2 轮跟帖")
+        elif cur_status in ("FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
+            expected_free = int(board_state.get("current_round_no") or 2)
+            if round_no != expected_free:
+                raise FailClosedError(ERR_LOCKED, f"会议当前处于自由交流第 {expected_free} 轮（{cur_status}），实收 round_no={round_no}")
         elif cur_status == "FOLLOWUP_DEBATE":
-            expected_round = int(board_state.get("current_round_no") or 3)
+            expected_round = int(board_state.get("current_round_no") or (max_disc_rounds + 1))
             if round_no != expected_round:
-                raise FailClosedError(ERR_LOCKED, f"当前定向追辩轮次为 round_no={expected_round}，实收 {round_no}")
+                raise FailClosedError(ERR_LOCKED, f"当前战略质询追辩轮次为 round_no={expected_round}，实收 {round_no}")
             pending_targets = [str(x) for x in (board_state.get("pending_followup_targets") or [])]
             if node_id not in pending_targets:
-                raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 未在本轮定向追辩点名名单 {pending_targets} 中")
+                raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 未在本轮战略质询点名名单 {pending_targets} 中")
         else:
             raise FailClosedError(ERR_LOCKED, f"会议当前状态为 {cur_status}，不接受末端发言")
 
@@ -370,6 +374,7 @@ def append_conference_statement(
             "speech_act": speech_act,
             "statement_md": clean_stmt,
             "unverified_ideas": ideas,
+            "ready_to_converge": bool(ready_to_converge),
             "at": now,
         }
         posts.append(entry)
@@ -380,12 +385,20 @@ def append_conference_statement(
         if cur_status in ("ROUND_1_OPEN_POSTS", "ROUND_1_CRITIQUE"):
             r1_speakers = {str(item["node_id"]) for item in ledger if int(item.get("round", 0)) == 1}
             if valid <= r1_speakers:
-                next_status = "ROUND_2_PEER_REPLIES"
+                next_status = "FREE_DISCUSSION"
                 board_state["current_round_no"] = 2
-        elif cur_status in ("ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
-            r2_speakers = {str(item["node_id"]) for item in ledger if int(item.get("round", 0)) == 2}
-            if valid <= r2_speakers:
-                next_status = "CHAIR_MODERATION"
+                board_state["max_discussion_rounds"] = max_disc_rounds
+        elif cur_status in ("FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
+            cur_round_items = [item for item in ledger if int(item.get("round", 0)) == round_no]
+            cur_speakers = {str(item["node_id"]) for item in cur_round_items}
+            if valid <= cur_speakers:
+                ready_cnt = sum(1 for item in cur_round_items if bool(item.get("ready_to_converge", False)))
+                quorum_ready = len(cur_round_items) > 0 and (ready_cnt * 3 >= len(cur_round_items) * 2)
+                if round_no >= max_disc_rounds or quorum_ready:
+                    next_status = "CHAIR_MODERATION"
+                else:
+                    next_status = "FREE_DISCUSSION"
+                    board_state["current_round_no"] = round_no + 1
         elif cur_status == "FOLLOWUP_DEBATE":
             responded = list(board_state.get("responded_followup_targets") or [])
             if node_id not in responded:
@@ -440,6 +453,8 @@ def build_executive_diff_md(
             parts.append(f"[{idx}]跨树合体 {a.get('primary_node_id')}+{a.get('secondary_node_id')}")
         elif kind == "DISCRIMINATOR":
             parts.append(f"[{idx}]判别工单 {a.get('instrument_id') or 'NEW'}")
+        elif kind == "MANAGE_LEMMA_GAP":
+            parts.append(f"[{idx}]悬赏治理 {a.get('op') or a.get('gap_op')} {a.get('gap_id') or 'NEW'}")
         elif kind == "CONVERGE_SUBPROBLEM":
             parts.append(f"[{idx}]收敛 {a.get('mode') or a.get('convergence_mode')}")
         elif kind == "PAUSE_FOR_HUMAN":
@@ -658,6 +673,22 @@ def execute_approved_wave_verdict(
                 "question_id": qid,
                 "executed_count": len(executed),
                 "skipped_count": len(skipped),
+            },
+        )
+        # v0.4.2 按波次定期增量维护《领域知识综述》：每波研讨会落槌后统一刷新一次
+        enqueue_runtime_effect(
+            conn,
+            effect_key=f"topic_survey:{qid}:wave:{conference_id}",
+            kind="RUN_TOPIC_SURVEY",
+            target_type="QUESTION",
+            target_id=qid,
+            payload={
+                "question_id": qid,
+                "conference_id": str(conference_id),
+                "wave_no": int(conf["wave_no"]),
+                "topic_slug": "wave_overview",
+                "survey_kind": "POST_CONFERENCE_SYNTHESIS",
+                "trigger_reason": "WAVE_PERIODIC_SURVEY",
             },
         )
 

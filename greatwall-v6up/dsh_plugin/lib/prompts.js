@@ -27,13 +27,13 @@ export const ROLE_MCP_TOOLS = Object.freeze(Object.fromEntries(
   Object.entries(contracts.role_mcp_tools).map(([role, tools]) => [role, Object.freeze(tools)]),
 ))
 
-/** 已封存伴随助手进入研讨会参会态时的只读窄工具子集（物理卸载全部档案写与发起综述工具）。 */
+/** 已封存伴随助手进入研讨会参会态时的只读窄工具子集（物理卸载全部档案写工具，允许分批读帖）。 */
 export const SEALED_COMPANION_CONFERENCE_TOOLS = Object.freeze([
   'get_companion_context',
   'pull_lineage',
   'get_library_overview',
-  'query_library_catalog',
   'get_library_entry',
+  'read_conference_posts',
   'submit_conference_statement',
 ])
 
@@ -42,7 +42,6 @@ export const COMPANION_REFLECT_ASK_TOOLS = Object.freeze([
   'get_companion_context',
   'pull_lineage',
   'get_library_overview',
-  'query_library_catalog',
   'get_library_entry',
   'request_literature_survey',
 ])

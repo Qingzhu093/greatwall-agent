@@ -358,22 +358,33 @@ def operator_command(
                     """SELECT entry_id, bound_obs_ids_json FROM internal_research_ledger
                        WHERE question_id=? AND entry_id IN (SELECT value FROM json_each(?))
                          AND ledger_type='L3_VERIFIED' AND is_active=1 AND verified_spec_revision>=?
-                         AND rigor_score>=7 AND entry_tier='CORE'""",
+                         AND rigor_score>=6 AND entry_tier='CORE'""",
                     (qid, _dump(entry_ids), active_rev),
                 ).fetchall()
                 if len(rows) != len(entry_ids):
-                    raise FailClosedError(ERR_LOCKED, "组合终核须全部为当前口径、有效且 rigor>=7 的核心 L3")
+                    raise FailClosedError(ERR_LOCKED, "组合终核须全部为当前口径、有效且 rigor>=6 的核心 L3")
                 obs_ids = sorted({obs for r in rows for obs in json.loads(r["bound_obs_ids_json"] or "[]")})
                 rev_id = next_prefixed_id(conn, "review_queue", "review_id", "rev_")
                 mlk = f"mlk_comp_{qid.lower()}_{uuid4().hex[:8]}"
+                pre_s1 = _dump({
+                    "triage_verdict": "PRE_APPROVED_COMPOSITE",
+                    "candidate_tier": "CORE_L3",
+                    "claims_to_verify": [{
+                        "claim_id": "C1",
+                        "statement_md": f"组合子篇 {entry_ids} 拼接后覆盖子题 {qid} 完整目标且各前提/边界无胶水缺口",
+                        "falsification_check_md": "核查全部子篇接口前提衔接、版本口径与完整目标实证覆盖",
+                    }],
+                })
                 conn.execute(
                     """INSERT INTO review_queue(
                         review_id, question_id, source_node_id, source_type, proposer_session_id,
+                        review_status, candidate_tier, novelty_score, significance_score,
+                        stage1_ledger_json, stage1_locked_at,
                         manuscript_title, spec_revision, column_a_snapshot_md, composite_entry_ids_json,
                         declared_citations_json, bound_obs_ids_json, manuscript_lineage_key,
                         chief_audit_focus_md, non_blocking, created_at, updated_at
-                    ) VALUES (?, ?, '', 'COMPOSITE_FULL_GOAL', 'gw-chief', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
-                    (rev_id, qid, f"{qid} 总控组合完备核验", active_rev,
+                    ) VALUES (?, ?, '', 'COMPOSITE_FULL_GOAL', 'gw-chief', 'STAGE2_BLIND_VERIFY', 'CORE_L3', 8, 9, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+                    (rev_id, qid, pre_s1, now, f"{qid} 总控组合完备核验", active_rev,
                      str(details.get("summary_md") or "人类总控主动发起组合完备终核"),
                      _dump(entry_ids), _dump(entry_ids), _dump(obs_ids), mlk,
                      str(details.get("chief_audit_focus_md") or ""), now, now),
@@ -567,14 +578,23 @@ def operator_command(
     return {**receipt, **data}
 
 
+def _note_key(item: Any) -> str:
+    if isinstance(item, dict):
+        return str(item.get("id") or item.get("note_id") or "")
+    return ""
+
+
 def branch_notes(conn: sqlite3.Connection, node_id: str, action: str, note: dict | None) -> dict:
     with rw_immediate_tx(conn):
         row = _active_node(conn, node_id)
-        notes = json.loads(row["pending_advisor_notes_json"])
-        if action == "queue_note" and not any(item["id"] == note["id"] for item in notes):
-            notes.append(note)
-        elif action == "ack_note":
-            notes = [item for item in notes if item["id"] != note["id"]]
+        notes = json.loads(row["pending_advisor_notes_json"] or "[]")
+        target_id = _note_key(note)
+        if action == "queue_note" and isinstance(note, dict):
+            norm_note = {"id": target_id, **note} if target_id and "id" not in note else note
+            if not target_id or not any(_note_key(item) == target_id for item in notes):
+                notes.append(norm_note)
+        elif action == "ack_note" and target_id:
+            notes = [item for item in notes if _note_key(item) != target_id]
         if action != "notes":
             conn.execute("UPDATE lineage_nodes SET pending_advisor_notes_json=? WHERE node_id=?",
                          (_dump(notes), node_id))
@@ -603,12 +623,41 @@ def admit_runtime_slot(
             return {"admitted": False}
         if policy["dispatch_policy"] != "NORMAL" and not (explicit and policy["dispatch_policy"] == "NO_NEW_DISPATCH"):
             return {"admitted": False}
-        n_live = conn.execute(
-            """SELECT COUNT(*) FROM operator_runtime_slots s JOIN lineage_nodes n ON n.node_id=s.node_id
-               WHERE n.question_id=?""", (node["question_id"],),
-        ).fetchone()[0]
-        if n_live >= policy["max_active_branches"]:
-            return {"admitted": False}
+        is_revise_slot = (
+            str(node["node_status"] or "") == "ACTIVE_REVISING"
+            or conn.execute(
+                "SELECT 1 FROM tree_frontier_leads WHERE claimed_by_node_id=? AND lead_kind='REVISE_MANUSCRIPT' LIMIT 1",
+                (node_id,),
+            ).fetchone()
+            is not None
+        )
+        if is_revise_slot:
+            # 退修短槽独立通道：不挤占主线 max_active_branches，但同树同时最多 1 条且仍受全局 slot_cap 兜底
+            fam_rev_live = conn.execute(
+                """SELECT COUNT(*) FROM operator_runtime_slots s JOIN lineage_nodes n ON n.node_id=s.node_id
+                   WHERE n.family_id=? AND s.node_id<>?
+                     AND (n.node_status='ACTIVE_REVISING' OR EXISTS (
+                          SELECT 1 FROM tree_frontier_leads l
+                          WHERE l.claimed_by_node_id=n.node_id AND l.lead_kind='REVISE_MANUSCRIPT'
+                     ))""",
+                (node["family_id"], node_id),
+            ).fetchone()[0]
+            if fam_rev_live >= 1:
+                return {"admitted": False}
+        else:
+            # 主线席位计数仅统计非退修主线节点，避免他树退修短槽挤占本树合法主线配额
+            n_live = conn.execute(
+                """SELECT COUNT(*) FROM operator_runtime_slots s JOIN lineage_nodes n ON n.node_id=s.node_id
+                   WHERE n.question_id=?
+                     AND n.node_status<>'ACTIVE_REVISING'
+                     AND NOT EXISTS (
+                          SELECT 1 FROM tree_frontier_leads l
+                          WHERE l.claimed_by_node_id=n.node_id AND l.lead_kind='REVISE_MANUSCRIPT'
+                     )""",
+                (node["question_id"],),
+            ).fetchone()[0]
+            if n_live >= policy["max_active_branches"]:
+                return {"admitted": False}
         if slot_tier == "human_reserve":
             if not explicit or conn.execute("SELECT 1 FROM operator_runtime_slots WHERE slot_tier='human_reserve'").fetchone():
                 return {"admitted": False}
@@ -641,12 +690,14 @@ def release_runtime_slot(conn: sqlite3.Connection, node_id: str, owner_id: str, 
 def recover_runtime_slots(conn: sqlite3.Connection, owner_id: str, live_node_ids: list[str] | None = None) -> dict:
     live_json = _dump(live_node_ids or [])
     stale = """owner_id<>? OR (worker_exited=0 AND node_id NOT IN (SELECT value FROM json_each(?)))"""
+    now = utc_now_iso()
     with rw_immediate_tx(conn):
+        # 既回收挂在陈旧 runtime_slots 里的排空节点，也回收跨迁移/重启遗留的无活会话游离排空节点
         conn.execute(
-            f"""UPDATE lineage_nodes SET control_state='HIBERNATED',updated_at=?
-                WHERE control_state IN ('DRAIN_AFTER_TURN','DRAIN_AFTER_HANDOFF')
-                  AND node_id IN (SELECT node_id FROM operator_runtime_slots WHERE {stale})""",
-            (utc_now_iso(), owner_id, live_json),
+            """UPDATE lineage_nodes SET control_state='HIBERNATED',updated_at=?
+               WHERE control_state IN ('DRAIN_AFTER_TURN','DRAIN_AFTER_HANDOFF')
+                 AND node_id NOT IN (SELECT value FROM json_each(?))""",
+            (now, live_json),
         )
         cur = conn.execute(f"DELETE FROM operator_runtime_slots WHERE {stale}", (owner_id, live_json))
         _expire_and_settle(conn)

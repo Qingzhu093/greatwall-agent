@@ -56,6 +56,12 @@ class FailClosedError(Exception):
 # 仪器科学工程枚举
 # ============================================================================
 ALLOWED_INSTRUMENT_ROLES = frozenset({"VERDICT", "PROBE", "ENV"})
+ALLOWED_TOOL_KINDS = frozenset({"ENV", "ANALYZER", "VERIFIER", "TOOLKIT"})
+ALLOWED_ADAPTER_TYPES = frozenset({"python_eval", "cli_runner", "mcp_plugin", "toolkit_lib"})
+ALLOWED_SOURCE_ORIGINS = frozenset({"WORKS_BUILT", "COMMUNITY_PLUGIN", "HUMAN_PROVIDED"})
+ALLOWED_AUTHORITY_LEVELS = frozenset({"RESEARCH_TOOL", "BENCHMARK_GATE"})
+ALLOWED_SURVEY_KINDS = frozenset({"ON_DEMAND_TOPIC", "POST_CONFERENCE_SYNTHESIS"})
+ALLOWED_TOPIC_SURVEY_REQUEST_STATUSES = frozenset({"PENDING", "FULFILLED", "CANCELLED"})
 ALLOWED_INSTRUMENT_TIERS = frozenset({"probe", "official", "heavy"})
 ALLOWED_INSTRUMENT_STATUSES = frozenset({"OK", "CANDIDATE_ERROR", "INSTRUMENT_ERROR", "INFRA_ERROR"})
 ALLOWED_VERDICTS = frozenset({"PASS", "FAIL", "UNDECIDED"})
@@ -101,10 +107,10 @@ ALLOWED_TRIAGE_ACTIONS = frozenset(
 )
 ALLOWED_FORK_MODES = frozenset({"orthogonal", "lateral", "cross_pollinate", "synthesis", "human_seeded"})
 ALLOWED_LEMMA_GAP_STATUSES = frozenset({"OPEN", "FULFILLED", "CANCELLED"})
-ALLOWED_LEMMA_GAP_SOURCES = frozenset({"companion", "composite_verifier", "chief_human"})
-ALLOWED_LEAD_KINDS = frozenset({"EXTEND", "BACKTRACK_BRANCH", "INTRA_MERGE", "REVISE_MANUSCRIPT"})
+ALLOWED_LEMMA_GAP_SOURCES = frozenset({"companion", "composite_verifier", "conference_communique", "chief_human"})
+ALLOWED_LEAD_KINDS = frozenset({"EXTEND", "BACKTRACK_BRANCH", "INTRA_MERGE", "SYNTHESIS_MERGE", "REVISE_MANUSCRIPT"})
 ALLOWED_LEAD_STATUSES = frozenset({"OPEN", "CLAIMED", "DONE", "DROPPED", "SUPERSEDED"})
-ALLOWED_LEAD_SOURCES = frozenset({"parse0_seed", "companion", "conference_communique", "chief_human"})
+ALLOWED_LEAD_SOURCES = frozenset({"parse0_seed", "companion", "conference_communique", "chief_human", "verifier_revise", "gap_fulfilled"})
 ALLOWED_TREE_NEXT_ACTIONS = frozenset({"CONTINUE", "WAIT_FOR_LEMMA", "CONCLUDE"})
 ALLOWED_MODERATE_DECISIONS = frozenset({"CONTINUE_DEBATE", "CONVERGE_TO_COMMUNIQUE"})
 
@@ -131,6 +137,7 @@ ALLOWED_REVIEW_SOURCE_TYPES = frozenset(
     {
         "LEVEL1_MANUSCRIPT",
         "LEVEL4A_BARRIER",
+        "SALVAGE",
         "AUDITOR_SALVAGED_LEMMA",
         "LOCAL_LEMMA_SUBMISSION",
         "SNAPSHOT_MANUSCRIPT",
@@ -139,18 +146,24 @@ ALLOWED_REVIEW_SOURCE_TYPES = frozenset(
 )
 ALLOWED_REVIEW_STATUSES = frozenset(
     {
+        "STAGE1_TRIAGE",
+        "STAGE2_BLIND_VERIFY",
         "STAGE1_BLIND",
         "STAGE2_UNBLIND",
         "CLOSED_ACCEPTED",
         "CLOSED_TREE_VERIFIED",
         "CLOSED_REVISE",
+        "CLOSED_LOW_VALUE",
         "CLOSED_REFUTED",
         "CLOSED_DUPLICATE",
     }
 )
-ALLOWED_STAGE1_VERDICTS = frozenset({"PASS", "PARTIAL_PASS", "REVISE", "REFUTED"})
+ALLOWED_TRIAGE_VERDICTS = frozenset({"PASS_TO_VERIFY", "REJECT_DUPLICATE", "REJECT_LOW_VALUE"})
+ALLOWED_CANDIDATE_TIERS = frozenset({"CORE_L3", "TREE_VERIFIED"})
+ALLOWED_VERIFY_VERDICTS = frozenset({"VERIFIED_FULL", "VERIFIED_NARROWED", "NEEDS_CRITICAL_FIX", "REFUTED"})
+ALLOWED_STAGE1_VERDICTS = frozenset({"PASS", "PARTIAL_PASS", "NEEDS_FIX", "REFUTED"})
 ALLOWED_FINAL_VERDICTS = frozenset(
-    {"ACCEPT", "ACCEPT_NARROWED", "VERIFIED_IN_TREE", "REVISE", "REFUTED", "REJECT_DUPLICATE"}
+    {"ACCEPT", "ACCEPT_NARROWED", "VERIFIED_IN_TREE", "REVISE", "REJECT_LOW_VALUE", "REFUTED", "REJECT_DUPLICATE"}
 )
 ALLOWED_CLAIMED_EDGE_TYPES = frozenset(
     {
@@ -167,6 +180,7 @@ ALLOWED_WAVE_STATUSES = frozenset(
         "ASSEMBLING",
         "ROUND_1_OPEN_POSTS",
         "ROUND_2_PEER_REPLIES",
+        "FREE_DISCUSSION",
         "CHAIR_MODERATION",
         "FOLLOWUP_DEBATE",
         "ROUND_1_CRITIQUE",
@@ -188,6 +202,7 @@ ALLOWED_WAVE_VERDICT_ACTIONS = frozenset(
         "OPEN_NEW_TREE",
         "SPAWN_SYNTHESIS",
         "DISCRIMINATOR",
+        "MANAGE_LEMMA_GAP",
         "CONVERGE_SUBPROBLEM",
         "PAUSE_FOR_HUMAN",
     }
@@ -247,6 +262,7 @@ ALLOWED_RUNTIME_EFFECT_KINDS = frozenset(
         "CANCEL_NODE_SESSION",
         "WAKE_BLOCKED_BRANCH",
         "REFRESH_ARCHIVE_MAP",
+        "RUN_TOPIC_SURVEY",
         "RUN_INTERNAL_SURVEY",
         "RUN_WAVE_CONFERENCE",
         "NOTIFY_POLICY_CHANGED",

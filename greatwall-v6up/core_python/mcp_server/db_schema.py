@@ -15,8 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from .db import (  # noqa: F401
+    ALLOWED_ADAPTER_TYPES,
+    ALLOWED_AUTHORITY_LEVELS,
     ALLOWED_AUTONOMY_MODES,
     ALLOWED_BRANCH_KINDS,
+    ALLOWED_CANDIDATE_TIERS,
     ALLOWED_CLAIMED_EDGE_TYPES,
     ALLOWED_COMPANION_MODES,
     ALLOWED_COMPLIANCE_STAGES,
@@ -56,18 +59,24 @@ from .db import (  # noqa: F401
     ALLOWED_RUNTIME_EFFECT_KINDS,
     ALLOWED_RUNTIME_EFFECT_STATUSES,
     ALLOWED_RUNTIME_EFFECT_TARGETS,
+    ALLOWED_SOURCE_ORIGINS,
     ALLOWED_STAGE1_VERDICTS,
     ALLOWED_SUBPROBLEM_DESIRED_STATES,
     ALLOWED_SUBPROBLEM_DISPATCH_STATES,
     ALLOWED_SUPPORT_SCOPES,
+    ALLOWED_SURVEY_KINDS,
     ALLOWED_SURVEY_OUTCOMES,
     ALLOWED_SURVEY_STATUSES,
     ALLOWED_TICKET_RESOLUTIONS,
+    ALLOWED_TOOL_KINDS,
+    ALLOWED_TOPIC_SURVEY_REQUEST_STATUSES,
     ALLOWED_TREE_NEXT_ACTIONS,
     ALLOWED_TRIAGE_ACTIONS,
     ALLOWED_TRIAGE_LEVELS,
+    ALLOWED_TRIAGE_VERDICTS,
     ALLOWED_VERDICT_3STATE,
     ALLOWED_VERDICTS,
+    ALLOWED_VERIFY_VERDICTS,
     ALLOWED_WAVE_STATUSES,
     ALLOWED_WAVE_VERDICT_ACTIONS,
     ALLOWED_WORKS_TICKET_TYPES,
@@ -182,7 +191,7 @@ def open_rw_connection(db_path: str | Path, *, init_schema: bool = True, force_i
 
 
 def sanitize_fts5_query(raw_query: str) -> str:
-    """净化中英文混合与标点查询词，确保 SQLite FTS5 MATCH 永远零语法崩溃。"""
+    """兼容辅助函数：净化中英文混合与标点查询词。"""
     cleaned = _FTS5_META_RE.sub(" ", str(raw_query or "")).strip()
     if not cleaned:
         return ""
@@ -194,6 +203,42 @@ def sanitize_fts5_query(raw_query: str) -> str:
         if safe:
             tokens.append(f'"{safe}"')
     return " OR ".join(tokens)
+
+
+def score_multitoken_match(raw_query: str, *fields: Any) -> int:
+    """中英与数学公式通用多词子串相关性打分（零第三方依赖，首字段权重最高）。
+
+    - 支持 1 字/2 字/多字中文、英文词根与数学符号（如 `2n+1`、`(n+1)^2`）原样匹配；
+    - 完整短语命中加权最高，其次按命中词数叠加（标题等靠前字段权重更高）；
+    - 无命中返回 0；空查询返回 1（全量通过）。
+    """
+    q = str(raw_query or "").strip().lower()
+    if not q:
+        return 1
+    tokens = [t for t in re.split(r"[\s,，;；、/|]+", q) if t]
+    if not tokens:
+        return 1
+    norm_fields = [str(f or "").lower() for f in fields]
+    joined = " ".join(norm_fields)
+    score = 0
+    if q in joined:
+        score += 20
+    matched_tokens = 0
+    for tok in tokens:
+        best_w = 0
+        for idx, text in enumerate(norm_fields):
+            if tok in text:
+                w = 6 if idx == 0 else (3 if idx == 1 else 2)
+                if w > best_w:
+                    best_w = w
+        if best_w > 0:
+            matched_tokens += 1
+            score += best_w
+    if matched_tokens == 0:
+        return 0
+    if matched_tokens == len(tokens) and len(tokens) > 1:
+        score += 10
+    return score
 
 
 def propagate_dependency_recheck(conn: sqlite3.Connection, revoked_ids: list[str]) -> dict[str, list[str]]:

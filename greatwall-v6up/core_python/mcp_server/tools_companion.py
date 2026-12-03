@@ -19,6 +19,7 @@ from typing import Any
 
 from .control_plane.effects_outbox import enqueue_runtime_effect
 from .control_plane.lineage_repo_view import render_family_tree_markdown
+from .control_plane.wave_board_reader import build_posts_index
 from .db.enums import ALLOWED_HOLIDAY_OUTCOMES, ALLOWED_TREE_NEXT_ACTIONS  # noqa: F401
 from .db_schema import (
     ALLOWED_COMPANION_MODES,
@@ -41,6 +42,7 @@ from .mcp_core_helpers import (
 
 _ACTIVE_CONF_STATUSES = (
     "ROUND_1_OPEN_POSTS",
+    "FREE_DISCUSSION",
     "ROUND_2_PEER_REPLIES",
     "CHAIR_MODERATION",
     "FOLLOWUP_DEBATE",
@@ -48,14 +50,23 @@ _ACTIVE_CONF_STATUSES = (
     "ROUND_2_REBUTTAL",
     "SURVEY_REFRESHING",
 )
+# v0.4.2-alpha.2 封堵暗道 2：普通主线 PRE_SPAWN 物理剔除 CLOSED_REVISE / CLOSED_LOW_VALUE，严禁退修/低价值评价倒灌主线！
 _FEEDBACK_REVIEW_STATUSES = (
-    "CLOSED_REVISE",
     "CLOSED_REFUTED",
     "CLOSED_DUPLICATE",
     "CLOSED_TREE_VERIFIED",
 )
 _MAX_PINNED_AXIOMS = 5
 _MAX_PINNED_AXIOM_CHARS = 160
+
+
+def _is_noop_ambiguous_alert(text: str) -> bool:
+    s = str(text or "").strip().lower()
+    if len(s) < 5:
+        return True
+    s_norm = "".join(ch for ch in s if ch not in " \t\r\n，。、：:；;（）()[]【】-—_")
+    noop_prefixes = ("无歧义", "无新歧义", "无题面歧义", "未发现歧义", "暂无歧义", "无须告警", "无需告警", "无告警", "none", "null", "n/a", "na", "noambigu")
+    return any(s_norm.startswith(p) for p in noop_prefixes)
 
 
 def _record_ambiguous_spec_alert(
@@ -67,7 +78,7 @@ def _record_ambiguous_spec_alert(
     now: str,
 ) -> str | None:
     clean = str(alert_md or "").strip()
-    if len(clean) < 5:
+    if _is_noop_ambiguous_alert(clean):
         return None
     aid = f"ca_{uuid.uuid4().hex[:10]}"
     conn.execute(
@@ -150,7 +161,9 @@ def _unconsumed_review_feedback(
             item["duplicate_of_entry_id"] = r["duplicate_of_entry_id"]
             item["hint"] = "【CLOSED_DUPLICATE】与既有在役条目实质重复：请改换科学问题或引用既有条目，勿原样重投。"
         elif status == "CLOSED_REVISE":
-            item["hint"] = "【CLOSED_REVISE】请按 revision_requests 实质修订后通过 manuscript_submissions.revises_review_id 重投。"
+            item["hint"] = "【CLOSED_REVISE】Stage 2 已批准针对高价值手稿的返工退修，请按 revision_requests 实质修订后通过 manuscript_submissions.revises_review_id 重投。"
+        elif status == "CLOSED_LOW_VALUE":
+            item["hint"] = "【CLOSED_LOW_VALUE】Stage 2 判定该存在技术缺陷的稿件学术增量不足，已轻结案（不污染 L2/L3 亦不强制退修）；请评估是否跳过该边角修补、直奔更具突破性的新方向。"
         out.append(item)
     return out
 
@@ -171,11 +184,13 @@ def _conference_payload(conn: sqlite3.Connection, qid: str, *, viewer_node_id: s
         return None
     status = str(conf["status"])
     board_obj = json.loads(conf["board_state_json"] or "{}")
-    ledger_posts = json.loads(conf["critiques_ledger_json"] or "[]")
-    if isinstance(board_obj, dict) and board_obj.get("posts"):
-        ledger_posts = []
+    if not isinstance(board_obj, dict):
+        board_obj = {}
+    all_posts = list(board_obj.get("posts") or [])
+    if not all_posts:
+        all_posts = json.loads(conf["critiques_ledger_json"] or "[]")
     # v0.4 NGT 背靠背盲发协议：ROUND_1_OPEN_POSTS 期间物理隐藏其他分支 R1 发言，仅保留本人帖与人类议题注入
-    ngt_blind = status == "ROUND_1_OPEN_POSTS"
+    ngt_blind = status in ("ROUND_1_OPEN_POSTS", "ROUND_1_CRITIQUE")
     if ngt_blind and viewer_node_id:
         def _visible_in_r1(post: Any) -> bool:
             if not isinstance(post, dict):
@@ -184,12 +199,30 @@ def _conference_payload(conn: sqlite3.Connection, qid: str, *, viewer_node_id: s
                 str(post.get("node_id") or "") == viewer_node_id
                 or str(post.get("speech_act") or "") == "HUMAN_AGENDA_INJECTION"
             )
-        if isinstance(board_obj, dict) and isinstance(board_obj.get("posts"), list):
-            board_obj = {**board_obj, "posts": [p for p in board_obj["posts"] if _visible_in_r1(p)]}
-        ledger_posts = [p for p in ledger_posts if _visible_in_r1(p)]
+        visible_posts = [p for p in all_posts if _visible_in_r1(p)]
+    else:
+        visible_posts = list(all_posts)
+    posts_index = build_posts_index(visible_posts)
+    # 防止多轮自由交流下把数十篇万字长帖全塞进 get_companion_context 撞 50KB 截断：
+    # 仅附带轻量目录 posts_index 与最近 4 帖的精简预览，完整原文由参会代表按需调用 read_conference_posts 分批无损精读。
+    compact_board = {k: v for k, v in board_obj.items() if k != "posts"}
+    compact_board["posts_count"] = len(visible_posts)
+    compact_board["posts_index"] = posts_index
+    compact_board["recent_posts_preview"] = [
+        {
+            "post_no": p.get("post_no"),
+            "round": p.get("round"),
+            "node_id": p.get("node_id"),
+            "family_id": p.get("family_id"),
+            "speech_act": p.get("speech_act"),
+            "ready_to_converge": bool(p.get("ready_to_converge", False)),
+            "statement_preview": str(p.get("statement_md") or "")[:450],
+        }
+        for p in visible_posts[-4:]
+        if isinstance(p, dict)
+    ]
     agenda_obj = json.loads(conf["agenda_json"] or "{}")
     if isinstance(agenda_obj, dict):
-        # 修 M-20：历史旧库 agenda_json 可能嵌有未压缩 hard_ledger，严禁污染参会代表上下文
         agenda_obj.pop("hard_ledger", None)
     return {
         "conference_id": str(conf["conference_id"]),
@@ -198,8 +231,10 @@ def _conference_payload(conn: sqlite3.Connection, qid: str, *, viewer_node_id: s
         "ngt_blind_round_1": ngt_blind,
         "agenda": agenda_obj,
         "human_agenda_md": str(conf["human_agenda_md"] or ""),
-        "board_state": board_obj,
-        "critiques_ledger": ledger_posts,
+        "board_state": compact_board,
+        "posts_index": posts_index,
+        "posts_count": len(visible_posts),
+        "read_posts_hint": "如需精读任意帖号或某轮全部发言全文，请调用 read_conference_posts(conference_id, post_nos=[...] 或 round_no=...)。",
     }
 
 
@@ -229,12 +264,49 @@ def tool_get_companion_context(
     if mode_u == "CONFERENCE_PARTICIPANT":
         if not str(node["briefing_sealed_at"] or "").strip():
             raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 尚未完成封存，禁止进入研讨会参会态")
+        node_dead_ends = [
+            {
+                "category": str(r["category"]),
+                "scope_condition_md": str(r["scope_condition_md"] or "")[:240],
+                "failure_mechanism_md": str(r["failure_mechanism_md"] or "")[:240],
+            }
+            for r in conn.execute(
+                "SELECT category, scope_condition_md, failure_mechanism_md FROM lineage_dead_ends WHERE node_id = ? ORDER BY created_at DESC LIMIT 8",
+                (node_id,),
+            ).fetchall()
+        ]
+        node_leads = [
+            {
+                "lead_id": str(r["lead_id"]),
+                "lead_kind": str(r["lead_kind"]),
+                "priority": int(r["priority"] or 0),
+                "status": str(r["status"]),
+                "goal_md": str(r["goal_md"] or "")[:300],
+            }
+            for r in conn.execute(
+                "SELECT lead_id, lead_kind, priority, status, goal_md FROM tree_frontier_leads WHERE source_node_id = ? ORDER BY priority DESC LIMIT 5",
+                (node_id,),
+            ).fetchall()
+        ]
+        reflections_brief = [
+            {
+                "verdict_3state": r.get("verdict_3state"),
+                "diagnosis_summary_md": str(r.get("diagnosis_summary_md") or "")[:360],
+                "recommended_entry_ids": r.get("recommended_entry_ids") or [],
+            }
+            for r in _loads_list(node["reflections_json"])[-2:]
+            if isinstance(r, dict)
+        ]
+        try:
+            holiday_bet_obj = json.loads(node["holiday_bet_json"] or "{}")
+        except Exception:
+            holiday_bet_obj = {}
         return build_tool_receipt(
             conn=conn,
             tool_name="get_companion_context",
             question_id=qid,
             node_id=node_id,
-            next_step_guidance="你当前处于独立研讨会参会态（TIER_CONF，零档案写权），请结合共享看板与跨树查卷调用 submit_conference_statement 发言。",
+            next_step_guidance="你当前处于独立研讨会参会态（TIER_CONF，零档案写权），请结合亲历记忆、共享看板与跨树查卷调用 submit_conference_statement 发言。",
             data={
                 "mode": "CONFERENCE_PARTICIPANT",
                 "node_id": node_id,
@@ -246,6 +318,10 @@ def tool_get_companion_context(
                 "headline_summary": str(node["headline_summary"] or ""),
                 "readme_md": str(node["readme_md"] or "")[:3000],
                 "tree_verified": bool(int(node["tree_verified"] or 0)),
+                "holiday_bet": holiday_bet_obj if isinstance(holiday_bet_obj, dict) else {},
+                "reflections_brief": reflections_brief,
+                "node_dead_ends": node_dead_ends,
+                "proposed_frontier_leads": node_leads,
                 "active_conference": _conference_payload(conn, qid, viewer_node_id=node_id),
             },
         )
@@ -632,12 +708,20 @@ def tool_save_spawn_guidance(
     if str(node["briefing_sealed_at"] or "").strip():
         raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 已封存，严禁再写开局寄语")
 
+    cfg = load_runtime_config()
+    soft_chars = int(cfg.get("spawn_guidance_soft_chars", 600))
+    hard_chars = int(cfg.get("spawn_guidance_hard_chars", cfg.get("max_spawn_guidance_chars", 900)))
     guidance = str(focus_guidance_md or "").strip()
-    if not 10 <= len(guidance) <= 600:
+    if not 10 <= len(guidance) <= hard_chars:
         raise FailClosedError(
             ERR_INVALID_INPUT,
-            f"focus_guidance_md 须为 10–600 字的核心科学聚焦寄语（实收 {len(guidance)} 字），严禁堆砌流水账",
+            f"focus_guidance_md 须为 10–{hard_chars} 字的核心科学聚焦寄语（倡导 <= {soft_chars} 字，实收 {len(guidance)} 字），严禁堆砌流水账",
         )
+    soft_tip = (
+        f"（提示：当前 {len(guidance)} 字略超倡导值 {soft_chars} 字，已弹性放行，下次可更精炼）"
+        if len(guidance) > soft_chars
+        else ""
+    )
 
     eff_claim = (str(active_claim_md or "").strip() or str(node["active_claim_md"] or "").strip() or guidance)[:2000]
     fid = str(node["family_id"] or "").strip()
@@ -672,7 +756,7 @@ def tool_save_spawn_guidance(
         question_id=str(node["question_id"]),
         node_id=node_id,
         next_step_guidance=(
-            f"开局聚焦寄语已落库（{len(guidance)}/600 字，占坑声明已公示）"
+            f"开局聚焦寄语已落库（{len(guidance)}/{soft_chars} 字，占坑声明已公示）{soft_tip}"
             + (f"，本树置顶公理更新为 {len(axioms)} 条" if axioms else "")
             + "，探索者现已就绪启动。"
         ),
@@ -697,7 +781,6 @@ def tool_record_reflection_and_unlock_pull(
     verdict_3state: str,
     diagnosis_summary_md: str = "",
     recommended_entry_ids: list[str] | None = None,
-    holiday_prompt_id: int | None = None,
 ) -> dict[str, Any]:
     """记录 37% 真实 P2P 苏格拉底问答、诊断结论与推荐馆藏 ID，并置位 first_reflection_unlocked = 1。"""
     enforce_role_tool_permission(conn, caller_role, "record_reflection_and_unlock_pull", session_id=session_id, node_id=node_id)
@@ -725,8 +808,6 @@ def tool_record_reflection_and_unlock_pull(
         or len(set(selected_categories)) != len(selected_categories)
     ):
         raise FailClosedError(ERR_INVALID_INPUT, "selected_categories 须从题库中选择 1–2 个不同维度类别")
-    if holiday_prompt_id is not None and (type(holiday_prompt_id) is not int or not 1 <= holiday_prompt_id <= 28):
-        raise FailClosedError(ERR_INVALID_INPUT, "兼容字段 holiday_prompt_id 仅允许 1–28 或 null")
 
     max_turns = int(cfg.get("reflection_max_turns", 2))
     max_chars_turn = int(cfg.get("reflection_max_chars_per_turn", 1500))

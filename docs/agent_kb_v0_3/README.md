@@ -1,30 +1,20 @@
-# GreatWall Agent (`v0.4.0`) 子系统架构知识库（`agent_kb_v0_3`）
+# GreatWall Agent (`v0.4.3`) 子系统架构与运行机制详述知识库（`agent_kb_v0_3`）
 
-> **版本与目录路径说明**：本知识库已全量同步升级至 **`v0.4.0` 净室权威版本**；为保证开源仓库跨文档引用与 Git 演进追踪（`git diff`）零断链，沿用稳定的目录路径 `docs/agent_kb_v0_3/`。全套文档坚持平实、清晰、严谨的自然语言表达，拒绝自造黑话与含糊缩写，不预设任何历史对话背景。
-
----
-
-## 系统架构速览（`v0.4.0`）
-
-全系统精确固化为 **8 个权限物理隔离的标准角色 × 46 个内核窄 MCP 工具**（`CONTRACTS_SCHEMA_VERSION = "0.4.0"`），遵循 **「JSON 严进（SQLite 事实源）× Python 确定性渲染 Markdown 给模型雅出」** 原则，正交落位于四大核心工程：
-
-1. **设施工程（Infrastructure Engineering）**：Node.js 薄插件编排层 + Python 快慢双池单写者 SQLite 净室底座（33 业务表 + 2 FTS5 + 2 视图 + 4 条防篡改硬触发器 + 1 条纪元触发器、60 秒租约并发 Outbox 含真实派发 `REFRESH_ARCHIVE_MAP`、双向 `fs.realpathSync` 沙箱守卫、`try/finally` Windows 强制只读清理），配合常驻总控 **`gw_chief`**（全景只读审码含外置胶囊/快照、六大当面直执权、先议后行与 `AUTOPILOT` 硬契约）及右侧「三问信号灯 · 馆藏生态地图与公报 · 类 GitHub 节点微仓库」只读指挥舱。
-2. **仪器科学工程（Instrument Science Engineering）**：零学科硬编码的通用隔离测量容器，统一支持 `VERDICT / PROBE / ENV` 三类插件与 `probe / official / heavy` 三档调用（纯理论题允许 0 判定器开局）；强制交付《仪器使用手册》（`purpose_one_liner` + `usage_manual_md`）；观测瞬间冻结代码快照；`v0.4.0` 新增**纯粹科学边界门禁（硬拒非科学文书伪工单）**、**运行期主仪器稳定性契约**，以及**一次性 `DISCRIMINATOR` 判别器直测冻结快照结案后自动退役**（历史手册仍可凭 `INST:<id>` 溯源查阅）。
-3. **后勤与谱系工程（Logistics & Lineage Engineering）**：将只追加学派谱系树（DAG，含 `pinned_axioms <= 5`）与动态并发铲子配额（`slot_quota`，唯一无债守恒 $\sum k_i \le M$ + 可逆休耕 `slot_quota=0`）彻底解耦；废除 8,000 字五段式 `lineage_briefings` 与 A/B 八股交班，确立**类 GitHub 节点微仓库**（`spawn_guidance_md <= 600字`、`about_md`、`topics` 禁填 `'general'`、`readme_md`、`headline_summary`、`packages`）与 **`pull_lineage`（`tree < 4 KB / readme 零脏列 / filter / checkout`）**；落地 `.parent_archive/` 同卷硬链接保洁 + 锁外单次轻量快照（`1,800` 文件交班 `< 1s`）、**`0% (<3.5KB 单题聚焦) → 37% (Station 9 维外部专家双镜头 · 1,500 字/轮) → 62% (夜科学漫游) → 85% (HANDOFF_SEAL)`** 匀称节律、**独立退修短槽免强刷水位**与温和退场四前缀防木乃伊。
-4. **图书馆与评审工程（Library & Peer-Review Engineering）**：彻底清零 `publish_tier / ADDENDUM / MARGINAL_NOTE / parent_entry_id` 与旧四栏表，确立**纯净三书架**（`[L3]` 唯留 `CORE / SUPERSEDED`、`[L2]` 反例架、`[R###]` 外藏单卡单源）；**`get_library_overview`** 返回外 JSON 元数据壳 + 内纯净 `overview_md`（0–37% 温和裁剪不报错，37%+ 完整保留题面原文与 `publish_archive_map` 撰写的客观《馆藏生态地图》）；`get_library_entry(summary_and_api)` `< 4 KB` 与 `10 MB / 64 文件` 自愈胶囊包；双区空白沙箱实行**四出口盲审与决策改变试金石**（`CORE L3`、`VERIFIED_IN_TREE` 原子回写本树徽章、`REVISE` 独立短槽含自动 `REVISION_TASK.md` + `INCREMENTAL_DIFF.md`、`REFUTED` + 沉船打捞）；脉冲研讨会采用**递归 CTE 祖先去重** + **置顶 `< 6 KB` 极简三卡首屏** + **R1 NGT 背靠背物理盲发** + 通用科学共同体交锋 + 三段式《研讨会公报》（支持 `PAUSED_SATURATED` 合法直通 Stage 3 终签）。
+> **版本与路径说明**：本知识库是 **GreatWall Agent `v0.4.3`** 的零前提、完整、可直接用于架构评审与工程施工的权威详述手册体系。为保持仓库跨文档引用与 Git 演进追踪零断链，继续沿用稳定的目录路径 `docs/agent_kb_v0_3/`。全套文档坚持清晰、平实的自然语言，不预设任何过往对话背景，完整讲透每项机制的“第一性原理动机 → 状态机与流程图 → 契约与阈值 → 源码锚点与对齐清单”。
 
 ---
 
-## 文档导航
+## 文档导航与按场景查证地图
 
-1. **四大子系统独立架构白皮书（推荐按需精读）**
-   - [设施工程架构说明：净室底座、双向沙箱、温和退场与 `gw_chief` 全景总控 (`ARCH_PAPER_01`)](./ARCH_PAPER_01_设施工程_Infrastructure_Engineering.md)
-   - [仪器科学工程架构说明：纯粹科学边界、手册门禁、观测快照与一次性判别器自动退役 (`ARCH_PAPER_02`)](./ARCH_PAPER_02_仪器科学工程_Instrument_Science_Engineering.md)
-   - [后勤与谱系工程架构说明：类 GitHub 节点微仓库、硬链接保洁与 `0%→37%→62%→85%` 节律 (`ARCH_PAPER_03`)](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md)
-   - [图书馆与评审工程架构说明：纯净三书架、Markdown 概览、四出口盲审与 NGT 研讨会 (`ARCH_PAPER_04`)](./ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md)
-2. **总纲导航与精确数据库/工具契约**
-   - [总纲导航：三层运行画面、8 角色 × 46 窄工具总表与演进里程碑 (`00_INDEX`)](./agent_kb_v0_3_00_INDEX_总导航_三层职责分离与里程碑路线.md)
-   - [数据模型与旧库迁移：精确 `v0.4.0` SQLite DDL、触发器豁免与 46 工具契约 (`04_数据模型`)](./agent_kb_v0_3_04_数据模型与旧库迁移_精确SQLite_DDL与工具契约增量.md)
-3. **底层宿主开发手册与源码地图**
-   - [DSH 0.2.2-rc.5 插件开发手册 (`dsh_development_handbook.md`)](../dsh_development_handbook.md)
-   - [源码模块单源地图 (`greatwall-v6up/MODULE_MAP.md`)](../../greatwall-v6up/MODULE_MAP.md)
+1. **总纲导航与全量数据/工具参考手册**
+   - [总纲导航：设计基石、8 角色窄工具总表、双层门禁规范与全盘索引 (`00_INDEX`)](./agent_kb_v0_3_00_INDEX_总导航_三层职责分离与里程碑路线.md)
+   - [全量数据模型与工具契约参考手册：业务表列级结构、视图、防篡改触发器、工具全量签名与幂等热迁移 (`04_数据模型`)](./agent_kb_v0_3_04_数据模型与旧库迁移_精确SQLite_DDL与工具契约增量.md)
+2. **四大子系统独立详述白皮书（零前提完整机理）**
+   - [设施工程详述白皮书 (`ARCH_PAPER_01`)](./ARCH_PAPER_01_设施工程_Infrastructure_Engineering.md) — 双层物理分离与单写者底座、**DSH 宿主物理门禁 vs 插件业务门禁二分与单一配置源**、**主线槽 × 总预备队槽（自由突发科研）× 退修短槽三通道算力调度**、温和退场四前缀、双向目录沙箱、Outbox 与孤儿槽位回收、`gw_chief` 权限边界与只读指挥舱
+   - [仪器科学工程详述白皮书 (`ARCH_PAPER_02`)](./ARCH_PAPER_02_仪器科学工程_Instrument_Science_Engineering.md) — **面向开放社区科学插件的三层正交工具架构**（`python_eval / cli_runner / mcp_plugin / toolkit_lib` 多适配器、`tool_kind × adapter_type × source_origin × authority_level` 四维正交、默认 `RESEARCH_TOOL` 与显式 `BENCHMARK_GATE` 解耦、分级健康自检、不可变实验记录本 `[Obs-###]`、观测瞬间冻结快照、Stage B 诚实重评与一次性 `DISCRIMINATOR` 直测后自动退役）
+   - [后勤与谱系工程详述白皮书 (`ARCH_PAPER_03`)](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) — 学派谱系树 DAG 与动态配额、类 GitHub 节点微仓库与四模式 `pull_lineage`、5+1 类工作树检出与 `.parent_archive/` 硬链接保洁、对称交融模型与可逆借槽、`0%→37%→62%→85%` 匀称认知节律与 `S01–S10` 反思题库、前沿排班四档标尺与 Top-5 滚动窗、**`REVISE_MANUSCRIPT` 盲审退修纯叶子生命周期与三暗道隔离**、交班正交双决定、开放悬赏备忘池与跨树隔离真值表
+   - [图书馆与评审工程详述白皮书 (`ARCH_PAPER_04`)](./ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md) — **类 GitHub 实时轻索引 `get_library_overview` + 双路径多篇独立专题综述 `[SURVEY-###]`**（按需专题综述 + 研讨会后汇流综述）、纯净三书架与自愈胶囊、外部学术采编引擎、**颠倒双盲审（Stage 1 零沙箱价值横评 → Stage 2 回归学术真双盲语义的沙箱红队验真 + 确定性合流 + 沉船打捞）**、**四幕 NGT 脉冲跨树研讨会完整状态机 / 触发公式 / 祖先去重 / `<6KB` 三卡首屏 / 9 类动作 / 4 道 Pre-flight 门禁 / 三阶段拓扑执行器**，以及 Stage 3 冻结终签
+3. **顶层总纲、源码地图与宿主开发手册**
+   - [顶层系统架构白皮书 (`ARCHITECTURE.md`)](../../ARCHITECTURE.md) · [演进路线图 (`ROADMAP.md`)](../../ROADMAP.md) · [学术与工程参考文献全索引 (`REFERENCES.md`)](../../REFERENCES.md)
+   - [源码模块单源地图 (`greatwall-v6up/MODULE_MAP.md`)](../../greatwall-v6up/MODULE_MAP.md) · [DSH 插件开发手册 (`docs/dsh_development_handbook.md`)](../dsh_development_handbook.md) · [DSH 会话轨迹与数据库联合排查指南 (`docs/dsh_session_and_trace_inspection_guide.md`)](../dsh_session_and_trace_inspection_guide.md)
+   - *(历史演进档案，仅供参考)* [`docs/releases/`](../releases/) · [`v0.3.2` 历史归档手册](../archive/v0.3.2_manual/greatwall_v0_3_2_architecture_and_engineering_manual.md)

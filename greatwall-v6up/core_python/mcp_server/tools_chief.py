@@ -21,7 +21,7 @@ from .db_schema import (
     ERR_INVALID_INPUT,
     ERR_NOT_FOUND,
     FailClosedError,
-    sanitize_fts5_query,
+    score_multitoken_match,
 )
 from .mcp_core_helpers import (
     build_tool_receipt,
@@ -639,27 +639,21 @@ def tool_chief_preview_impact(
         result = {"preview_kind": pk, "impacted_subproblems": impacted}
 
     elif pk == "avoidance_check":
-        fts_q = sanitize_fts5_query(query_text)
-        matches: list[dict[str, Any]] = []
-        if fts_q:
-            rows = conn.execute(
-                """
-                SELECT r.entry_id, r.question_id, r.radar_kind, r.title, r.scope_md
-                FROM v_library_avoidance_radar r
-                JOIN internal_research_fts f ON f.entry_id = r.entry_id
-                WHERE internal_research_fts MATCH ?
-                  AND (? = 'ALL' OR r.question_id = ?)
-                LIMIT 10
-                """,
-                (fts_q, qid, qid),
-            ).fetchall()
-            matches = [dict(r) for r in rows]
+        rows = conn.execute(
+            "SELECT entry_id, question_id, radar_kind, title, scope_md FROM v_library_avoidance_radar WHERE (? = 'ALL' OR question_id = ?) ORDER BY created_at DESC",
+            (qid, qid),
+        ).fetchall()
+        q_clean = str(query_text or "").strip()
+        if q_clean:
+            scored = []
+            for r in rows:
+                sc = score_multitoken_match(q_clean, r["title"], r["scope_md"], r["entry_id"])
+                if sc > 0:
+                    scored.append((sc, dict(r)))
+            scored.sort(key=lambda x: -x[0])
+            matches = [item for _, item in scored[:10]]
         else:
-            rows = conn.execute(
-                "SELECT entry_id, question_id, radar_kind, title, scope_md FROM v_library_avoidance_radar WHERE (? = 'ALL' OR question_id = ?) ORDER BY created_at DESC LIMIT 10",
-                (qid, qid),
-            ).fetchall()
-            matches = [dict(r) for r in rows]
+            matches = [dict(r) for r in rows[:10]]
         result = {"preview_kind": pk, "query_text": query_text, "matched_avoidance_records": matches}
 
     elif pk == "wave_verdict":

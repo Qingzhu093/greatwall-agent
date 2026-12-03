@@ -235,7 +235,8 @@ export function installLiveClockObservers({
       }
       return
     }
-    const unlocked = Boolean(rowData.first_reflection_unlocked)
+    const isReviseSlot = nodeStatus === 'ACTIVE_REVISING'
+    const unlocked = isReviseSlot || Boolean(rowData.first_reflection_unlocked)
     const effWindow = Number(rowData.effective_context_window || rowData.context_window_tokens || sample.contextWindow || contextWindowTokens || 360_000)
 
     const { pressurePct, trigger } = evaluateContextClockTrigger({
@@ -251,7 +252,7 @@ export function installLiveClockObservers({
       emitOnce('HANDOFF_SEAL', pressurePct, `${sourceHook}:gentle_exit:${String(rowData.pending_handoff_reason).slice(0, 48)}`)
       return rowData
     }
-    if (unlocked && rowData.holiday_completed === false && pressurePct >= effHolidayPct) {
+    if (!isReviseSlot && unlocked && rowData.holiday_completed === false && pressurePct >= effHolidayPct) {
       if (!holidayTriggered) {
         holidayTriggered = true
         emitOnce('HOLIDAY_52', pressurePct, sourceHook)
@@ -260,7 +261,7 @@ export function installLiveClockObservers({
     }
     if (trigger === 'HANDOFF_SEAL') {
       emitOnce('HANDOFF_SEAL', pressurePct, sourceHook)
-    } else if (trigger === 'REFLECT_37' && !lastTriggerEmitted) {
+    } else if (trigger === 'REFLECT_37' && !isReviseSlot && !lastTriggerEmitted) {
       emitOnce('REFLECT_37', pressurePct, sourceHook)
     }
     return rowData
@@ -310,10 +311,6 @@ export function shouldConcludeTurnAfterTool(toolName, res) {
     return trigger === 'REFLECT_37' || trigger === 'HANDOFF_SEAL'
   }
   if (!TURN_CONCLUDING_TOOLS.has(toolName)) return false
-  if (toolName === 'submit_stage1_blind_ledger') {
-    const v = String(res?.data?.stage1_verdict || '').toUpperCase()
-    return v === 'REVISE' || v === 'REFUTED'
-  }
   return true
 }
 
@@ -387,7 +384,7 @@ export function registerScopedMcpTools({
 
         // 基础设施/RPC/取消/超时故障由 bridge.callTool 直接 throw，交由 DSH 管线如实记录工具失败；
         // 科研/制度返回（{ ok: false, error_code, ... }）保留为结构化 JSON 收据供模型消费自纠。
-        const bindsNode = toolName === 'request_internal_survey' || toolName === 'submit_holiday_bet'
+        const bindsNode = toolName === 'submit_holiday_bet'
         const toolArgs = bindsNode && nodeId ? { ...args, node_id: nodeId } : args
         let res = await bridge.callTool(toolName, toolArgs, {
           workspaceRoot,
@@ -425,7 +422,8 @@ export function registerScopedMcpTools({
             })
           }
           const trigger = res?.data?.clock_signal?.trigger
-          if (trigger === 'REFLECT_37' || trigger === 'HANDOFF_SEAL') {
+          const isReviseStatus = String(res?.state_snapshot?.node_status || '') === 'ACTIVE_REVISING'
+          if (trigger === 'HANDOFF_SEAL' || (trigger === 'REFLECT_37' && !isReviseStatus)) {
             exec.concludeTurn()
             if (typeof onTurnSignal === 'function') {
               onTurnSignal({ role, nodeId, sessionId: agent.id, toolName, trigger, receipt: res })

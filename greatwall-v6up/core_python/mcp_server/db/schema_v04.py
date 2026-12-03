@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS subproblem_archive_maps (
     map_id TEXT PRIMARY KEY,
     question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
     revision INTEGER NOT NULL,
-    archive_map_md TEXT NOT NULL CHECK(length(archive_map_md) <= 2500),
+    archive_map_md TEXT NOT NULL CHECK(length(archive_map_md) BETWEEN 80 AND 24000),
     cited_entry_ids_json TEXT NOT NULL DEFAULT '[]',
     trigger_reason TEXT NOT NULL DEFAULT 'MANUAL',
     created_at TEXT NOT NULL,
@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS method_families (
     latest_tree_mandate_md TEXT NOT NULL DEFAULT '',
     donor_node_ids_json TEXT NOT NULL DEFAULT '[]',
     donor_family_ids_json TEXT NOT NULL DEFAULT '[]',
+    borrowed_slot_from TEXT DEFAULT NULL,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_families_q ON method_families(question_id, family_status);
@@ -140,14 +141,16 @@ CREATE TABLE IF NOT EXISTS review_queue (
     question_id TEXT NOT NULL,
     source_node_id TEXT NOT NULL,
     source_type TEXT NOT NULL CHECK(source_type IN (
-        'LEVEL1_MANUSCRIPT','LEVEL4A_BARRIER','AUDITOR_SALVAGED_LEMMA','LOCAL_LEMMA_SUBMISSION',
+        'LEVEL1_MANUSCRIPT','LEVEL4A_BARRIER','SALVAGE','AUDITOR_SALVAGED_LEMMA','LOCAL_LEMMA_SUBMISSION',
         'SNAPSHOT_MANUSCRIPT','COMPOSITE_FULL_GOAL'
     )),
     proposer_session_id TEXT NOT NULL,
-    review_status TEXT NOT NULL DEFAULT 'STAGE1_BLIND' CHECK(review_status IN (
-        'STAGE1_BLIND','STAGE2_UNBLIND','CLOSED_ACCEPTED','CLOSED_TREE_VERIFIED',
-        'CLOSED_REVISE','CLOSED_REFUTED','CLOSED_DUPLICATE'
+    review_status TEXT NOT NULL DEFAULT 'STAGE1_TRIAGE' CHECK(review_status IN (
+        'STAGE1_TRIAGE','STAGE2_BLIND_VERIFY','STAGE1_BLIND','STAGE2_UNBLIND',
+        'CLOSED_ACCEPTED','CLOSED_TREE_VERIFIED','CLOSED_REVISE','CLOSED_LOW_VALUE',
+        'CLOSED_REFUTED','CLOSED_DUPLICATE'
     )),
+    candidate_tier TEXT NOT NULL DEFAULT '' CHECK(candidate_tier IN ('','CORE_L3','TREE_VERIFIED')),
     manuscript_title TEXT NOT NULL DEFAULT '',
     non_blocking INTEGER NOT NULL DEFAULT 1,
     declared_citations_json TEXT NOT NULL DEFAULT '[]',
@@ -173,10 +176,11 @@ CREATE TABLE IF NOT EXISTS review_queue (
     chief_audit_focus_md TEXT NOT NULL DEFAULT '',
     sanitized_code_diff_md TEXT NOT NULL DEFAULT '',
     stage1_ledger_json TEXT,
+    stage2_ledger_json TEXT,
     stage1_locked_at TEXT,
     final_locked_at TEXT,
     final_verdict TEXT CHECK(
-        final_verdict IN ('ACCEPT','ACCEPT_NARROWED','VERIFIED_IN_TREE','REVISE','REFUTED','REJECT_DUPLICATE')
+        final_verdict IN ('ACCEPT','ACCEPT_NARROWED','VERIFIED_IN_TREE','REVISE','REJECT_LOW_VALUE','REFUTED','REJECT_DUPLICATE')
         OR final_verdict IS NULL
     ),
     revision_requests_json TEXT,
@@ -260,6 +264,7 @@ CREATE TABLE IF NOT EXISTS runtime_effects (
         'CANCEL_NODE_SESSION',
         'WAKE_BLOCKED_BRANCH',
         'REFRESH_ARCHIVE_MAP',
+        'RUN_TOPIC_SURVEY',
         'RUN_INTERNAL_SURVEY',
         'RUN_WAVE_CONFERENCE',
         'NOTIFY_POLICY_CHANGED',
@@ -295,7 +300,7 @@ CREATE TABLE IF NOT EXISTS wave_conferences (
     wave_no INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'ASSEMBLING' CHECK(status IN (
         'ASSEMBLING',
-        'ROUND_1_OPEN_POSTS', 'ROUND_2_PEER_REPLIES', 'CHAIR_MODERATION', 'FOLLOWUP_DEBATE',
+        'ROUND_1_OPEN_POSTS', 'ROUND_2_PEER_REPLIES', 'FREE_DISCUSSION', 'CHAIR_MODERATION', 'FOLLOWUP_DEBATE',
         'ROUND_1_CRITIQUE', 'ROUND_2_REBUTTAL', 'SURVEY_REFRESHING',
         'ADJUDICATING', 'PENDING_HUMAN_APPROVAL', 'COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED'
     )),
@@ -327,9 +332,9 @@ CREATE TABLE IF NOT EXISTS tree_frontier_leads (
     family_id TEXT NOT NULL REFERENCES method_families(family_id),
     source_node_id TEXT REFERENCES lineage_nodes(node_id),
     created_by_source TEXT NOT NULL DEFAULT 'companion'
-        CHECK(created_by_source IN ('parse0_seed', 'companion', 'conference_communique', 'chief_human')),
+        CHECK(created_by_source IN ('parse0_seed', 'companion', 'conference_communique', 'chief_human', 'verifier_revise', 'gap_fulfilled')),
     lead_kind TEXT NOT NULL DEFAULT 'EXTEND'
-        CHECK(lead_kind IN ('EXTEND', 'BACKTRACK_BRANCH', 'INTRA_MERGE', 'REVISE_MANUSCRIPT')),
+        CHECK(lead_kind IN ('EXTEND', 'BACKTRACK_BRANCH', 'INTRA_MERGE', 'SYNTHESIS_MERGE', 'REVISE_MANUSCRIPT')),
     anchor_node_id TEXT REFERENCES lineage_nodes(node_id),
     secondary_node_ids_json TEXT NOT NULL DEFAULT '[]',
     target_review_id TEXT REFERENCES review_queue(review_id),
@@ -417,12 +422,60 @@ ORDER BY
     l.created_at DESC;
 """
 
+V043_LIBRARY_SURVEYS_DDL = """
+-- ============================================================================
+-- v0.4.3 多篇独立专题综述主表与按需专题综述请求队列（双路径并存、互不覆盖）
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS library_surveys (
+    survey_id TEXT PRIMARY KEY,
+    question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
+    topic_slug TEXT NOT NULL,
+    survey_kind TEXT NOT NULL CHECK(survey_kind IN ('ON_DEMAND_TOPIC', 'POST_CONFERENCE_SYNTHESIS')),
+    revision INTEGER NOT NULL DEFAULT 1,
+    title TEXT NOT NULL,
+    one_line_summary TEXT NOT NULL DEFAULT '',
+    body_md TEXT NOT NULL CHECK(length(body_md) BETWEEN 80 AND 24000),
+    cited_entry_ids_json TEXT NOT NULL DEFAULT '[]',
+    linked_conference_id TEXT DEFAULT NULL,
+    linked_request_id TEXT DEFAULT NULL,
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'SUPERSEDED')),
+    created_at TEXT NOT NULL,
+    UNIQUE(question_id, topic_slug, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_library_surveys_q_status ON library_surveys(question_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS topic_survey_requests (
+    req_id TEXT PRIMARY KEY,
+    question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
+    requester_role TEXT NOT NULL,
+    requester_node_id TEXT DEFAULT NULL,
+    topic_slug TEXT NOT NULL,
+    focus_md TEXT NOT NULL,
+    seed_entry_ids_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'FULFILLED', 'CANCELLED')),
+    fulfilled_survey_id TEXT DEFAULT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_topic_survey_req_q_status ON topic_survey_requests(question_id, status, created_at ASC);
+"""
+
 V04_INCREMENTAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("instruments", "purpose_one_liner", "TEXT NOT NULL DEFAULT ''"),
     ("instruments", "usage_manual_md", "TEXT NOT NULL DEFAULT ''"),
+    ("instruments", "tool_kind", "TEXT NOT NULL DEFAULT 'ANALYZER'"),
+    ("instruments", "adapter_type", "TEXT NOT NULL DEFAULT 'python_eval'"),
+    ("instruments", "source_origin", "TEXT NOT NULL DEFAULT 'WORKS_BUILT'"),
+    ("instruments", "authority_level", "TEXT NOT NULL DEFAULT 'RESEARCH_TOOL'"),
+    ("instruments", "env_allowlist_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("observations", "adapter_type", "TEXT NOT NULL DEFAULT 'python_eval'"),
+    ("observations", "output_artifacts_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("parse0_contract", "benchmark_gate_instruments_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("wave_conferences", "linked_survey_id", "TEXT DEFAULT NULL"),
     ("works_engineering_queue", "target_node_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("works_engineering_queue", "discriminator_eval_report_json", "TEXT NOT NULL DEFAULT '{}'"),
     ("subproblem_runtime_state", "question_goal_md", "TEXT NOT NULL DEFAULT ''"),
     ("survey_requests", "deepen_ref_id", "TEXT DEFAULT NULL"),
     ("survey_requests", "fulfilled_ref_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("method_families", "borrowed_slot_from", "TEXT DEFAULT NULL"),
 )

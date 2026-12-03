@@ -11,7 +11,7 @@ import { disposeNodeCompanion, driveExplorerCompanionPair } from './pair_lifecyc
 import { WorkspaceInstanceLock } from './runtime/instance_lock.js'
 import { WorkerSlotAllocator } from './runtime/worker_slots.js'
 import {
-  RuntimeEffectsConsumer, deliverBranchNote, runArchiveMapRefresh, runInternalSurvey,
+  RuntimeEffectsConsumer, deliverBranchNote, runArchiveMapRefresh,
 } from './runtime/effects_consumer.js'
 import { HumanTakeoverCoordinator } from './sessions/human_takeover.js'
 import { GovernanceItemCircuitBreaker, selectDispatchableExplorers } from './orchestrator/circuit_breaker.js'
@@ -81,6 +81,7 @@ export class GreatwallOrchestrator {
     this._runningGov = new Map()
     this._govCooldownUntil = new Map()
     this._explorerCooldownUntil = new Map()
+    this._explorerErrorStreaks = new Map()
     this._nodeCompanionSessions = new Map()
     this._seenAmbiguousAlertIds = new Set()
     this._stage3Done = false
@@ -142,10 +143,10 @@ export class GreatwallOrchestrator {
       },
       WAKE_BLOCKED_BRANCH: async () => { this._wakeLoop() },
       SPAWN_PAIR: async () => { this._wakeLoop() },
-      RUN_INTERNAL_SURVEY: (...args) => runInternalSurvey((opts) => this.spawnAndRunAgent(opts), ...args),
       RUN_WAVE_CONFERENCE: async () => { this._wakeLoop() },
       // B-13：不再空转忽略，真实发起无状态 library_chronicler 重算《馆藏生态地图》
       REFRESH_ARCHIVE_MAP: (...args) => runArchiveMapRefresh((opts) => this.spawnAndRunAgent(opts), ...args),
+      RUN_TOPIC_SURVEY: (...args) => runArchiveMapRefresh((opts) => this.spawnAndRunAgent(opts), ...args),
     }
   }
 
@@ -440,6 +441,7 @@ export class GreatwallOrchestrator {
     this._itemBreaker.resetAll()
     this._govCooldownUntil.clear()
     this._explorerCooldownUntil.clear()
+    this._explorerErrorStreaks.clear()
     this._poolState = 'running'
     this.telemetry.setOrchestratorState('running')
     this._wakeLoop()
@@ -694,8 +696,10 @@ export class GreatwallOrchestrator {
         if (err?.code === 'GREATWALL_RUN_ABORTED') return
         failed = true
         this._lastError = `[explorer:${nid}] ${String(err?.message || err)}`
-        this._explorerCooldownUntil?.set(nid, Date.now() + 3000)
-        this.telemetry.recordEvent('explorer_worker_error', { nodeId: nid, error: String(err?.message || err) })
+        const streak = (this._explorerErrorStreaks?.get(nid) || 0) + 1
+        this._explorerErrorStreaks?.set(nid, streak)
+        this._explorerCooldownUntil?.set(nid, Date.now() + Math.min(60000, 3000 * (2 ** Math.min(streak - 1, 5))))
+        this.telemetry.recordEvent('explorer_worker_error', { nodeId: nid, streak, error: String(err?.message || err) })
       })
       .finally(async () => {
         // 温和退场 / HANDOFF_SEAL 封存完成后才走到这里：先回收控制面席位，再释放本地槽位（B-07 / B-10）
@@ -707,10 +711,7 @@ export class GreatwallOrchestrator {
         this._runningExplorers.delete(nid)
         this.slotAllocator.release(nid)
         this._syncSlotsToTelemetry()
-        if (!failed) {
-          this._explorerCooldownUntil?.delete(nid)
-          this._wakeLoop()
-        }
+        if (!failed) { this._explorerCooldownUntil?.delete(nid); this._explorerErrorStreaks?.delete(nid); this._wakeLoop() }
       })
     this._runningExplorers.set(nid, { promise: p, node, sessionId: expSessionId, slotTier, startedAt: Date.now() })
     this._syncSlotsToTelemetry()

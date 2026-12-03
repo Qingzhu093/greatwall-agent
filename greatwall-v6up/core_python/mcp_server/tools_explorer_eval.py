@@ -62,9 +62,11 @@ def tool_submit_holiday_bet(
         "testable_hypothesis_md": testable_hypothesis_md.strip(),
         "falsification_experiment_md": falsification_experiment_md.strip(),
     }
-    for field, limit in (("anomaly_or_analogy_md", 600), ("testable_hypothesis_md", 500), ("falsification_experiment_md", 500)):
-        if not 30 <= len(bet[field]) <= limit:
-            raise FailClosedError(ERR_INVALID_INPUT, f"{field} 当前 {len(bet[field])} 字，须为 30–{limit} 字")
+    cfg = load_runtime_config()
+    hard_limit = max(600, int(cfg.get("holiday_bet_field_hard_chars", 2000) or 2000))
+    for field in ("anomaly_or_analogy_md", "testable_hypothesis_md", "falsification_experiment_md"):
+        if not 30 <= len(bet[field]) <= hard_limit:
+            raise FailClosedError(ERR_INVALID_INPUT, f"{field} 当前 {len(bet[field])} 字，须为 30–{hard_limit} 字")
     with rw_immediate_tx(conn):
         node = conn.execute(
             "SELECT question_id, holiday_prompt_id, holiday_completed, node_status FROM lineage_nodes WHERE node_id = ?",

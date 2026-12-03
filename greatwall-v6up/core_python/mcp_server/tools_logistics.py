@@ -449,6 +449,7 @@ def tool_fork_branch(
         check_question_branch_quota(conn, question_id, family_id=fid)
         if str(fam["family_status"]) == "BLOCKED" and str(new_mechanism_note or "").strip():
             conn.execute("UPDATE method_families SET family_status = 'ACTIVE' WHERE family_id = ?", (fid,))
+        is_revising = initial_status == "ACTIVE_REVISING"
         conn.execute(
             """
             INSERT INTO lineage_nodes(
@@ -456,8 +457,9 @@ def tool_fork_branch(
                 worktree_abs_path, retained_snapshot_abs_path, about_md, requires_json,
                 revise_count, last_revision_requests_json, spec_revision,
                 branch_kind, protection_generations_left, companion_session_id,
+                first_reflection_unlocked, holiday_completed,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 'PURE', ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 'PURE', ?, ?, ?, ?, ?, ?)
             """,
             (
                 new_nid,
@@ -475,6 +477,8 @@ def tool_fork_branch(
                 active_spec_rev,
                 default_prot,
                 f"gw-comp-{new_nid}",
+                1 if is_revising else 0,
+                1 if is_revising else 0,
                 now,
                 now,
             ),

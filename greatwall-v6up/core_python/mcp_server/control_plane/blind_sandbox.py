@@ -30,9 +30,19 @@ from .workspace_sync import (
 _TEXT_SANITIZE_EXTS = frozenset(
     {".py", ".json", ".txt", ".md", ".yaml", ".yml", ".toml", ".csv", ".tsv", ".cfg", ".ini", ".c", ".cpp", ".h", ".rs", ".jl", ".lean", ".tex", ".sh", ".ps1"}
 )
+_AUTO_OMIT_LARGE_DATA_EXTS = frozenset({".json", ".jsonl", ".csv", ".tsv", ".log", ".out", ".err", ".ndjson", ".npz", ".npy", ".parquet", ".h5", ".hdf5", ".pkl", ".pt", ".pth", ".bin"})
+_SANDBOX_LARGE_DATA_LIMIT_BYTES = 2 * 1024 * 1024
 
 
-def _copy_sanitized_tree(src: Path, dst: Path, *, sandbox_root: Path, staged_files: list[str]) -> None:
+def _copy_sanitized_tree(
+    src: Path,
+    dst: Path,
+    *,
+    sandbox_root: Path,
+    staged_files: list[str],
+    omitted_large_data: list[dict[str, Any]] | None = None,
+    rel_prefix: str = "",
+) -> None:
     if not src.is_dir():
         return
     for tf in sorted(src.rglob("*")):
@@ -41,6 +51,23 @@ def _copy_sanitized_tree(src: Path, dst: Path, *, sandbox_root: Path, staged_fil
         if tf.name.startswith("PUBLISHED_AS_"):
             continue
         rel_sub = tf.relative_to(src)
+        # v0.4.2-alpha.2：沙箱与胶囊 100% 口径一致——超过 2MB 的纯数据/日志文件不硬链接也不打入沙箱（防破盲与膨胀），仅记录位置指引
+        try:
+            fsize = tf.stat().st_size
+        except OSError:
+            fsize = 0
+        if tf.suffix.lower() in _AUTO_OMIT_LARGE_DATA_EXTS and fsize > _SANDBOX_LARGE_DATA_LIMIT_BYTES:
+            if omitted_large_data is not None:
+                rel_key = f"{rel_prefix.rstrip('/')}/{rel_sub.as_posix()}" if rel_prefix else rel_sub.as_posix()
+                omitted_large_data.append(
+                    {
+                        "rel_path": rel_key,
+                        "size_bytes": fsize,
+                        "reason": "exceeds_appendix_file_limit_2MB",
+                        "source_location": "保留在源节点归档快照（retained_snapshot_abs_path）同相对路径下",
+                    }
+                )
+            continue
         out_fp = dst / rel_sub
         out_fp.parent.mkdir(parents=True, exist_ok=True)
         if tf.suffix.lower() in _TEXT_SANITIZE_EXTS:
@@ -164,7 +191,9 @@ def _stage_readonly_instruments(
 
         local_rel = None
         if src_fp is not None:
-            dst = inst_dir / f"{iid}_v{r['version']}_{src_fp.name}"
+            ver_prefix = f"{iid}_v{r['version']}_"
+            dst_name = src_fp.name if src_fp.name.startswith(ver_prefix) else f"{ver_prefix}{src_fp.name}"
+            dst = inst_dir / dst_name
             shutil.copy2(src_fp, dst)
             local_rel = dst.relative_to(sandbox_dir).as_posix()
             staged_files.append(local_rel)
@@ -230,6 +259,40 @@ def _stage_parent_baseline_and_diff(
             spath = str(rrow["artifact_snapshot_abs_path"] or "").strip()
             if spath and Path(spath).is_dir():
                 baseline_dir = Path(spath)
+    else:
+        # v0.4.2 同树迭代 Diff 快车道：沿 parent_node_id 向上回溯最多 5 代，自动匹配同树最近一篇已审基线
+        cur_nid = str(rev["source_node_id"] or "").strip()
+        src_row = (
+            conn.execute("SELECT parent_node_id, family_id FROM lineage_nodes WHERE node_id = ?", (cur_nid,)).fetchone()
+            if cur_nid
+            else None
+        )
+        src_fam = str(src_row["family_id"] or "") if src_row is not None else ""
+        anc_id = str(src_row["parent_node_id"] or "").strip() if src_row is not None else ""
+        for _ in range(5):
+            if not anc_id:
+                break
+            prev_rev = conn.execute(
+                """
+                SELECT review_id, manuscript_title, column_a_snapshot_md, artifact_snapshot_abs_path
+                FROM review_queue
+                WHERE source_node_id = ? AND review_id != ?
+                  AND review_status IN ('CLOSED_ACCEPTED', 'CLOSED_TREE_VERIFIED')
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (anc_id, str(rev["review_id"])),
+            ).fetchone()
+            if prev_rev is not None:
+                baseline_title = f"同树前序已审基线（已脱敏）: {_SENSITIVE_COMMENT_RE.sub('<REDACTED_ID>', str(prev_rev['manuscript_title'] or ''))}"
+                baseline_text = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(prev_rev["column_a_snapshot_md"] or ""))
+                spath = str(prev_rev["artifact_snapshot_abs_path"] or "").strip()
+                if spath and Path(spath).is_dir():
+                    baseline_dir = Path(spath)
+                break
+            arow = conn.execute("SELECT parent_node_id, family_id FROM lineage_nodes WHERE node_id = ?", (anc_id,)).fetchone()
+            if arow is None or (src_fam and str(arow["family_id"] or "") != src_fam):
+                break
+            anc_id = str(arow["parent_node_id"] or "").strip()
 
     if not baseline_title and not baseline_text:
         return
@@ -276,16 +339,31 @@ def stage_blind_review_sandbox(
     *,
     workspace_root: str,
     review_id: str,
+    reuse_if_ready: bool = False,
 ) -> dict[str, Any]:
     """为 `library_verifier` 现建双区空白盲审沙箱 `blind_sandbox_<review_id>/{submission/, reviewer_scratch/}`。"""
     paths = resolve_storage_paths(workspace_root)
     safe_rev = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(review_id))
     sandbox_dir = paths["blind_sandboxes_dir"] / f"blind_sandbox_{safe_rev}"
+    submission_dir = sandbox_dir / "submission"
+    scratch_dir = sandbox_dir / "reviewer_scratch"
+    ready_marker = sandbox_dir / ".sandbox_ready.json"
+    if reuse_if_ready and ready_marker.is_file() and submission_dir.is_dir() and scratch_dir.is_dir():
+        try:
+            meta = json.loads(ready_marker.read_text(encoding="utf-8"))
+            if str(meta.get("review_id") or "") == str(review_id):
+                return {
+                    "sandbox_abs_path": str(sandbox_dir),
+                    "submission_abs_path": str(submission_dir),
+                    "reviewer_scratch_abs_path": str(scratch_dir),
+                    "staged_files": list(meta.get("staged_files") or []),
+                    "reused": True,
+                }
+        except Exception:
+            pass
     if sandbox_dir.exists():
         _rmtree_force(sandbox_dir)
     sandbox_dir.mkdir(parents=True, exist_ok=True)
-    submission_dir = sandbox_dir / "submission"
-    scratch_dir = sandbox_dir / "reviewer_scratch"
     submission_dir.mkdir(parents=True, exist_ok=True)
     scratch_dir.mkdir(parents=True, exist_ok=True)
     (scratch_dir / "README.txt").write_text(
@@ -345,9 +423,7 @@ def stage_blind_review_sandbox(
     focus_banner = f"> **[总控独立复审核查焦点]**\n> {focus_md}\n\n" if focus_md else ""
     paper_content = f"# {rev['manuscript_title']}\n\n{focus_banner}{col_a}\n"
     (submission_dir / "paper.md").write_text(paper_content, encoding="utf-8")
-    (sandbox_dir / "manuscript_column_a.md").write_text(paper_content, encoding="utf-8")
     staged_files.append("submission/paper.md")
-    staged_files.append("manuscript_column_a.md")
 
     # 2. 拷入脱敏论文包 appendix/ + supporting/（或兜底拷入入口脚本 + tools/ + runs/；修复无单文件入口漏拷 tools/ Bug！）
     node = conn.execute(
@@ -365,17 +441,40 @@ def stage_blind_review_sandbox(
             src_base = Path(cand)
             break
 
+    omitted_large_data: list[dict[str, Any]] = []
     if src_base is not None:
         pdir_src = (src_base / paper_dir_rel) if paper_dir_rel else None
         if pdir_src is not None and pdir_src.is_dir():
-            _copy_sanitized_tree(pdir_src / "appendix", submission_dir / "appendix", sandbox_root=sandbox_dir, staged_files=staged_files)
-            _copy_sanitized_tree(pdir_src / "supporting", submission_dir / "supporting", sandbox_root=sandbox_dir, staged_files=staged_files)
-        # 无论是否声明单一 art_rel，一律兜底拷入 tools/ 与 runs/ 文本摘要
+            _copy_sanitized_tree(
+                pdir_src / "appendix",
+                submission_dir / "appendix",
+                sandbox_root=sandbox_dir,
+                staged_files=staged_files,
+                omitted_large_data=omitted_large_data,
+                rel_prefix="appendix",
+            )
+            _copy_sanitized_tree(
+                pdir_src / "supporting",
+                submission_dir / "supporting",
+                sandbox_root=sandbox_dir,
+                staged_files=staged_files,
+                omitted_large_data=omitted_large_data,
+                rel_prefix="supporting",
+            )
+        # 若未通过论文包 appendix/ 拷入独立入口脚本，则补拷到 submission/appendix/（避免产生 submission/appendix/papers/.../appendix/... 畸形重复路径）
         if art_rel and (src_base / art_rel).is_file():
-            raw_code = (src_base / art_rel).read_text(encoding="utf-8", errors="replace")
-            sanitized_code = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", raw_code)
-            for base_dst in (submission_dir / "appendix", sandbox_dir):
-                dst_art = base_dst / Path(art_rel)
+            art_src_real = (src_base / art_rel).resolve()
+            already_in_pdir_appendix = False
+            if pdir_src is not None and (pdir_src / "appendix").is_dir():
+                try:
+                    art_src_real.relative_to((pdir_src / "appendix").resolve())
+                    already_in_pdir_appendix = True
+                except ValueError:
+                    already_in_pdir_appendix = False
+            if not already_in_pdir_appendix:
+                raw_code = (src_base / art_rel).read_text(encoding="utf-8", errors="replace")
+                sanitized_code = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", raw_code)
+                dst_art = submission_dir / "appendix" / Path(art_rel)
                 dst_art.parent.mkdir(parents=True, exist_ok=True)
                 dst_art.write_text(sanitized_code, encoding="utf-8")
                 staged_files.append(dst_art.relative_to(sandbox_dir).as_posix())
@@ -383,7 +482,53 @@ def stage_blind_review_sandbox(
             _copy_sanitized_tree(src_base / "tools", submission_dir / "appendix" / "tools", sandbox_root=sandbox_dir, staged_files=staged_files)
             _copy_sanitized_tree(src_base / "tools", sandbox_dir / "tools", sandbox_root=sandbox_dir, staged_files=staged_files)
         if (src_base / "runs").is_dir() and not (submission_dir / "supporting").exists():
-            _copy_sanitized_tree(src_base / "runs", submission_dir / "supporting" / "runs", sandbox_root=sandbox_dir, staged_files=staged_files)
+            _copy_sanitized_tree(
+                src_base / "runs",
+                submission_dir / "supporting" / "runs",
+                sandbox_root=sandbox_dir,
+                staged_files=staged_files,
+                omitted_large_data=omitted_large_data,
+                rel_prefix="supporting/runs",
+            )
+
+    if omitted_large_data:
+        omit_lines = [
+            "# 已省略的超大纯数据/日志文件位置指引 (OMITTED_LARGE_DATA)",
+            "",
+            "> 以下派生原始明细数据超过单文件 2 MB 上限；为与冻结胶囊口径一致且不破盲，未打包入盲审沙箱。",
+            "> 红队请直接运行 `submission/appendix/` 中的复现代码或核对论文摘要表。",
+            "",
+        ]
+        for item in omitted_large_data:
+            omit_lines.append(
+                f"- `{item['rel_path']}` ({item['size_bytes']} bytes, reason=`{item['reason']}`): {item['source_location']}"
+            )
+        omit_fp = submission_dir / "OMITTED_LARGE_DATA.md"
+        omit_fp.write_text("\n".join(omit_lines) + "\n", encoding="utf-8")
+        staged_files.append("submission/OMITTED_LARGE_DATA.md")
+
+    # 2b. 写入纯客观的 Stage 1 待验靶点 CLAIMS_TO_VERIFY.md（物理隔离 N/S/candidate_tier/family_id！）
+    try:
+        s1_obj = json.loads(rev["stage1_ledger_json"] or "{}")
+    except Exception:
+        s1_obj = {}
+    claims_list = s1_obj.get("claims_to_verify") if isinstance(s1_obj, dict) else None
+    if isinstance(claims_list, list) and claims_list:
+        c_lines = ["# 本次定向盲审核心待验主张 (CLAIMS_TO_VERIFY)", ""]
+        for idx, c in enumerate(claims_list, 1):
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("claim_id") or f"C{idx}")
+            stmt = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(c.get("statement_md") or ""))
+            chk = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(c.get("falsification_check_md") or ""))
+            c_lines.append(f"## {cid}")
+            c_lines.append(f"- **待验主张**: {stmt}")
+            if chk:
+                c_lines.append(f"- **建议核验抓手**: {chk}")
+            c_lines.append("")
+        claims_fp = submission_dir / "CLAIMS_TO_VERIFY.md"
+        claims_fp.write_text("\n".join(c_lines), encoding="utf-8")
+        staged_files.append("submission/CLAIMS_TO_VERIFY.md")
 
     # 3. 拷入绑定 [Obs###] 脱敏客观收据 JSON 与冻结代码快照
     obs_ids = json.loads(rev["bound_obs_ids_json"] or "[]")
@@ -408,7 +553,7 @@ def stage_blind_review_sandbox(
                     raise FailClosedError(ERR_NOT_FOUND, f"观测 {r['obs_id']} 的冻结代码快照缺失或越界")
                 code_snapshot = f"submission/obs_snapshots/{r['obs_id']}"
                 dst = sandbox_dir / code_snapshot
-                shutil.copytree(src, dst, symlinks=False)
+                shutil.copytree(src, dst, symlinks=False, dirs_exist_ok=True)
                 staged_files.extend(
                     fp.relative_to(sandbox_dir).as_posix() for fp in sorted(dst.rglob("*")) if fp.is_file()
                 )
@@ -502,11 +647,22 @@ def stage_blind_review_sandbox(
         elif top_item.is_dir():
             _set_tree_readonly(top_item, True)
 
+    final_staged = sorted(set(staged_files))
+    try:
+        if ready_marker.exists():
+            os.chmod(ready_marker, 0o666)
+        ready_marker.write_text(
+            json.dumps({"review_id": str(review_id), "staged_files": final_staged}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        os.chmod(ready_marker, 0o444)
+    except OSError:
+        pass
     return {
         "sandbox_abs_path": str(sandbox_dir),
         "submission_abs_path": str(submission_dir),
         "reviewer_scratch_abs_path": str(scratch_dir),
-        "staged_files": sorted(set(staged_files)),
+        "staged_files": final_staged,
     }
 
 
@@ -526,7 +682,13 @@ def _rmtree_force(root: Path) -> None:
     if not root.exists():
         return
     _set_tree_readonly(root, False)
-    shutil.rmtree(root, ignore_errors=True)
+    def _onexc(fn: Any, p: str, _exc: BaseException) -> None:
+        try:
+            os.chmod(p, 0o700)
+            fn(p)
+        except OSError:
+            pass
+    shutil.rmtree(root, onexc=_onexc)
 
 
 def cleanup_blind_review_sandbox(workspace_root: str, review_id: str) -> dict[str, Any]:

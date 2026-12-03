@@ -1,164 +1,195 @@
-# 知识卡 04（`v0.4.0` 权威净室定稿）：全量数据模型、精确 SQLite DDL、无损热迁移与 8 角色 × 46 窄工具契约
+# GreatWall Agent 全量数据模型、SQLite DDL、触发器与 43 工具契约参考手册（`v0.4.3`）
 
-> **权威基线**：本文件与根目录 [`ARCHITECTURE.md`](../../ARCHITECTURE.md)、[`MODULE_MAP.md`](../../greatwall-v6up/MODULE_MAP.md) 及四篇子系统架构白皮书（`ARCH_PAPER_01`–`04`）100% 精确对齐，直接对应真实源码 [`core_python/mcp_server/db/schema_v04.py`](../../greatwall-v6up/core_python/mcp_server/db/schema_v04.py) 与 [`dsh_plugin/lib/contracts.generated.json`](../../greatwall-v6up/dsh_plugin/lib/contracts.generated.json)（`CONTRACTS_SCHEMA_VERSION = "0.4.0"`）。
+> **适用版本**：GreatWall Agent `v0.4.3`（`CONTRACTS_SCHEMA_VERSION = "0.4.3"`）  
+> **文档定位（权威施工参考）**：本文是 GreatWall Agent 数据库真相源与 MCP 工具接口的**全量权威参考手册**，涵盖 `core_python/mcp_server/db/` 与 `core_python/mcp_server/tool_registry.py` 的完整规范。阅读本文后，人类审阅者与开发协作者无需翻阅十余个源码文件，即可直接查明**全部 34 张纯净核心业务表的列级结构与状态机语义（已彻底退役对中文失效的 FTS5 虚表与 6 条同步触发器）、2 个只读视图、5 条纯业务防篡改硬约束触发器、全院 8 角色 × 43 个内核窄工具的精确参数签名与行为边界，以及从历史旧库到 `v0.4.3` 的幂等无损热迁移规程**。
 
 ---
 
-## 一、净室 `v0.4.0` 物理表、视图与触发器全景总索引
+## 目录
 
-新库初始化共生成 **33 张核心业务表 + 2 张 FTS5 虚拟表（合计 35 表）+ 2 个只读视图 + 11 条触发器（4 条防篡改硬触发器 + 1 条纪元继承触发器 + 6 条 FTS5 同步触发器）+ 32 条索引**。
+- [第一部分：数据库全景与全部 34 张表列级结构参考](#第一部分数据库全景与全部-34-张表列级结构参考)
+- [第二部分：核心只读视图与全部 5 条触发器精确语义](#第二部分核心只读视图与全部-5-条触发器精确语义)
+- [第三部分：全院 8 角色 × 43 个内核窄工具全量精确契约表](#第三部分全院-8-角色--43-个内核窄工具全量精确契约表)
+- [第四部分：存量旧库到 `v0.4.3` 幂等无损热迁移规程](#第四部分存量旧库到-v043-幂等无损热迁移规程)
+- [第五部分：代码契约单一真源与 `v0.4.3` 同步核查清单](#第五部分代码契约单一真源与-v043-同步核查清单)
 
-> **净室物理删除清单（与 `v0.3.x` 决裂）**：物理删除 `lineage_briefings` 表、`subproblem_living_surveys` 表、`lineage_nodes` 旧列（`column_a_facts_md / column_b_hypothesis_md / will_md / explorer_will_md / mechanism_summary`）、`internal_research_ledger` 旧列（`publish_tier / parent_entry_id`）、`method_families.taboo_clusters_json` 以及旧枚举 `'ADDENDUM' / 'MARGINAL_NOTE' / 'HANDOFF_70'`。
+---
 
-| 所属子系统 | 物理表名（33 业务表 + 2 FTS5） | 主键 | `v0.4.0` 核心职责与演进要点 |
+## 第一部分：数据库全景与全部 34 张表列级结构参考
+
+标准初始化生成的 `$PLUGIN_DATA/workspaces/<ws_hash>/greatwall.db` 采用 SQLite WAL 模式，包含：**34 张纯净核心业务表 + 2 个只读视图 + 5 条纯业务硬约束触发器**（已彻底退役历史上对中文检索失效的 2 张 FTS5 虚表与 6 条同步触发器，统一采用类 GitHub 轻索引与中英公式多词子串相关性筛选）。
+
+### 1.1 设施工程与人机总控域（13 张业务表）
+
+| 表名 | 主键 | 核心业务列与关键枚举语义 |
+| :--- | :--- | :--- |
+| **`parse0_contract`** | `contract_id` (`'active'`) | `goal_and_completion_md`、`subquestions_json`、`question_order_json`、`initial_instruments_json`、`benchmark_gate_instruments_json`（可选，显式声明哪些子题挂接了 `BENCHMARK_GATE` 官方验收尺；纯数学与开放理论题可为空）、`seed_families_json`、`total_budget_json`、`min_commitment_window_sec`、`delivery_spec_md`、`shared_inputs_json`、`stage1_works_checked`、`latest_spec_revision`、`latest_ruling_summary_md`、`ruling_fingerprint_sha256`、`autonomy_mode` (`AUTOPILOT \| WAVE_CONFIRM`)、`stage` (`STAGE1_INIT \| STAGE2_EVOLVE \| STAGE3_CLOSURE`)、`epoch_id` |
+| **`subproblem_runtime_state`** | `question_id` | **`question_goal_md`**（单子题完整原文目标）、`priority_weight`、`max_active_branches`（主线槽上限 $M$）、`dispatch_policy`、`desired_state`、`dispatch_state`（`DISPATCHING \| PAUSED_SATURATED \| STOPPED_SOLVED \| CLOSED` 等）、`active_spec_revision`、`solved_entry_id`、`baseline_entry_id`、`baseline_metric_value`、`metric_direction`、`question_token_budget`、`spent_tokens`、`completed_waves`、`max_waves`、`completed_nodes_since_last_l3`（仅新增 `CORE L3` 清零）、`completed_nodes_since_last_conference`（退修纯叶子不计入）、`block_reason_code`、`dispatch_generation` |
+| **`runtime_effects`** | `seq` | 持久化事务后 Outbox：`effect_key`、`kind`（含 `SPAWN_NODE_PAIR / DRAIN_NODE / CANCEL_SESSION / DELIVER_BRANCH_NOTE / WAKE_BLOCKED_BRANCH / RUN_TOPIC_SURVEY [兼容 REFRESH_ARCHIVE_MAP] / RUN_WAVE_CONFERENCE`）、`target_type`、`target_id`、`target_generation`、`external_handle_id`、`payload_json`、`status`、`owner_instance_id`、`claimed_at`、`lease_expires_at`（60 秒租约）、`superseded_by_seq`、`attempts`、`last_error` |
+| **`operator_runtime_slots`** | `node_id` | 进程级实时占槽账本：`owner_id`、`launch_id`、`slot_tier`（`normal \| reserve \| chore_revise`）、`worker_exited`、`started_at` |
+| **`run_arrangements`** | `arrangement_id` | 人类版本化运行安排栈：`arrangement_version`、`epoch_id`、`scope_type`、`target_id`、`patch_json`、`summary_md`、`ends_on_kind`、`expires_at`、`watch_node_ids_json`、`status`、`superseded_by_id`、`actor_source`、`op_id` |
+| **`operation_receipts`** | `op_id` | 控制面操作四态诚实回执：`epoch_id`、`actor_source`、`command_kind`、`summary_md`、`status`（`SETTLED \| DRAINING \| PARTIAL_FAILED \| SUPERSEDED`）、`pending_targets_json`、`failed_items_json`、`superseded_by_op_id`、`origin_handback_id` |
+| **`control_proposals`** | `proposal_id` | 高危控制操作审批单：`proposed_by`、`action_type`（`AMEND_RULING_DRAFT \| AUTHORIZE_PARTIAL_DELIVERY \| ADVANCE_EPOCH \| APPROVE_WAVE_VERDICT`）、`target_id`、`payload_json`、`rationale_md`、`status`、`approved_by_source` |
+| **`node_interventions`** | `intervention_id` | 人类干预、SHA-256 改码对账、导师便签与祖先证伪预警：`node_id`、`question_id`、`action`、`actor_source`、`prev/curr_candidate_sha256`、`prev/curr_tools_sha256`、`artifact_dirty`、`cross_branch_note`、`details_json` |
+| **`chief_pinned_notes`** | `note_id` | `gw_chief` 置顶备忘：`epoch_id`、`question_id`、`content_md`、`is_active` |
+| **`handback_records`** | `handback_id` | 探索者越界转办单：`epoch_id`、`source_node_id`、`question_id`、`human_request_md`、`explorer_reason_md`、`origin_human_rpc_id`、`origin_human_mandate`、`status`、`resolved_op_id`、`resolution_summary_md` |
+| **`compliance_alerts`** | `alert_id` | 题面口径歧义等合规告警：`stage`、`status`、`blocking_questions_json`、`notes` |
+| **`project_closure_state`** | `id` (`1`) | Stage 3 交付状态：`status`（`OPEN \| DELIVERY_EXPORTED \| REVISION_REQUESTED \| CLOSED_VERIFIED`）、`delivery_mode`（`FULL \| PARTIAL_ON_BUDGET \| PARTIAL_ON_HUMAN_STOP`）、`latest_delivery_id`、`latest_delivery_sha256`、`frozen_delivery_dir_abs_path`、`verifier_audited_delivery_id`、`verifier_audited_delivery_sha256`、`verifier_final_audit_passed`、`verifier_revision_notes` |
+| **`epoch_archives`** / **`saved_graph_queries`** | `epoch_id` / `query_name` | 跨纪元归档台账（`archive_abs_path`、`last_spec_revision`、`inherited_external_literature`、`inherited_instruments`）与内核预置只读统计视图 |
+
+### 1.2 仪器科学工程域（6 张业务表）
+
+| 表名 | 主键 | 核心业务列与关键枚举语义 |
+| :--- | :--- | :--- |
+| **`instruments`** | `(instrument_id, version)` | **开放科研工具与社区插件统一注册表**：<br>• 作用域与四维正交属性：`question_id`（具体子题或 `'ALL'` 全项目通用）、**`tool_kind`**（`ENV \| ANALYZER \| VERIFIER \| TOOLKIT`，兼容映射历史 `instrument_role`）、**`adapter_type`**（`python_eval \| cli_runner \| mcp_plugin \| toolkit_lib`）、**`source_origin`**（`WORKS_BUILT \| COMMUNITY_PLUGIN \| HUMAN_PROVIDED`）、**`authority_level`**（默认 **`RESEARCH_TOOL`**，仅 Parse 0 显式指定为官方验收尺时为 **`BENCHMARK_GATE`**）<br>• 运行与手册：`instrument_rel_path`、`frozen_snapshot_path`、`instrument_sha256`、`calibration_suite_rel_path`（分级健康自检/回归集）、`env_allowlist_json`（受控运行环境白名单）、`artifact_schema`、`plugin_protocol_version`、`default_spec_json`、`purpose_one_liner`、`usage_manual_md`<br>• 生命周期与健康：`health_status`（`HEALTHY \| UNHEALTHY`）、`consecutive_error_count`（$\ge 3$ 熔断）、`is_active`（一次性判别器结案即置 `0` 退役，历史手册仍可溯源） |
+| **`observations`** | `obs_id` | **不可变科研实验记录本 `[Obs-###]`**：`question_id`、`branch_id`、`node_id`、`instrument_id`、`instrument_version`、`adapter_type`、`tier`（`official \| heavy`）、四元哈希（`candidate_entry_sha256 / tools_dir_sha256 / spec_sha256 / instrument_sha256` + `cache_key`）、**`frozen_code_snapshot_path`**、`stage_a_artifact_path`、`output_artifacts_json`（生成的图表/结构/证明日志等产物路径清单）、`revalidated_from_obs_id`、`obs_status`（`VALID_PASS \| MEASURED_REJECTION \| VALID_UNDECIDED \| CANDIDATE_ERROR \| INSTRUMENT_ERROR \| INFRA_ERROR \| PENDING_REVALIDATION \| SUPERSEDED_REVALIDATED \| INCOMPATIBLE`）、`tracks_json`、`details_text`、`linguistic_prediction`、`spec_json` |
+| **`probe_diagnostic_logs`** | `probe_id` | 快速 `probe` 调试与诊断日志：`node_id`、`question_id`、`instrument_id`、`instrument_version`、`status`、`tracks_json`、`details_text` |
+| **`async_eval_jobs`** | `job_id` | `heavy` 异步重计算作业：`obs_id`、`question_id`、`branch_id`、`node_id`、`instrument_id`、`instrument_version`、`artifact_snapshot_path`、`frozen_instrument_path`、`spec_snapshot_json`、`cache_key`、`linguistic_prediction`、`declared_refs_json`、`status`、`budget_charged`、`error_text` |
+| **`pending_revalidation_queue`** | `queue_id` | 工具升版后的 Stage B 待重评队列：`obs_id`、`question_id`、`target_instrument_id`、`target_version`、`status` |
+| **`works_engineering_queue`** | `ticket_id` | 五类工程工单：`question_id`、`ticket_type`（`INSTRUMENT_ERROR \| PAIN_POINT \| DUPLICATE_TOOL \| EXPLOIT \| DISCRIMINATOR`）、`instrument_id`、`target_node_ids_json`、`discriminator_eval_report_json`、`payload_json`、`status`（`OPEN \| RESOLVED \| DUPLICATE \| WONTFIX`）、`resolution_note`、`resolved_by_version` |
+
+### 1.3 后勤与谱系工程域（6 张业务表）
+
+| 表名 | 主键 | 核心业务列与关键枚举语义 |
+| :--- | :--- | :--- |
+| **`method_families`** | `family_id` | 学派谱系树：`question_id`、`mechanism_signature`、`orthogonal_contrast`、`declared_mechanism_signature_md`、**`pinned_axioms_json`**（$\le 5$ 条）、`family_status`（`ACTIVE \| BLOCKED \| ARCHIVED`）、`blocking_lemma`、`slot_quota`（`0` 为可逆休耕）、`protection_waves_left`、`latest_tree_mandate_md`、`donor_node_ids_json`、`donor_family_ids_json`、**`borrowed_slot_from`**（跨树合体向休耕母树借槽溯源，失败归档原路退槽） |
+| **`tree_frontier_leads`** | `lead_id` | 树内待挖前沿池：`question_id`、`family_id`、`source_node_id`、`created_by_source`（`parse0_seed / companion / conference_communique / chief_human / verifier_revise / gap_fulfilled`）、`lead_kind`（`EXTEND \| BACKTRACK_BRANCH \| INTRA_MERGE \| SYNTHESIS_MERGE \| REVISE_MANUSCRIPT`；仅 `REVISE_MANUSCRIPT` 锁定为纯叶子任务）、`anchor_node_id`、`secondary_node_ids_json`、`target_review_id`、`requires_json`、`clean_slate`、`goal_md`、`priority`（伴随自拟夹紧 `1–100`；`gap_fulfilled=240`、`SYNTHESIS_MERGE=250`）、`status`（`OPEN \| CLAIMED \| SUPERSEDED \| DROPPED \| DONE`）、`claimed_by_node_id` |
+| **`lineage_nodes`** | `node_id` | **原生类 GitHub 节点微仓库主表**：<br>• 谱系与状态：`question_id / branch_id / family_id / parent_node_id / generation / branch_kind (PURE\|PROTECTED\|SYNTHESIS\|HUMAN_SEEDED) / node_status (EXPLORING\|AWAITING_TRIAGE\|PENDING_REVIEW\|ACTIVE_REVISING\|BLOCKED_L4B\|SEALED\|CLOSED\|RETIRED) / control_state / is_pruned / session_epoch_id / companion_session_id / briefing_sealed_at / pending_handoff_mode / pending_handoff_reason / source_lead_kind`<br>• 微仓库核心列：`spawn_guidance_md / explorer_summary_md / about_md / topics_json / readme_md / headline_summary / packages_json / active_claim_md / bound_obs_ids_json / candidate_rel_path / evidence_grade (NONE\|ARTIFACT_ONLY\|MEASURED)`<br>• 异步盲审回写列（封存锁豁免）：`tree_verified / verifier_receipt_md / verified_review_id`<br>• 时钟与节律列：`pressure_tokens / effective_context_window / first_reflection_unlocked / reflections_json / holiday_prompt_id / holiday_bet_json / holiday_completed / peer_takeaways_json / pending_review_feedback_json / worktree_abs_path / retained_snapshot_abs_path` |
+| **`lineage_dead_ends`** | `dead_end_id` | 全树共享死胡同：`question_id`、`branch_id`、`family_id`、`node_id`、`invalidates_ancestor_node_id`（触发同树兄弟实时排雷预警）、`category`（`SCIENTIFIC_REFUTATION \| IMPL_FAILURE \| ENV_FAILURE`）、`topics_json`（禁填 `'general'`）、`scope_condition_md`、`failure_mechanism_md`、`bound_obs_id` |
+| **`epistemic_edges`** | `edge_id` | 全院知识与事实溯源边：`source_id`、`target_id`、`edge_track`（`FACT_LOG \| CLAIM_GRAPH`）、`edge_type`（`READ / RETRIEVED / USED_TOOL / MOUNTED_CAPSULE / REQUIRED_PREMISE / INDEPENDENT_SUPPORT / MOTIVATING_REF / INTRA_TREE_MERGE / SUPERSEDES`）、`session_id`、`metadata_json` |
+| **`open_lemma_gaps`** | `gap_id` | 开放悬赏备忘池：`question_id`、`blocked_node_id`（可空）、`blocked_family_id`、`origin_review_id`、`created_by_source`、`formal_statement_md`、`verification_spec_md`、**`gap_tier`**（`NON_BLOCKING` 默认开放备忘 \| `LOAD_BEARING` 经会议/组合终核/总控升格的承重缺口）、`source_entry_id`、`status`（`OPEN \| FULFILLED \| CANCELLED`）、`fulfilled_by_entry_id` |
+
+### 1.4 图书馆与评审工程域（9 张纯净业务表）
+
+| 表名 | 主键 | 核心业务列与关键枚举语义 |
+| :--- | :--- | :--- |
+| **`external_literature_cards`** | `ref_id` | 外藏单卡单源 `[R###]`：`question_id`、`title`、`abstract_md`、`exact_preconditions_md`、`formulas_or_operators_md`、`read_depth`（`abstract_only \| specified_sections \| full_text`）、`support_scope`、`source_citation`、`is_unverified_external`（恒为 `1`） |
+| **`survey_requests`** | `req_id` | 外藏脱敏查新队列：`question_id`、`node_id`、`topic_query`、`reason`、`deepen_ref_id`、`status`、`fulfilled_ref_id`、`fulfilled_ref_ids_json`、`resolution_note` |
+| **`internal_research_ledger`** | `entry_id` | **纯净馆藏主表**：`question_id`、`ledger_type`（`L3_VERIFIED \| L2_FAILURE_RECORD`）、`l3_entry_kind`（`POS_THEOREM \| NEG_COUNTEREXAMPLE \| BARRIER_PROOF`）、`goal_coverage`（`FULL_GOAL \| PARTIAL_OR_LEMMA \| EQUIVALENT_REDUCTION`）、**`entry_tier`**（`CORE \| SUPERSEDED \| ''`）、`updates_baseline`、`superseded_by_entry_id`、`supersedes_ids_json`、`capsule_api_md`、`delivery_notes_md`、`verified_spec_revision`、`author_node_id / author_branch_id / author_family_id`（**Stage 2 查馆视图中物理脱敏剥离**）、`tags_json`、`cited_entries_json`、`rigor_score / novelty_score / significance_score / overall_score`、`reviewer_comment_md`、`l2_category`、`title / abstract_md / exact_verified_scope_md / exact_refuted_scope_md / body_proof_or_code_md`、`bound_obs_ids_json`、`capsule_dir_abs_path`、`capsule_manifest_json`、`verified_review_id`、`is_active`、`recheck_required` |
+| **`review_queue`** | `review_id` | 颠倒双盲审队列：`question_id`、`source_node_id`、`source_type`、`proposer_session_id`、`review_status`（`STAGE1_TRIAGE \| STAGE2_BLIND_VERIFY \| CLOSED_ACCEPTED \| CLOSED_TREE_VERIFIED \| CLOSED_REVISE \| CLOSED_LOW_VALUE \| CLOSED_REFUTED \| CLOSED_DUPLICATE`）、`candidate_tier`（`CORE_L3 \| TREE_VERIFIED`）、`manuscript_title`、`non_blocking`、`declared_citations_json`、`declared_supersedes_json`、`composite_entry_ids_json`、`rigor_score / novelty_score / significance_score`、`spec_revision`、`capsule_api_md`、`delivery_notes_md`、`bound_obs_ids_json`、`artifact_rel_path / artifact_snapshot_abs_path / manuscript_dir_rel_path / supporting_rel_paths_json`、`revises_review_id`、`manuscript_lineage_key`、`duplicate_of_entry_id`、`stage1_ledger_json`（价值横评与 1–3 条 `claims_to_verify`）、`stage2_ledger_json`（红队验真账本与 `salvage_assessment_md`）、`stage1_locked_at`、`final_locked_at`、`final_verdict`、`revision_requests_json` |
+| **`library_surveys`** | `survey_id` (`SURVEY-###`) | **多篇独立专题综述主表（双路径并存，互不覆盖）**：`question_id`、`topic_slug`（专题标识）、`survey_kind`（`ON_DEMAND_TOPIC \| POST_CONFERENCE_SYNTHESIS`）、`revision`（同一 `topic_slug` 迭代递增）、`title`、`one_line_summary`（自动浮现于 `get_library_overview` 轻索引）、`body_md`（倡导 `1,500–8,000` 字 / 防爆熔断 `24,000` 字）、`cited_entry_ids_json`、`linked_conference_id`、`linked_request_id`、`status`（`ACTIVE \| SUPERSEDED`）、`created_at` |
+| **`topic_survey_requests`** | `req_id` | **按需专题综述请求队列（路径 A）**：`question_id`、`requester_role`、`requester_node_id`、`topic_slug`、`focus_md`、`seed_entry_ids_json`、`status`（`PENDING \| FULFILLED \| CANCELLED`）、`fulfilled_survey_id`、`created_at`、`updated_at` |
+| **`subproblem_archive_maps`** | `map_id` | 历史兼容只读归档视图/过渡表（历史波次单篇综述在热迁移时自动无损导入 `library_surveys`） |
+| **`wave_conferences`** | `conference_id` | 四幕 NGT 脉冲研讨会表：`question_id`、`wave_no`、`status`（`ROUND_1_OPEN_POSTS \| FREE_DISCUSSION \| CHAIR_MODERATION \| FOLLOWUP_DEBATE \| ADJUDICATING \| PENDING_HUMAN_APPROVAL \| COMPLETED \| CANCELLED \| EXPIRED \| FAILED`）、`participant_nodes_json`、`agenda_json`（轻量元数据，严禁嵌大账本）、`human_agenda_md`、`human_review_notes_md`、`critiques_ledger_json`、`board_state_json`（含 `max_discussion_rounds / focus_topics / ready_to_converge`）、`minutes_md`、`peer_takeaways_json`、`communique_json`、`communique_public_md`、`linked_survey_id`（兼容 `linked_archive_map_id`）、`chair_session_id`、`verdict_json`、`convergence_mode`、`synthesis_budget_nodes` |
+
+---
+
+## 第二部分：核心只读视图与全部 5 条触发器精确语义
+
+### 2.1 2 个只读视图
+1. **`v_library_mini_papers_catalog`**：从 `internal_research_ledger`（`is_active = 1`）实时投影纯净书架目录，按 `CORE` 置顶、`significance_score DESC`、`overall_score DESC`、`created_at DESC` 排序。
+2. **`v_library_avoidance_radar`**：聚合 `L2_FAILURE_RECORD` 与 `BARRIER_PROOF / NEG_COUNTEREXAMPLE` 构成全院跨树避坑雷达。
+
+### 2.2 全部 5 条纯业务硬约束触发器精确语义
+
+| 触发器名称 | 挂载表 | 强制语义与防篡改边界 |
+| :--- | :--- | :--- |
+| **`trg_l3_require_verified_review`** | `internal_research_ledger` | **防伪第一红线**：禁止绕过双盲审向 `internal_research_ledger` 直接插入 `L3_VERIFIED`（必须关联 `review_queue` 中已核验通过且 `COALESCE(r.rigor_score, 0) >= 6` 的 `verified_review_id`） |
+| **`trg_reviews_lock_stage1`** | `review_queue` | **Stage 1 价值横评防篡改锁**：Stage 1 一旦锁定（`stage1_locked_at IS NOT NULL`），永久禁止事后篡改 `stage1_ledger_json`、`novelty_score`、`significance_score` 与 `candidate_tier`（违者 `RAISE(ABORT, 'STAGE1_TRIAGE_IMMUTABLE')`），同时允许 Stage 2 独立写入 `rigor_score` 与 `stage2_ledger_json` |
+| **`trg_nodes_lock_sealed_handoff`** | `lineage_nodes` | **微仓库封存锁（带精确豁免）**：节点封存（`briefing_sealed_at IS NOT NULL`）后锁死 `briefing_sealed_at / about_md / topics_json / readme_md / explorer_summary_md / headline_summary / bound_obs_ids_json / candidate_rel_path`（违者 `RAISE(ABORT, 'SEALED_HANDOFF_IMMUTABLE')`），**显式豁免 `tree_verified / verifier_receipt_md / verified_review_id`** 以支持异步回写 `[✅ Tree-Verified]` 徽章 |
+| **`trg_obs_pending_reval_require_queue`** | `observations` | **重评一致性锁**：任何观测更新为 `PENDING_REVALIDATION` 时，强制要求 `pending_revalidation_queue` 中存在对应待重评记录 |
+| **`trg_lineage_session_epoch`** | `lineage_nodes` | **纪元栅栏自动继承**：新节点插入时自动继承 `parse0_contract.epoch_id`，配合运行期校验阻断旧纪元残存会话写库 |
+
+---
+
+## 第三部分：全院 8 角色 × 43 个内核窄工具全量精确契约表
+
+下表按工程域与角色分组，**完整列出全部 43 个独立内核窄 MCP 工具**（参数后缀 `*` 表示必填；另加宿主级只读活动追踪工具 `chief_get_node_recent_activity`）。
+
+### 3.1 探索、谱系与共享馆藏读取（9 个工具）
+
+| 工具名 | 授权角色 | 精确参数签名（`*` 必填） | 核心职责与防呆边界 |
 | :--- | :--- | :--- | :--- |
-| **一、设施工程 (13)** | `parse0_contract` | `contract_id` | 立项契约、`question_order_json`、`seed_families_json`、默认 `AUTOPILOT`、`epoch_id` |
-| | `subproblem_runtime_state` | `question_id` | **`question_goal_md`（B-14 单子题完整原文目标）**、`max_active_branches`、三道停工锁与 `PAUSED_SATURATED` |
-| | `runtime_effects` | `seq` | 60 秒租约并发 Outbox（**`'REFRESH_ARCHIVE_MAP'` 替代旧活态综述**） |
-| | `node_interventions` | `intervention_id` | 人工接管、SHA-256 改码对账、单节点/整树便签与祖先证伪实时预警 |
-| | `control_proposals` | `proposal_id` | 高危控制操作双端幂等审批单（带 `Executive Diff`） |
-| | `run_arrangements` / `operation_receipts` | `arrangement_id` / `op_id` | 版本化人类运行安排栈与四态诚实回执 |
-| | `chief_pinned_notes` / `handback_records` | `note_id` / `handback_id` | 总控置顶备忘与越界转办单 |
-| | `operator_runtime_slots` / `epoch_archives` | `node_id` / `epoch_id` | 进程级占槽账本与跨纪元归档台账 |
-| | `compliance_alerts` / `project_closure_state` | `alert_id` / `id` | 口径歧义告警与 Stage 3 不可变冻结交付状态（含 `REVISION_REQUESTED`） |
-| | `saved_graph_queries` | `query_name` | 内核预置只读统计视图 |
-| **二、仪器科学 (6)** | `instruments` | `(instrument_id, version)` | `VERDICT / PROBE / ENV`、`purpose_one_liner`、`usage_manual_md`、版本快照路径与一次性判别器自动退役（`is_active=0`） |
-| | `observations` | `obs_id` | 正式观测收据（四元复合缓存哈希 + `frozen_code_snapshot_path`） |
-| | `probe_diagnostic_logs` / `async_eval_jobs` | `probe_id` / `job_id` | `probe` 诊断日志与 `heavy` 异步作业 |
-| | `pending_revalidation_queue` / `works_engineering_queue` | `queue_id` / `ticket_id` | Stage B 待重评队列与五类工单（含 `target_node_ids_json`、`discriminator_eval_report_json`） |
-| **三、后勤与谱系 (6)** | **`method_families`** | `family_id` | 学派谱系树（**新增 `pinned_axioms_json`**, `slot_quota`, `protection_waves_left`, `latest_tree_mandate_md`, `donor_node_ids_json`, `donor_family_ids_json`） |
-| | **`tree_frontier_leads`** | `lead_id` | 待挖前沿池（`EXTEND / BACKTRACK_BRANCH / INTRA_MERGE / REVISE_MANUSCRIPT`，新增 `clean_slate` 与 `SUPERSEDED` 状态） |
-| | **`lineage_nodes`** | `node_id` | **原生节点微仓库表**：`spawn_guidance_md`、`explorer_summary_md`、`about_md`、`topics_json`、`readme_md`、`headline_summary`、`packages_json`、`tree_verified`、`verifier_receipt_md`、`verified_review_id`、`pending_handoff_mode IN ('HANDOFF_SEAL','CRASH_RECOVERY')` |
-| | `lineage_dead_ends` | `dead_end_id` | 全树共享死胡同（**`topics_json` 硬拒 `'general'`** + `invalidates_ancestor_node_id`） |
-| | `epistemic_edges` | `edge_id` | `READ / RETRIEVED / USED_TOOL / MOUNTED_CAPSULE / REQUIRED_PREMISE / INDEPENDENT_SUPPORT / MOTIVATING_REF / INTRA_TREE_MERGE / SUPERSEDES` |
-| | `open_lemma_gaps` | `gap_id` | 定理级缺失引理悬赏榜（`blocked_node_id` 可空，支撑组合终核与人工悬赏） |
-| **四、图书馆与评审 (8)** | `external_literature_cards` *(+FTS5)* / `survey_requests` | `ref_id` / `req_id` | 外藏单卡单源 `[R###]` 与脱敏查新队列（含 `deepen_ref_id`、`fulfilled_ref_ids_json`） |
-| | **`internal_research_ledger`** *(+FTS5)* | `entry_id` | **纯净馆藏台账**：`entry_tier IN ('CORE','SUPERSEDED','')`、`updates_baseline`、`superseded_by_entry_id`、`capsule_api_md`、`delivery_notes_md`、`capsule_dir_abs_path`、`capsule_manifest_json` |
-| | **`review_queue`** | `review_id` | 四出口双盲审队列（`review_status` 含 `CLOSED_TREE_VERIFIED`、`final_verdict` 含 `VERIFIED_IN_TREE`） |
-| | **`subproblem_archive_maps`** *(v0.4 新增)* | `map_id` | 单正文客观《馆藏生态地图》表（`archive_map_md <= 2,500` 字） |
-| | `internal_survey_requests` | `survey_req_id` | 按需院内零外网专题综述（`report_md <= 16,000` 字） |
-| | **`wave_conferences`** | `conference_id` | NGT 脉冲研讨会与三段式公报表（`linked_archive_map_id`，`agenda_json` 严禁嵌套 `hard_ledger`） |
+| **`run_isolated_eval`** | `explorer` | `node_id*, question_id*, instrument_id*, tier*[probe\|official\|heavy], artifact_rel_path*, linguistic_prediction*, declared_refs*, job_id` | 多适配器隔离工具调用入口（支持 `python_eval / cli_runner / mcp_plugin`）；`official/heavy` 必填 `>=5` 字事前预期并原子冻结快照与产出附件 |
+| **`submit_holiday_bet`** | `explorer` | `node_id*, anomaly_or_analogy_md*, testable_hypothesis_md*, falsification_experiment_md*` | `62%` 夜科学只读漫游唯一写入入口，落盘 `holiday_bet_json` 后立即恢复写权 |
+| **`handback_to_chief`** | `explorer` | `node_id*, question_id*, human_request_md*, reason*` | 人类直连子节点提出全局/跨树诉求时原样转办回 `gw_chief` |
+| **`pull_lineage`** | `explorer`, `lineage_companion` | `node_id*, mode[tree\|readme\|filter\|checkout], family_id, target_node_id, topic, rel_paths, copy_to_local_tools, limit` | 类 GitHub 谱系四模式 Pull：`tree (<4KB)` / `readme (零脏列)` / `filter` / `checkout`（合体树全代特许传入双亲 `family_id`） |
+| **`get_library_overview`** | `explorer`, `lineage_companion`, `conference_chair`, `library_verifier`(S1 & S2脱敏) | `question_id*, node_id, review_id, conference_id, scope[ALL\|EXTERNAL_R\|INTERNAL_L3\|INTERNAL_L2\|SURVEYS\|INSTRUMENTS], include_superseded, filter_text, offset, limit` | **唯一类 GitHub 纯自动轻索引入口**（`<12KB` 不塞综述全文）：0–37% 温和裁剪仅呈题面、工具插件名录与外藏 `[R###]`；37%+/参会/审稿呈三书架紧凑目录与多篇专题综述 `[SURVEY-###]` 清单，支持按书架翻页、展开历史 `SUPERSEDED` 与中英公式多词筛选；Stage 2 调用时物理脱敏剥离作者/学派血统与总分 |
+| **`get_library_entry`** | `explorer`, `lineage_companion`, `conference_chair`, `library_verifier`(S1 & S2脱敏) | `entry_id*, node_id, review_id, conference_id, detail_level[\|full\|summary_and_api], attachment_rel_path, mount_to_worktree` | 统一按需 `pull` 精读五类对象：`L3-###` / `L2-###` / `R###` / `SURVEY-###` / `INST:<id>`，原生附带 1-hop `related_entries`（`cites / cited_by / supersedes / superseded_by`）；挂载默认 `summary_and_api <=3.6KB`；Stage 2 物理脱敏剥离作者与学派字段 |
+| **`request_literature_survey`** | `explorer`, `lineage_companion`, `conference_chair` | `question_id*, topic_query*, reason*, node_id, deepen_ref_id` | 提交脱敏外部学术查新单或定向全文深化 `[R###]` 卡 |
+| **`request_topic_survey`** | `explorer`(37%+), `lineage_companion`, `conference_chair`, `gw_chief` | `question_id*, topic_slug*, focus_md*, seed_entry_ids, node_id` | **按需触发专题综述（路径 A）**：针对具体科学子领域或交叉主题发起异步专题综述请求并入队 `RUN_TOPIC_SURVEY` |
+| **`submit_works_ticket`** | **全院 8 角色共享** | `question_id*, ticket_type*[INSTRUMENT_ERROR\|PAIN_POINT\|DUPLICATE_TOOL\|EXPLOIT\|DISCRIMINATOR], description*, instrument_id, target_node_ids` | 报修、申请新工具/社区插件接入或委托跨分支判别实验；拦截非科学文书伪工单；单会话限 2 单、同键合并 |
+
+### 3.2 伴随导师专属工具（5 个工具）
+
+| 工具名 | 授权角色 | 精确参数签名（`*` 必填） | 核心职责与防呆边界 |
+| :--- | :--- | :--- | :--- |
+| **`get_companion_context`** | `lineage_companion` | `branch_id*, node_id*, mode*[PRE_SPAWN\|REFLECT_37\|HANDOFF_SEAL\|CRASH_RECOVERY\|CONFERENCE_PARTICIPANT]` | 按阶段拉取专属紧凑视图；`CONFERENCE_PARTICIPANT` 在 R1 物理隐藏他人首帖并带回亲历微仓库、赌注、死胡同与前沿 |
+| **`save_spawn_guidance`** | `lineage_companion` | `branch_id*, node_id*, focus_guidance_md*, active_claim_md, claimed_lead_id, pinned_axioms` | 开局写入战略聚焦寄语（倡导 `<=600` 字 / 熔断 `1,800` 字）、公示在途声明并可选更新 $\le 5$ 条置顶公理 |
+| **`record_reflection_and_unlock_pull`** | `lineage_companion` | `node_id*, selected_categories*, turns*, verdict_3state*[MINIMAL_EXPERIMENT_NEXT\|NEED_CONTROL_GROUP\|SUFFICIENT_EVIDENCE], diagnosis_summary_md, recommended_entry_ids` | 校验 1–2 个不同反思维度（`S01–S10`）、1–2 轮真 P2P 问答，解锁 `37%+` 全馆 `TIER_2` |
+| **`submit_node_handoff`** | `lineage_companion` | `node_id*, branch_id*, question_id*, about_md*, topics*, readme_md*, evidence_grade*[ARTIFACT_ONLY\|MEASURED\|NONE], obs_ids*, dead_ends*, pinned_axioms, candidate_rel_path, is_empty_crash*, tool_pain_point, tree_next_action[CONTINUE\|WAIT_FOR_LEMMA\|CONCLUDE], proposed_frontier_leads, open_problem_ideas, blocking_gap_formal_statement, barrier_proof_md, holiday_bet_outcome, manuscript_submissions, acknowledged_review_ids, ambiguous_spec_alert_md` | `85% HANDOFF_SEAL` 原子封存微仓库（由 `about_md` 自动同步回填轻量徽章摘要 `headline_summary`；锁外轻量快照、Top-5 滚动前沿与 `[1,100]` 夹紧、`CONCLUDE` 在审保护、退修纯叶子三条暗道物理拦截、异步送审） |
+| **`submit_conference_statement`** | `lineage_companion`(参会态) | `conference_id*, node_id*, round_no*(1–5), statement_md*, speech_act[PROPOSE_AND_SELF_AUDIT\|CRITIQUE_SEAM\|ENDORSE_AND_OFFER\|WARN_STREETLIGHT\|CONFIRM_TAKEAWAY], unverified_ideas, target_node_ids, reply_to_post_nos, ready_to_converge` | 四幕研讨会挂帖/自由交锋/追辩；R1 强校验跨树查卷门禁；`round_no>=2` 强校验 `target_node_ids` 非空且不含自身；自动推进状态机 |
+
+### 3.3 颠倒双盲审稿官专属工具（5 个工具）
+
+| 工具名 | 授权角色 | 精确参数签名（`*` 必填） | 核心职责与防呆边界 |
+| :--- | :--- | :--- | :--- |
+| **`get_triage_manuscript_and_peers`** | `library_verifier` (Stage 1) | `review_id*, paper_offset(0), paper_limit(16000)` | Stage 1 零沙箱零终端只读分页拉取（`<28KB` 防 Spill），返回正文切片、原题目标与同题紧凑索引 |
+| **`submit_stage1_triage_decision`** | `library_verifier` (Stage 1) | `review_id*, question_id*, triage_verdict*[PASS_TO_VERIFY\|REJECT_DUPLICATE\|REJECT_LOW_VALUE], novelty_score*(1–10), significance_score*(1–10), triage_rationale_md*, candidate_tier[CORE_L3\|TREE_VERIFIED], claims_to_verify(1–3条), duplicate_of_entry_id, confirmed_supersedes_ids, fulfilled_gap_ids, delivery_notes_md, ambiguous_spec_alert_md` | 锁定 Stage 1 价值横评（`S <= 4` 硬拒 `CORE_L3`）；`PASS_TO_VERIFY` 送全新空白 Stage 2 真双盲沙箱；`REJECT_*` 零沙箱轻结案 |
+| **`get_blind_verify_sandbox`** | `library_verifier` (Stage 2) | `review_id*` | Stage 2 全新异会话双区盲沙箱装配（`<15KB` 轻回执，隐去作者/学派/源树与 Stage 1 评分分档，挂载 `CLAIMS_TO_VERIFY.md`、`INCREMENTAL_DIFF.md`、`OMITTED_LARGE_DATA.md`）或 Stage 3 冻结终核 |
+| **`submit_stage2_verify_verdict`** | `library_verifier` (Stage 2) | `review_id*, verify_verdict*[VERIFIED_FULL\|VERIFIED_NARROWED\|NEEDS_CRITICAL_FIX\|REFUTED], question_id, ledger_items, rigor_score, l3_entry_kind, goal_coverage, updates_baseline, is_equivalent_reduction, narrowed_scope_still_substantive, record_refuted_scope_to_l2, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md, narrowed_l2_title, revision_requests(1–3条), salvage_assessment_md, reviewer_comment_md, tags, confirmed_citations, edge_type_overrides, exploit_ticket_payload, ambiguous_spec_alert_md` | Stage 2 红队实证终裁与确定性合流（仅本题存在显式 `BENCHMARK_GATE` 时核验官方观测；自动剥离误填的 `Obs-###`；`REFUTED` 必填沉船打捞自检说明）及 Stage 3 冻结包一步终签 |
+| **`propose_salvaged_lemma`** | `library_verifier` (Stage 2) | `source_node_id*, question_id*, title*, abstract_md*, self_contained_proof_md*, scope_notes_md, bound_obs_ids*` | 沉船打捞：提交 `REFUTED` 前从废稿提取独立严密局部引理新建标准审稿单（走完整 Stage 1 → Stage 2） |
+
+### 3.4 外藏采编、双路径专题综述与四幕研讨会（11 个工具）
+
+| 工具名 | 授权角色 | 精确参数签名（`*` 必填） | 核心职责与防呆边界 |
+| :--- | :--- | :--- | :--- |
+| **`get_survey_requests`** | `external_surveyor` | `question_id*` | 拉取脱敏外部查新单（含 `deepen_ref_id` 定向深化单）与已有 `[R###]` 目录 |
+| **`query_academic_sources`** | `external_surveyor` | `query, sources, arxiv_id, wikipedia_title, oa_url, max_results` | 受控内核级学术检索引擎（OpenAlex / arXiv / Crossref / Wikipedia，物理断内网） |
+| **`publish_external_literature_card`** | `external_surveyor` | `outcome[CARD_PUBLISHED\|UNAVAILABLE_REPORT], ref_id, question_id*, title, abstract_md, exact_preconditions_md, formulas_or_operators_md, read_depth, support_scope, source_citation, fulfilled_request_ids, unavailable_reason_md` | 单卡单权威来源发布 `[R###]` 或诚实无解结案 |
+| **`get_chronicler_snapshot`** | `library_chronicler` | `question_id*, conference_id, topic_slug, request_id` | 断网只读 `<18KB` 轻量快照：同专题上一版底稿、本波 `wave_delta`、全量紧凑索引、已发布专题综述清单、外藏覆盖度空白矩阵与依赖边 |
+| **`read_chronicler_items`** | `library_chronicler` | `question_id*, kind*[L3\|L2\|R\|GAP\|SURVEY], ids, offset, limit` | 按类型与编号分页无损精读馆藏条目完整正文（单次 `<36KB`，彻底根治 Spill；精读研讨会帖文统一用 `read_conference_posts`） |
+| **`publish_topic_survey`** | `library_chronicler` | `question_id*, topic_slug*, survey_kind*[ON_DEMAND_TOPIC\|POST_CONFERENCE_SYNTHESIS], title*, one_line_summary*, body_md*, cited_entry_ids*, conference_id, request_id` | 双路径发布或迭代独立专题综述 `[SURVEY-###]`（倡导 `1,500–8,000` 字 / 熔断 `24,000` 字；引用实存校验；同事务关闭关联 Outbox 与请求单，零行政指令） |
+| **`export_stage3_final_delivery`** | `library_chronicler` | `delivery_mode*[FULL\|PARTIAL_ON_BUDGET\|PARTIAL_ON_HUMAN_STOP], formal_paper_md*, selected_l3_ids_by_question*, remaining_gaps_by_question*, reproduction_candidate_nodes*` | 基于在役 `CORE L3` 导出终局五件套至外部不可变冻结目录并算整体 SHA-256 |
+| **`get_conference_dossier`** | `conference_chair` | `conference_id*` | 返回置顶 `<6KB` 极简三卡 `hard_ledger`（含 `in_flight_core_pipeline_count`）、专题综述清单与轻量楼层索引 `posts_index` |
+| **`read_conference_posts`** | `conference_chair`, `lineage_companion`, `library_chronicler` | `conference_id*, post_nos, round_no, offset, limit` | 按帖号或轮次分批无损精读研讨会发言全文（单次 `<36KB`，严守 R1 NGT 盲发隔离） |
+| **`moderate_conference_round`** | `conference_chair` | `conference_id*, decision*[CONTINUE_DEBATE\|CONVERGE_TO_COMMUNIQUE], focus_topics, target_node_ids, focus_md, minutes_md` | 支持 1–3 组独立战略焦点 `focus_topics` 点穴追辩（`<=2` 轮）或汇总 `minutes_md` 切入 `ADJUDICATING` |
+| **`submit_conference_verdict`** | `conference_chair` | `conference_id*, actions*, rationale_md*, communique_public_md, tree_mandates, node_takeaways, human_review_notes_md, ambiguous_spec_alert_md` | 签发三段式《研讨会公报》（9 类动作 + 4 道 Pre-flight + 三阶段执行器），结案自动点火空槽并触发会后专题综述 |
+
+### 3.5 科研仪器科专属工具（5 个工具）
+
+| 工具名 | 授权角色 | 精确参数签名（`*` 必填） | 核心职责与防呆边界 |
+| :--- | :--- | :--- | :--- |
+| **`get_works_engineering_queue`** | `works_engineer` | `question_id*, include_resolved, limit` | 拉取 `OPEN` 工单（含完整 `description` 与 `payload`）、熔断工具、待重评观测与调用计数 |
+| **`register_question_instrument`** | `works_engineer` | `question_id*, instrument_id*, tool_kind*[ENV\|ANALYZER\|VERIFIER\|TOOLKIT], adapter_type[python_eval\|cli_runner\|mcp_plugin\|toolkit_lib], source_origin[WORKS_BUILT\|COMMUNITY_PLUGIN\|HUMAN_PROVIDED], instrument_rel_path*, purpose_one_liner*, usage_manual_md*, calibration_suite_rel_path, env_allowlist, artifact_schema, plugin_protocol_version, default_spec` | 注册新科研工具、社区插件适配或共享领域代码库（`tool_kind="TOOLKIT"`，默认 `authority_level='RESEARCH_TOOL'`；按形态执行分级健康自检/正反例回归；全类必填《工具使用手册》；兼容历史 `instrument_role` 入参） |
+| **`upgrade_instrument_with_calibration`** | `works_engineer` | `question_id*, instrument_id*, new_instrument_rel_path*, calibration_suite_rel_path, purpose_one_liner, usage_manual_md*, env_allowlist, artifact_schema, default_spec, resolved_ticket_ids, upgrade_summary_md` | 自检通过后升版工具；`STAGE2_EVOLVE` 下健康 `BENCHMARK_GATE` 必绑 `INSTRUMENT_ERROR/EXPLOIT` 工单；自动触发旧观测 `PENDING_REVALIDATION` |
+| **`recompute_stage_b_only`** | `works_engineer` | `obs_id*, question_id*` | 读取持久化原始产物按新版工具诚实重评（不兼容标 `INCOMPATIBLE`） |
+| **`resolve_works_ticket`** | `works_engineer` | `ticket_id*, resolution*[RESOLVED\|DUPLICATE\|WONTFIX], resolution_note*, instrument_id, target_node_ids` | 显式结案工单；`DISCRIMINATOR` 工单带冻结快照直测生成对比报告并自动退役专属一次性 `ANALYZER`（`is_active=0`） |
+
+### 3.6 常驻科研总控 `gw_chief` 专属工具（8 个工具）
+
+| 工具名 | 授权角色 | 精确参数签名（`*` 必填） | 核心职责与防呆边界 |
+| :--- | :--- | :--- | :--- |
+| **`chief_get_overview_snapshot`** | `gw_chief` | `question_id` | 轻量全局总览：自主档位、各题进展、学派演化森林、待批提案与活跃研讨会 |
+| **`chief_trace_entity`** | `gw_chief` | `entity_type*[question\|family\|node\|review\|entry\|conference\|proposal\|gap\|obs], entity_id*` | 强外键 Chain of Recall 九类实体下钻查账 |
+| **`chief_read`** | `gw_chief` | `resource*, offset, limit` | UTF-16 分页只读单对象（`contract / question/<Q>/dashboard / survey/<id> / node/<id>/(readme\|summary\|transcript) / conference/<cid>/(communique\|board) / entry/<id>/capsule/<rel> / INST:<id>` 等） |
+| **`chief_preview_impact`** | `gw_chief` | `preview_kind*[run_arrangement\|ruling_amendment\|avoidance_check\|wave_verdict\|subproblem_budget], arrangement, question_id, query_text, target_id` | 零副作用预演，支撑 Plan-First 先议后行 |
+| **`chief_operate`** | `gw_chief` | `operation*[18 枚举: init_or_update_parse0\|apply_arrangement\|revoke_arrangement\|node_intervene\|family_manage\|prune_tip\|inject_frontier_lead\|spawn_synthesis_tree\|open_wave_conference\|inject_conference_agenda\|approve_wave_verdict\|subproblem_govern\|review_remedy\|submit_ticket\|cancel_ticket\|request_survey\|recover_queue\|pin_note], arrangement, arrangements, node_action, handback_id, details` | 人类当面授权下执行立项、调槽、剪枝、插前沿、合体、召会、带补丁批公报、复审救济与队列恢复，产出四态 `operation_receipts` |
+| **`chief_send_branch_note`** | `gw_chief` | `note_md*, node_id, family_id, update_tree_mandate` | 定点投递单节点或整树广播导师便签（可选更新 `latest_tree_mandate_md`） |
+| **`chief_seed_branch`** | `gw_chief` | `question_id*, family_signature*, blueprint_md*, orthogonal_contrast*, slot_quota, target_family_id` | 按人类蓝图新建正交树或注入高优前沿并动用**总预备队槽位**立即点火（一等公民自由演化） |
+| **`chief_propose_control_action`** | `gw_chief` | `action_type*[AMEND_RULING_DRAFT\|AUTHORIZE_PARTIAL_DELIVERY\|ADVANCE_EPOCH\|APPROVE_WAVE_VERDICT], target_id*, payload, rationale_md*, human_action_question` | 将重大宪章级决策整理为带 `Executive Diff` 的 `control_proposals` 审批卡待人类落签 |
+
+*(精确核计：`9 + 5 + 5 + 11 + 5 + 8 = 43` 个独立内核窄工具，另加宿主级 `chief_get_node_recent_activity`。)*
 
 ---
 
-## 二、`v0.4.0` 权威核心表、封存锁豁免触发器与只读视图 DDL
+## 第四部分：存量旧库到 `v0.4.3` 幂等无损热迁移规程
 
-### 2.1 新增表：`subproblem_archive_maps`（客观《馆藏生态地图》）
+`init_database_schema(conn)`（[`core_python/mcp_server/db/migrations.py`](../../greatwall-v6up/core_python/mcp_server/db/migrations.py)）启动时全自动幂等执行，支持从任意历史存量库（`v0.2.0 / v0.3.x / v0.4.0–v0.4.2-alpha.2`）无损升级至 **`v0.4.3`**：
 
-```sql
-CREATE TABLE IF NOT EXISTS subproblem_archive_maps (
-    map_id TEXT PRIMARY KEY,
-    question_id TEXT NOT NULL REFERENCES subproblem_runtime_state(question_id),
-    revision INTEGER NOT NULL,
-    archive_map_md TEXT NOT NULL CHECK(length(archive_map_md) <= 2500),
-    cited_entry_ids_json TEXT NOT NULL DEFAULT '[]',
-    trigger_reason TEXT NOT NULL DEFAULT 'MANUAL',
-    created_at TEXT NOT NULL,
-    UNIQUE(question_id, revision)
-);
-CREATE INDEX IF NOT EXISTS idx_archive_maps_q_rev ON subproblem_archive_maps(question_id, revision DESC);
-```
-
-### 2.2 `lineage_nodes`（纯净微仓库核心列）与豁免回写列的封存触发器
-
-`lineage_nodes` 新增核心微仓库与异步徽章回写列：
-- `spawn_guidance_md TEXT NOT NULL DEFAULT ''`
-- `explorer_summary_md TEXT NOT NULL DEFAULT ''`
-- `about_md TEXT NOT NULL DEFAULT ''`、`topics_json TEXT NOT NULL DEFAULT '[]'`、`readme_md TEXT NOT NULL DEFAULT ''`、`headline_summary TEXT NOT NULL DEFAULT ''`、`packages_json TEXT NOT NULL DEFAULT '[]'`
-- `tree_verified INTEGER NOT NULL DEFAULT 0`、`verifier_receipt_md TEXT NOT NULL DEFAULT ''`、`verified_review_id TEXT DEFAULT NULL`
-- `pending_handoff_mode TEXT CHECK(pending_handoff_mode IS NULL OR pending_handoff_mode IN ('HANDOFF_SEAL','CRASH_RECOVERY'))`
-
-**封存不可变硬触发器（显式豁免 `tree_verified / verifier_receipt_md / verified_review_id`，确保已封存节点在 Stage 2 获颁 `VERIFIED_IN_TREE` 时可安全原子回写徽章）**：
-
-```sql
-DROP TRIGGER IF EXISTS trg_nodes_lock_sealed_handoff;
-CREATE TRIGGER trg_nodes_lock_sealed_handoff
-BEFORE UPDATE OF briefing_sealed_at, about_md, topics_json, readme_md, explorer_summary_md, headline_summary, bound_obs_ids_json, candidate_rel_path ON lineage_nodes
-WHEN OLD.briefing_sealed_at IS NOT NULL
-  AND (
-      COALESCE(NEW.briefing_sealed_at, '') != COALESCE(OLD.briefing_sealed_at, '')
-      OR COALESCE(NEW.about_md, '') != COALESCE(OLD.about_md, '')
-      OR COALESCE(NEW.topics_json, '') != COALESCE(OLD.topics_json, '')
-      OR COALESCE(NEW.readme_md, '') != COALESCE(OLD.readme_md, '')
-      OR COALESCE(NEW.explorer_summary_md, '') != COALESCE(OLD.explorer_summary_md, '')
-      OR COALESCE(NEW.headline_summary, '') != COALESCE(OLD.headline_summary, '')
-      OR COALESCE(NEW.bound_obs_ids_json, '') != COALESCE(OLD.bound_obs_ids_json, '')
-      OR COALESCE(NEW.candidate_rel_path, '') != COALESCE(OLD.candidate_rel_path, '')
-  )
-BEGIN
-    SELECT RAISE(ABORT, 'SEALED_HANDOFF_IMMUTABLE');
-END;
-```
-
-### 2.3 纯净三书架目录视图 `v_library_mini_papers_catalog`
-
-```sql
-DROP VIEW IF EXISTS v_library_mini_papers_catalog;
-CREATE VIEW v_library_mini_papers_catalog AS
-SELECT
-    l.entry_id, l.question_id, l.ledger_type, l.l3_entry_kind, l.goal_coverage,
-    CASE WHEN l.ledger_type = 'L2_FAILURE_RECORD' THEN '' ELSE COALESCE(NULLIF(l.entry_tier, ''), 'CORE') END AS entry_tier,
-    COALESCE(l.updates_baseline, 0) AS updates_baseline,
-    l.superseded_by_entry_id,
-    COALESCE(l.supersedes_ids_json, '[]') AS supersedes_ids_json,
-    COALESCE(l.capsule_api_md, '') AS capsule_api_md,
-    CASE WHEN COALESCE(TRIM(l.capsule_api_md), '') != '' THEN 1 ELSE 0 END AS has_capsule_api,
-    COALESCE(l.delivery_notes_md, '') AS delivery_notes_md,
-    l.verified_spec_revision, l.author_node_id, l.author_branch_id, l.author_family_id,
-    l.title, l.abstract_md,
-    COALESCE(l.exact_verified_scope_md, l.exact_refuted_scope_md, '') AS scope_md,
-    l.tags_json, l.cited_entries_json, l.bound_obs_ids_json,
-    l.capsule_dir_abs_path, l.capsule_manifest_json,
-    l.rigor_score, l.novelty_score, l.significance_score, l.overall_score,
-    l.reviewer_comment_md, l.created_at
-FROM internal_research_ledger l
-WHERE l.is_active = 1
-ORDER BY
-    CASE COALESCE(NULLIF(l.entry_tier, ''), 'CORE') WHEN 'CORE' THEN 0 ELSE 1 END ASC,
-    COALESCE(l.significance_score, 5) DESC,
-    COALESCE(l.overall_score, 5.0) DESC,
-    l.created_at DESC;
-```
-
-连同 `trg_reviews_lock_stage1`、`trg_l3_require_verified_review`、`trg_obs_pending_reval_require_queue`（共 **4 条防篡改硬触发器**）、`trg_lineage_session_epoch`（**1 条纪元继承触发器**）及 6 条 FTS5 同步触发器，合计 **11 条触发器**全部幂等重装。
+1. **清理历史 FTS5 遗产**：幂等卸除历史残留的 6 条 FTS5 同步触发器与 2 张对中文失效的 FTS5 虚表（`external_literature_fts`、`internal_research_fts`），瘦身为纯净 34 张业务表；
+2. **多篇专题综述无损升维**：新建 `library_surveys` 与 `topic_survey_requests`，将历史 `subproblem_archive_maps` 中的各版综述记录自动转换迁入 `library_surveys`（按 `POST_CONFERENCE_SYNTHESIS` 保留完整历史正文、引用清单与关联研讨会编号，绝不丢数据）；
+3. **开放科研工具正交列无损补齐**：为 `instruments` 幂等补增 `tool_kind`（按 `VERDICT→VERIFIER / ENV→ENV / PROBE→ANALYZER` 回填）、`adapter_type`（默认 `python_eval`）、`source_origin`（默认 `WORKS_BUILT`）、`authority_level`（默认 `RESEARCH_TOOL`）与 `env_allowlist_json`；为 `observations` 补增 `adapter_type` 与 `output_artifacts_json`；为 `parse0_contract` 补增 `benchmark_gate_instruments_json`；
+4. **弹性业务熔断约束对齐**：放宽相关表的 `CHECK` 字符上限至 `config.json` 统一的 2.5–3x 防爆熔断基线；
+5. **视图、触发器与完整性强制断言**：重建 2 个只读视图与 5 条纯业务硬约束触发器，最终执行 `PRAGMA foreign_key_check` 与 `PRAGMA integrity_check` 断言 0 违例。
 
 ---
 
-## 三、`v0.4.0` 全院 8 角色 × 46 个内核窄工具精确契约（`CONTRACTS_SCHEMA_VERSION = "0.4.0"`）
+## 第五部分：代码契约单一真源与 `v0.4.3` 同步核查清单
 
-### 3.1 `v0.4.0` 核心新增、正名与重构工具精确签名表
-
-| 工具名 | 变更类型 | 授权角色 | 精确契约与防呆规则 |
-| :--- | :---: | :--- | :--- |
-| **`get_library_overview`** | **正名 + Markdown 雅出** | `explorer`, `lineage_companion`, `conference_chair` | `(question_id, node_id="", conference_id="", limit=12)`<br/>• 0–37% 温和裁剪不报错；37%+ 返回极简 JSON 元数据壳（`counts / entry_ids / access_tier`）+ Python 确定性渲染的纯净 `overview_md`（完整保留 `question_goal_md` 与客观《馆藏生态地图》，自动分组仪器名录） |
-| **`pull_lineage`** | **正名 + 四模式** | `explorer`, `lineage_companion` | `(node_id, mode="tree" \| "readme" \| "filter" \| "checkout", family_id="", target_node_id="", topic="", checkout_rel_paths=[])`<br/>• `tree` `< 4 KB` 类 GitHub 多叉树图；`readme` 100% 剥离运维脏列；`filter` 按 `topic` 筛选；`checkout` 只读检出同树旁系或合体双亲资产 |
-| **`save_spawn_guidance`** | **正名 + 瘦身** | `lineage_companion` | `(branch_id, node_id, focus_guidance_md <= 600字, active_claim_md="", claimed_lead_id=None, pinned_axioms=None)`<br/>• 替代 8,000 字 `save_lineage_briefing`，同步支持更新本树 $\le 5$ 条 `pinned_axioms` |
-| **`publish_archive_map`** | **新增** | `library_chronicler` | `(question_id, archive_map_md 80–2500字, cited_entry_ids=[], trigger_reason="L3_ACCEPTED")`<br/>• 校验引用条目实存，落库 `subproblem_archive_maps` 并自动内联进 `get_library_overview` |
-| **`get_library_entry`** | **轻量挂载 + 历史仪器回退** | `explorer`, `lineage_companion`, `conference_chair`, `library_verifier`(Stage2) | `(entry_id, node_id="", review_id="", conference_id="", detail_level="", attachment_rel_path="", mount_to_worktree=False)`<br/>• `mount_to_worktree=True` 默认 `summary_and_api <= 3,600 B`（有界裁剪绝不死循环）；`INST:<id>` 支持读取活跃及已退役历史仪器手册 |
-| **`record_reflection_and_unlock_pull`** | **Station 9 维 + 放宽至 1500 字** | `lineage_companion` | 校验 `S01–S09` 选 1–2 个不同维度、1–2 轮真 P2P 问答（每轮 **`<= 1,500` 字**）、`verdict_3state` 与推荐馆藏 ID，解锁全馆 |
-| **`submit_node_handoff`** | **原生微仓库 + 在审保护** | `lineage_companion` | 写 `about_md(15–160字)`、`topics(2–4个禁'general')`、`readme_md(150–3000字)`、`headline_summary`、`dead_ends`、`proposed_frontier_leads`、`manuscript_submissions`；写锁外单次快照；`CONCLUDE` 含在审稿件时保护树不早归档（`M-18`） |
-| **`submit_stage2_unblind_verdict`** | **四出口盲审** | `library_verifier` | 删除 `PARTIAL_PASS` 霸王锁（`B-06`）；三维分流至 `ACCEPT / ACCEPT_NARROWED`（入 `CORE L3` 折叠旧版 `SUPERSEDED` + 入队 `REFRESH_ARCHIVE_MAP`）、`VERIFIED_IN_TREE`（原子回写源节点 `[✅ Tree-Verified]` 徽章）、`REVISE`、`REFUTED`、`REJECT_DUPLICATE` |
-| **`get_conference_dossier`** | **`<6KB` 置顶三卡** | `conference_chair` | `hard_ledger` 首键置顶、`conference_meta.agenda` 严禁嵌套 `hard_ledger`、`fit_conference_first_screen` 保证三块首屏 `< 6 KB`，完整 `archive_map_md` 紧随其后、`board_posts` 殿后 |
-| **`resolve_works_ticket`** | **判别器直测自动退役** | `works_engineer` | `DISCRIMINATOR` 工单完成冻结快照直测落盘 `discriminator_eval_report_json` 后，同事务将非 `ENV`、非 `ALL` 的一次性判别器自动置 `is_active = 0` 退役 |
-| **`chief_operate` / `chief_read` / `chief_trace_entity`** | **微仓库与生态地图对齐** | `gw_chief` | `chief_read` 支持 `question/<Q>/dashboard`（纯净 Markdown）、`node/<nid>/readme`、`node/<nid>/summary`；`chief_trace_entity` 暴露微仓库与徽章全字段 |
-
-### 3.2 《研讨会公报》`actions[]` 八类标准动作（`AUTOPILOT` 物理禁用 `PAUSE_FOR_HUMAN`）
-1. `SET_TREE_SLOTS`（`slot_quota = 0` 为可逆休耕）
-2. `PRUNE_BRANCH_TIP`（修复 `tree_frontier_leads.status='DROPPED'` 与 `node_interventions` 全列对齐 `B-11`）
-3. `ARCHIVE_FAMILY`（自动选最多 2 实证末端异步打捞）
-4. `OPEN_NEW_TREE`（双源于 `62%` `UNTESTED` 赌注池与外藏未探索流派）
-5. `SPAWN_SYNTHESIS`（中立空白工作树 + `.greatwall_donors/DONOR_INDEX.md` + 跨树 `pull_lineage(checkout)`）
-6. `DISCRIMINATOR`（显式 `target_node_ids`，工造司冻结快照直测后自动退役）
-7. `CONVERGE_SUBPROBLEM`（`CONVERGE_FULL_COMPOSITE` / `CONVERGE_SATURATED`，饱和直通 Stage 3 `B-12`）
-8. `PAUSE_FOR_HUMAN`（仅 `WAVE_CONFIRM` 允许，`AUTOPILOT` Pre-flight 物理拒绝）
-
----
-
-## 四、存量旧库（`v0.2.0` / `v0.3.x` → `v0.4.0`）幂等无损净室热迁移
-
-`init_database_schema(conn)` 启动时全自动幂等执行（已通过真实 `v0.2.0` 老库与第六轮 54 节点真实 `v0.3` 大库迁移验证）：
-1. 重建并清理旧 FTS5 触发器，防止改表期间触发 `database disk image is malformed`（`M-12`）；
-2. 重建 `lineage_nodes`（把旧 `will_md / column_a_facts_md / column_b_hypothesis_md / mechanism_summary` 无损汇入 `about_md / readme_md / explorer_summary_md`，把旧 `HANDOFF_70` 迁移为 `HANDOFF_SEAL`）、`internal_research_ledger`（剥离 `publish_tier / parent_entry_id`，统一 `entry_tier` 为 `CORE / SUPERSEDED`）、`review_queue`（开放 `VERIFIED_IN_TREE / CLOSED_TREE_VERIFIED`）、`runtime_effects`（`REFRESH_LIVING_SURVEY → REFRESH_ARCHIVE_MAP`）、`project_closure_state`（补齐 `REVISION_REQUESTED` 约束 `M-17`）；
-3. 删除已废弃的 `lineage_briefings` 与 `subproblem_living_surveys` 表，新建 `subproblem_archive_maps`，补齐 `subproblem_runtime_state.question_goal_md` 与 `method_families.pinned_axioms_json` 等全部增量列；
-4. 重建 `v_library_mini_papers_catalog` 视图、重装 11 条触发器（含徽章豁免版 `trg_nodes_lock_sealed_handoff`），并重编两张 FTS5 索引；
-5. 执行 `PRAGMA foreign_key_check` 与 `PRAGMA integrity_check` 断言 0 违例。
+> [!NOTE]
+> **`v0.4.3` 已落地的契约单一真源核查清单**：
+> 1. `core_python/mcp_server/db/` 净室 34 张业务表 + 2 视图 + 5 条业务硬触发器（彻底移除 2 张 FTS5 虚表与 6 条同步触发器，并在 `_migrate_v043_schema` 幂等清理旧库残留）；
+> 2. `tool_registry.py`：`CONTRACTS_SCHEMA_VERSION = "0.4.3"`、`EXPECTED_TOOL_COUNT = 43`（全面退役冗余 `query_library_catalog`、`update_skill_ledger` 与幽灵 MCP 路由 `publish_archive_map`，砍除 `read_chronicler_items` 重复 `POSTS` 分支及 `recommended_triage / headline_summary / holiday_prompt_id` 冗余入参）；
+> 3. 执行 `node greatwall-v6up/dsh_plugin/tools/build_contracts.mjs` 重新生成 `contracts.generated.json`；
+> 4. 运行 `test_architecture_contracts.py`、`test_p0_contracts_and_cleanroom.py` 与 `npm run doctor` 验证跨语言契约、单文件 `< 900` 行红线与插件健康状态 100% 全绿。

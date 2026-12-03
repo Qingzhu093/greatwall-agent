@@ -125,7 +125,8 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
                 SELECT COUNT(*) AS c FROM lineage_nodes
                 WHERE question_id = ? AND family_id = ?
                   AND node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
-                  AND control_state NOT IN ('HIBERNATED', 'DRAIN_AFTER_TURN')
+                  AND COALESCE(control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE', 'DRAIN_AFTER_TURN', 'DRAIN_AFTER_HANDOFF')
+                  AND COALESCE(is_pruned, 0) = 0
                 """,
                 (qid, fid),
             ).fetchone()["c"]
@@ -178,9 +179,21 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
                 "core_l3_count": sum(1 for r in core_l3_rows if str(r.get("author_family_id") or "") == fid),
                 "l2_count": sum(1 for r in l2_rows if str(r.get("author_family_id") or "") == fid),
                 "donor_node_ids": _loads_list(f["donor_node_ids_json"]),
+                "donor_family_ids": _loads_list(f["donor_family_ids_json"]) if "donor_family_ids_json" in f.keys() else [],
+                "borrowed_slot_from": str(f["borrowed_slot_from"] or "").strip() or None if "borrowed_slot_from" in f.keys() else None,
                 "latest_tree_mandate_md": str(f["latest_tree_mandate_md"] or "")[:240],
             }
         )
+
+    # 反向标记休耕母树：哪些合体树向本树借用了槽位（便于合体失败原路退槽唤醒）
+    lent_map: dict[str, list[str]] = {}
+    for fm in family_matrix:
+        bsrc = fm.get("borrowed_slot_from")
+        if bsrc:
+            lent_map.setdefault(str(bsrc), []).append(str(fm["family_id"]))
+    for fm in family_matrix:
+        if fm["family_id"] in lent_map:
+            fm["slot_lent_to"] = lent_map[fm["family_id"]]
 
     active_branches = [
         dict(r)
@@ -191,7 +204,7 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
             FROM lineage_nodes
             WHERE question_id = ?
               AND node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE','PENDING_REVIEW')
-              AND control_state NOT IN ('HIBERNATED','DRAIN_AFTER_TURN')
+              AND COALESCE(control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED','HUMAN_ACTIVE','DRAIN_AFTER_TURN','DRAIN_AFTER_HANDOFF')
               AND COALESCE(is_pruned, 0) = 0
             GROUP BY branch_id
             """,
@@ -199,7 +212,67 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         ).fetchall()
     ]
 
-    # 修 B-03：仅统计新增在役 CORE 突破；连续 2 波无新增 CORE L3 才点亮 SATURATION_CANDIDATE
+    # v0.4.2-alpha.2：精准统计在途 CORE 管道数与在役官方底座（VERDICT/ENV）分仪器观测数，校准双红灯解除 0 L3 应试焦虑
+    in_flight_stage2_core = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM review_queue
+            WHERE question_id = ? AND review_status = 'STAGE2_BLIND_VERIFY'
+              AND COALESCE(candidate_tier, 'CORE_L3') = 'CORE_L3'
+            """,
+            (qid,),
+        ).fetchone()["c"]
+        or 0
+    )
+    in_flight_revise_shovels = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM lineage_nodes n
+            WHERE n.question_id = ? AND n.node_status = 'ACTIVE_REVISING'
+              AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE')
+              AND COALESCE(n.is_pruned, 0) = 0
+            """,
+            (qid,),
+        ).fetchone()["c"]
+        or 0
+    )
+    open_revise_leads = int(
+        conn.execute(
+            "SELECT COUNT(*) AS c FROM tree_frontier_leads WHERE question_id = ? AND status = 'OPEN' AND lead_kind = 'REVISE_MANUSCRIPT'",
+            (qid,),
+        ).fetchone()["c"]
+        or 0
+    )
+    in_flight_core_pipeline_count = in_flight_stage2_core + in_flight_revise_shovels + open_revise_leads
+
+    official_inst_ids = [
+        str(r["instrument_id"])
+        for r in conn.execute(
+            """
+            SELECT DISTINCT instrument_id FROM instruments
+            WHERE is_active = 1 AND instrument_role IN ('VERDICT', 'ENV')
+              AND (question_id = ? OR question_id = 'ALL')
+            ORDER BY instrument_id ASC
+            """,
+            (qid,),
+        ).fetchall()
+    ]
+    official_bench_obs_by_instrument: dict[str, int] = {iid: 0 for iid in official_inst_ids}
+    if official_inst_ids:
+        ph_i = ",".join("?" for _ in official_inst_ids)
+        for orow in conn.execute(
+            f"""
+            SELECT instrument_id, COUNT(*) AS c FROM observations
+            WHERE question_id = ? AND instrument_id IN ({ph_i})
+              AND tier IN ('official', 'heavy')
+              AND obs_status IN ('VALID_PASS', 'VALID_UNDECIDED', 'MEASURED_REJECTION')
+            GROUP BY instrument_id
+            """,
+            (qid, *official_inst_ids),
+        ).fetchall():
+            official_bench_obs_by_instrument[str(orow["instrument_id"])] = int(orow["c"] or 0)
+
+    # 校准双红灯：core_l3_count == 0 时严禁误亮 SATURATION_CANDIDATE；有在途评审/杂务时降级 STREETLIGHT_WARNING 为中性提示
     last_two_confs = conn.execute(
         """
         SELECT conference_id, wave_no, created_at, completed_at
@@ -215,8 +288,18 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
     if len(last_two_confs) >= 2:
         cutoff = str(last_two_confs[1]["completed_at"] or last_two_confs[1]["created_at"] or "")
         recent_2_waves_core_l3_delta = _count_new_core_l3(conn, qid, cutoff)
-        saturation_candidate = recent_2_waves_core_l3_delta == 0
-    streetlight_flag = "STREETLIGHT_WARNING" if qid in fetch_streetlight_warning_questions(conn) else None
+        saturation_candidate = (
+            completed_waves >= 2
+            and len(core_l3_rows) >= 1
+            and recent_2_waves_core_l3_delta == 0
+            and in_flight_core_pipeline_count == 0
+        )
+    raw_streetlight = qid in fetch_streetlight_warning_questions(conn)
+    streetlight_flag = (
+        ("REVIEW_PIPELINE_IN_FLIGHT" if in_flight_core_pipeline_count > 0 else "STREETLIGHT_WARNING")
+        if raw_streetlight
+        else None
+    )
 
     disc_reports = [
         {
@@ -294,6 +377,8 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
                 "active_spec_revision": active_rev,
                 "core_l3_count": len(core_l3_rows),
                 "superseded_folded_count": superseded_l3_count,
+                "in_flight_core_pipeline_count": in_flight_core_pipeline_count,
+                "official_bench_obs_by_instrument": official_bench_obs_by_instrument,
                 "open_load_bearing_gaps_count": len(open_gaps),
                 "saturation_candidate": saturation_candidate,
                 "streetlight_warning": streetlight_flag,
@@ -385,7 +470,6 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
         WHERE n.question_id = ?
           AND n.briefing_sealed_at IS NOT NULL
           AND COALESCE(n.is_pruned, 0) = 0
-          AND n.control_state NOT IN ('HIBERNATED')
           AND (? = '' OR n.briefing_sealed_at > ?)
           AND NOT EXISTS (
               SELECT 1 FROM lineage_nodes c

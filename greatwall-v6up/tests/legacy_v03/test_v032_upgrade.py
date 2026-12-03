@@ -22,15 +22,12 @@ from core_python.mcp_server.control_plane.wave_engine import (
     submit_wave_verdict_decision,
 )
 from core_python.mcp_server.tools_library_roles import (
-    tool_moderate_conference_round, tool_publish_archive_map,
+    tool_get_chronicler_snapshot, tool_moderate_conference_round, tool_publish_archive_map, tool_read_chronicler_items,
 )
 from core_python.mcp_server.tools_companion import tool_record_reflection_and_unlock_pull, tool_submit_node_handoff
 from core_python.mcp_server.tools_explorer_eval import tool_run_isolated_eval, tool_submit_holiday_bet
 from core_python.mcp_server.tools_explorer_pull import tool_query_library_catalog
-from core_python.mcp_server.tools_internal_survey import (
-    tool_get_internal_survey_report, tool_get_internal_survey_task, tool_publish_internal_survey_report,
-    tool_request_internal_survey,
-)
+from core_python.mcp_server.tool_registry import ALL_TOOL_NAMES
 from core_python.mcp_server.tools_verifier import (
     tool_get_unblinded_manuscript_and_peers, tool_submit_stage1_blind_ledger, tool_submit_stage2_unblind_verdict,
 )
@@ -74,7 +71,7 @@ class TestV032Upgrade(unittest.TestCase):
             core_count = conn.execute(
                 "SELECT COUNT(*) FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'"
             ).fetchone()[0]
-            self.assertEqual(core_count, 33)
+            self.assertEqual(core_count, 32)
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM v_library_mini_papers_catalog").fetchone()[0],
@@ -239,61 +236,41 @@ class TestV032Upgrade(unittest.TestCase):
                                  "CLOSED_ACCEPTED")
                 self.assertIsNone(build_wave_hard_ledger(conn, "Q1")["streetlight_warning"])
 
-    def test_internal_survey_outbox_quota_and_citations(self) -> None:
+    def test_periodic_chronicler_snapshot_and_retired_internal_survey(self) -> None:
+        for retired in (
+            "request_internal_survey",
+            "get_internal_survey_task",
+            "publish_internal_survey_report",
+            "get_internal_survey_report",
+        ):
+            self.assertNotIn(retired, ALL_TOOL_NAMES)
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
-            ws, db_path, node_id, _, _ = _setup_eval_workspace(tmp)
+            _, db_path, _, _, _ = _setup_eval_workspace(tmp)
             with closing(db.open_rw_connection(db_path)) as conn:
-                session_id = f"gw-exp-{node_id}"
-                query = "汇总本题现有可复核的正值正式评测记录"
-                with self.assertRaisesRegex(db.FailClosedError, "37%"):
-                    tool_request_internal_survey(conn, "explorer", session_id, "Q1", query)
-                with db.rw_immediate_tx(conn):
-                    conn.execute("UPDATE lineage_nodes SET first_reflection_unlocked = 1 WHERE node_id = ?", (node_id,))
-                obs = tool_run_isolated_eval(
-                    conn, str(ws), "explorer", session_id, node_id=node_id, question_id="Q1",
-                    instrument_id="inst_echo", artifact_rel_path="cand_a.py", tier="official",
-                    linguistic_prediction="预期正值通过。",
-                )
-                obs_id = obs["data"]["obs_id"]
-                req = tool_request_internal_survey(conn, "explorer", session_id, "Q1", query)["data"]
-                self.assertEqual(req, tool_request_internal_survey(conn, "explorer", session_id, "Q1", query)["data"])
-                req_id = req["survey_req_id"]
-                claimed = claim_runtime_effects(conn, owner_instance_id="host", kinds=["RUN_INTERNAL_SURVEY"])["claimed"]
-                self.assertEqual(claimed[0]["survey_status"], "RUNNING")
-                task = tool_get_internal_survey_task(conn, "library_chronicler", "survey", req_id)["data"]
-                self.assertEqual((task["query_md"], task["observations"][0]["obs_id"]), (query, obs_id))
-                report = (
-                    f"## 实测证据汇总\n\n"
-                    f"| 编号 | 核心观测结论 |\n"
-                    f"| --- | --- |\n"
-                    f"| [{obs_id}] | 输入条件与正值输出均已通过复核 |\n\n"
-                    f"综合来看，[{obs_id}] " + "该正式观测记录了输入条件和正值输出，适用范围限于此评测用例。\n"
-                    + "本段跨行继续汇总边界条件与未覆盖假设。" * 45
-                )
-                with self.assertRaisesRegex(db.FailClosedError, "路线指令"):
-                    tool_publish_internal_survey_report(
-                        conn, "library_chronicler", "survey", req_id, report + "建议你放弃现有路线", [], [obs_id],
-                    )
                 with db.rw_immediate_tx(conn):
                     conn.execute(
                         """
                         INSERT INTO external_literature_cards(
                             ref_id, question_id, title, abstract_md, exact_preconditions_md,
                             formulas_or_operators_md, read_depth, support_scope, source_citation, created_at
-                        ) VALUES ('R021','Q2','跨题引文',?,'Q2 前提','','abstract_only','BACKGROUND_REFERENCE','公开摘要','now')
+                        ) VALUES ('R021','Q1','周期综述外藏样本',?,'Q1 前提','','abstract_only','BACKGROUND_REFERENCE','公开摘要','now')
                         """,
-                        ("该公开摘要只记录了第二道子题的一个研究背景。" * 4,),
+                        ("该公开摘要记录了第一道子题的关键经典理论背景与成立边界。" * 3,),
                     )
-                with self.assertRaisesRegex(db.FailClosedError, "超出子题"):
-                    tool_publish_internal_survey_report(conn, "library_chronicler", "survey", req_id,
-                                                       report + " [R021]", ["R021"], [obs_id])
-                tool_publish_internal_survey_report(conn, "library_chronicler", "survey", req_id, report, [], [obs_id])
-                complete_runtime_effect(conn, seq=claimed[0]["seq"], owner_instance_id="host")
-                result = tool_get_internal_survey_report(conn, "explorer", session_id, req_id)["data"]
-                self.assertEqual((result["status"], result["cited_obs_ids"]), ("FULFILLED", [obs_id]))
-                tool_request_internal_survey(conn, "explorer", session_id, "Q1", "继续对照本题其他实验与同题既有成果")
-                with self.assertRaisesRegex(db.FailClosedError, "配额"):
-                    tool_request_internal_survey(conn, "explorer", session_id, "Q1", "第三次检查同题的输入条件与限定范围")
+                snap = tool_get_chronicler_snapshot(conn, "library_chronicler", "chron_v042", "Q1")["data"]
+                self.assertLess(len(json.dumps(snap, ensure_ascii=False).encode("utf-8")), 18000)
+                self.assertIn("wave_delta", snap)
+                self.assertIn("external_r_coverage_matrix", snap)
+                items = tool_read_chronicler_items(conn, "library_chronicler", "chron_v042", "Q1", kind="R", ids=["R021"])["data"]
+                self.assertEqual(len(items["items"]), 1)
+                self.assertEqual(items["items"][0]["ref_id"], "R021")
+                pub = tool_publish_archive_map(
+                    conn, "library_chronicler", "chron_v042", "Q1",
+                    archive_map_md="## 定期领域知识综述\n\n本综述客观梳理 [R021] 提供的经典理论边界与当前院内探索空白，不附带行政路线指令。" + "补充背景结构分析。" * 20,
+                    cited_entry_ids=["R021"],
+                    trigger_reason="REFRESH_ARCHIVE_MAP",
+                )
+                self.assertTrue(pub["ok"], pub)
 
     def test_wave_releases_full_quota_before_synthesis_and_salvages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
@@ -570,24 +547,25 @@ class TestV032Upgrade(unittest.TestCase):
                     statement_md="回应主派关于退化边界的质疑并提出对照补充方案。",
                     speech_act="CONFIRM_TAKEAWAY", target_node_ids=[primary],
                 )
-                # 主持人定向点名第 3 轮追辩 -> node_b 答辩 -> 收敛进入 ADJUDICATING
-                tool_moderate_conference_round(
+                # 主持人定向点名追辩 -> node_b 答辩 -> 收敛进入 ADJUDICATING
+                mod_resp = tool_moderate_conference_round(
                     conn, "conference_chair", "chair", cid,
                     decision="CONTINUE_DEBATE", target_node_ids=["node_b"],
                     focus_md="请 node_b 明确给出退化边界处正则项的解析界与复现条件。",
                 )
+                fu_round = int(mod_resp["data"]["current_round_no"])
                 append_conference_statement(
-                    conn, conference_id=cid, node_id="node_b", round_no=3,
+                    conn, conference_id=cid, node_id="node_b", round_no=fu_round,
                     statement_md="确认退化边界问题并给出补充正则项的修补方案与定量上界。",
                     speech_act="CONFIRM_TAKEAWAY", target_node_ids=[primary],
                 )
                 tool_moderate_conference_round(
                     conn, "conference_chair", "chair", cid,
                     decision="CONVERGE_TO_COMMUNIQUE",
-                    minutes_md="第 1 至 3 轮同行讨论与定向追辩完整纪要，记录了退化边界接口排雷与修补共识。",
+                    minutes_md="第 1 至 4 轮同行讨论与定向追辩完整纪要，记录了退化边界接口排雷与修补共识。",
                 )
                 takeaways = json.loads(conn.execute("SELECT peer_takeaways_json FROM wave_conferences WHERE conference_id=?", (cid,)).fetchone()[0])
-                self.assertTrue(any(st["round"] == 3 for st in takeaways["node_b"]))
+                self.assertTrue(any(st["round"] == fu_round for st in takeaways["node_b"]))
 
     def test_l2_failure_record_clears_entry_tier_and_wave_growth_uses_config_and_requires(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):

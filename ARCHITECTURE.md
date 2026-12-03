@@ -1,251 +1,261 @@
-# GreatWall Agent (`v0.4.0`) 系统架构说明
+# GreatWall Agent (`v0.4.3`) 系统架构白皮书
 
-> **版本与状态声明**：本架构说明对应 **`v0.4.0` 净室全栈升级定稿**（**Apache 2.0 + DCO**）。`v0.4.0` 面向前六轮长程真机实测暴露出的 **14 项底层硬伤（`B-01 ~ B-14`）** 与深度 CLI 压测揪出的 **20 项中层缺陷（`M-01 ~ M-20`）** 开展零妥协净室重构：全面清零 `v0.3.x` 双轨包袱，确立 **「JSON 严进 × Markdown 雅出」** 的读写分离范式、**类 GitHub 节点微仓库**、**纯净三书架与四出口盲审闭环**、**`0% → 37% → 62% → 85%` 匀称节律**（退修短槽免强刷水位）与 **NGT 背靠背通用科学共同体研讨会**。  
-> **文档定位**：本文面向开源协作者、多智能体科研系统研究者与二次改造开发者，从第一性原理系统阐述 GreatWall Agent 的问题背景、前沿文献坐标、三大原则与五大矛盾、8 角色 × 46 窄工具物理分权体系、四大正交子系统工作机理、精确工程契约以及当前坦诚局限。  
-> **配套阅读**：
-> - 四大子系统独立架构白皮书与精确 SQLite DDL（已全量升级至 `v0.4.0`）：[`docs/agent_kb_v0_3/`](./docs/agent_kb_v0_3/README.md)
-> - 源码模块边界、900 行红线与验收命令：[`greatwall-v6up/MODULE_MAP.md`](./greatwall-v6up/MODULE_MAP.md)
-> - 学术与工程参考全索引：[`REFERENCES.md`](./REFERENCES.md) · 演进清账本与路线图：[`ROADMAP.md`](./ROADMAP.md)
+> **版本与定位**：本文是 **GreatWall Agent `v0.4.3`**（Apache 2.0 + DCO）的系统级架构总纲。本文面向**没有任何历史对话上下文**的开源协作者、多智能体科研系统研究者与二次开发工程师，用清晰、完整的自然语言系统阐述整座架构的设计动机、运行全景、角色分权与四大工程子系统。  
+> **配套权威手册体系**（全部与 `v0.4.3` 100% 对齐）：
+> - 四大子系统零前提详述白皮书与全量数据/工具参考手册：[`docs/agent_kb_v0_3/README.md`](./docs/agent_kb_v0_3/README.md)
+> - 总纲导航、8 角色窄工具总表与统一门禁规范：[`docs/agent_kb_v0_3/agent_kb_v0_3_00_INDEX_总导航_三层职责分离与里程碑路线.md`](./docs/agent_kb_v0_3/agent_kb_v0_3_00_INDEX_总导航_三层职责分离与里程碑路线.md)
+> - 全量数据模型、SQLite DDL、触发器与工具契约参考：[`docs/agent_kb_v0_3/agent_kb_v0_3_04_数据模型与旧库迁移_精确SQLite_DDL与工具契约增量.md`](./docs/agent_kb_v0_3/agent_kb_v0_3_04_数据模型与旧库迁移_精确SQLite_DDL与工具契约增量.md)
+> - 源码模块边界、工程红线与验收命令：[`greatwall-v6up/MODULE_MAP.md`](./greatwall-v6up/MODULE_MAP.md)
+> - 学术与工程参考全索引：[`REFERENCES.md`](./REFERENCES.md) · 演进路线图：[`ROADMAP.md`](./ROADMAP.md)
 
 ---
 
 ## 目录
 
-- [0. 项目定位、读写分离范式与代码结构](#0-项目定位读写分离范式与代码结构)
+- [0. 项目定位、核心交互范式与仓库结构](#0-项目定位核心交互范式与仓库结构)
 - [1. 问题背景、前沿文献坐标与核心系统矛盾](#1-问题背景前沿文献坐标与核心系统矛盾)
 - [2. 系统全景：三阶段生命周期与八角色物理分权](#2-系统全景三阶段生命周期与八角色物理分权)
 - [3. 四大核心子系统深度拆解](#3-四大核心子系统深度拆解)
-  - [3.1 设施工程（Infrastructure Engineering）](#31-设施工程infrastructure-engineering运行底座gw_chief-全景总控与人机工效)
-  - [3.2 仪器科学工程（Instrument Science Engineering）](#32-仪器科学工程instrument-science-engineering纯粹科学边界隔离测量与一次性判别器自动退役)
-  - [3.3 后勤与谱系工程（Logistics & Lineage Engineering）](#33-后勤与谱系工程logistics--lineage-engineering节点微仓库多叉演化树与匀称认知节律)
-  - [3.4 图书馆与评审工程（Library & Peer-Review Engineering）](#34-图书馆与评审工程library--peer-review-engineering纯净三书架四出口盲审与-ngt-脉冲研讨会)
-- [4. 核心工程契约与测试验证矩阵](#4-核心工程契约与测试验证矩阵)
-- [5. 已知技术债与当前坦诚局限](#5-已知技术债与当前坦诚局限)
+  - [3.1 设施工程（Infrastructure Engineering）](#31-设施工程infrastructure-engineering单写者底座统一门禁哲学总预备队槽位与人机协同)
+  - [3.2 仪器科学工程（Instrument Science Engineering）](#32-仪器科学工程instrument-science-engineering面向开放社区插件的三层正交科研工具架构)
+  - [3.3 后勤与谱系工程（Logistics & Lineage Engineering）](#33-后勤与谱系工程logistics--lineage-engineering类-github-节点微仓库匀称认知节律与退修纯叶子隔离)
+  - [3.4 图书馆与评审工程（Library & Peer-Review Engineering）](#34-图书馆与评审工程library--peer-review-engineering轻索引多专题综述颠倒双盲审与四幕-ngt-研讨会)
+- [4. 核心工程契约与测试验证基准](#4-核心工程契约与测试验证基准)
+- [5. 已知技术债与坦诚局限](#5-已知技术债与坦诚局限)
 
 ---
 
-## 0. 项目定位、读写分离范式与代码结构
+## 0. 项目定位、核心交互范式与仓库结构
 
-**GreatWall Agent（长城）** 是一套构建在开源 DeepSeek Harness（DSH `>= 0.2.2-rc.5`）插件体系与 Python / SQLite 单写者状态内核之上的**长周期、多学派并发自主科研多智能体实验基座**。
+**GreatWall Agent（长城）** 是一套构建在开源 DeepSeek Harness（DSH）插件体系与 Python / SQLite 单写者状态内核之上的**长周期、多学派并发自主科研多智能体实验基座**。它的设计目标不是针对某一道特定竞赛题或单一数值优化榜单，而是为**纯数学定理证明、形式化验证（如 Lean 4）、构造性反例发现、复杂系统建模、实验科学与跨学科机理探索**提供一套通用、开放、可复现的科研共同体运行制度。
 
-在 `v0.4.0` 中，整座系统确立了一项贯穿全栈的 Agent-Computer Interface（ACI）核心原则——**「JSON 严进，Markdown 雅出」（CQRS 读写分离）**：
-- **写入面（Model → System）**：所有向内核写入数据的动作一律走强类型 **JSON Tool Schema** 落入单写者 **SQLite**（结构字段靠 Schema + 约束 + 触发器硬校验零漂移；长正文散文字段如 `readme_md`、`archive_map_md`、`paper.md` 让模型自由撰写自然学术 Markdown，绝不做死板正则拷打）；
-- **阅读面（System → Model）**：面向大模型的全景只读拉取视图（如 `pull_lineage(mode="tree")` 类 GitHub 多叉演化树图 `< 4 KB`、`get_library_overview` 外 JSON 元数据壳 + 内纯净 `overview_md`）均由确定性 Python 代码从 SQLite 实时渲染成高信噪比 Markdown，彻底消除重复 JSON 键名噪音与 `\n` 转义灾难，**一字不阉割完整子题目标原文与《馆藏生态地图》**；
-- **控制面与 UI 消费面（System → Runtime / UI）**：调度快照（`schedule_snapshot`）与指挥舱投影（`ui_inspector`）继续走强结构化 JSON，确保并发调度与前端组件稳健零脆弱。
+整座系统的 Agent-Computer Interface（ACI）与知识流转建立在三项一以贯之的核心范式之上：
 
-全部可运行源码位于 [`greatwall-v6up/`](./greatwall-v6up/)（全仓源码单文件严格 `< 900` 行）：
+1. **「JSON 严进，Markdown 雅出」（CQRS 读写分离）**：
+   - **写入面（Model → System）**：所有向状态内核写入的动作一律走强类型 JSON Tool Schema 落入单写者 SQLite 数据库，结构化字段由 Schema、外键与数据库触发器硬保障零漂移；学术正文（如节点 `README.md`、论文主稿 `paper.md`、专题综述、研讨会发言）则让模型自由撰写自然流畅的学术 Markdown，不做死板的正则八股拷打；
+   - **阅读面（System → Model）**：面向大模型的全景只读拉取视图（如学派树图 `pull_lineage(mode="tree")`、图书馆目录索引 `get_library_overview`、总控看板 `chief_read`）均由确定性 Python 代码从数据库实时渲染成高信噪比 Markdown，彻底消灭重复 JSON 键名噪音与转义灾难；
+   - **控制与界面面（System → Runtime / UI）**：调度快照与指挥舱前端继续使用强结构化 JSON，确保并发编排与只读可视化稳健可靠。
+2. **类 GitHub 的 `pull / push` 索引哲学（谱系与图书馆同构）**：
+   - 无论是单个学派内部的谱系演化树，还是全院共享的中央图书馆，都严格区分**“极轻量、自动同步的目录索引”**与**“按需拉取的深度正文/资产”**；
+   - 任何新节点交班、新论文录用、新外藏卡片、新科研工具或新专题综述 `push` 入库时，索引目录由代码实时自动更新，永不膨胀，也绝不需要大模型去手工维护或反复压缩目录。
+3. **宿主物理门禁与插件业务门禁清晰二分**：
+   - 宿主平台的硬物理约束（如 DSH 工具单次返回 `>= 50 KB` 触发 Spill 落盘、单会话上下文窗口上限）由插件读接口的**轻索引、分页与分批精读**机制从代码层静默规避；
+   - 插件自身的业务约束统一贯彻**「提示词清晰软引导 + 2.5–3 倍宽松防爆熔断 + 单一配置源」**的弹性缓冲哲学，把模型从无意义的凑字数与撞红线重试中解放出来。
+
+全部可运行源码位于 [`greatwall-v6up/`](./greatwall-v6up/)（严格遵守单文件 `< 900` 行的模块化红线）：
 
 ```text
 greatwall-v6up/
-├── MODULE_MAP.md                          # 模块边界、900 行工程红线与验收命令
-├── core_python/                           # Python 3.11+ 单写者状态内核与隔离评测执行器
-│   ├── config.json                        # 360k 窗口上限、0.37 / 0.62 / 0.85 三档水位、1500 字反思上限与配额配置
-│   ├── agents/                            # 8 份高品味通用科学宪章（零特定赛题过拟合术语）
+├── MODULE_MAP.md                              # 源码模块边界、工程红线与验收命令
+├── core_python/                               # Python 3.11+ 单写者状态内核与开放工具执行器
+│   ├── config.json                            # 统一单一配置源（窗口/水位/弹性缓冲熔断/波次/角色模型覆盖）
+│   ├── agents/                                # 8 份任务无关的高品味通用科学宪章
 │   ├── prompts/
-│   │   ├── meta_reflection_categories.yaml # The Station 原版 9 维通用外部专家反思题库（S01–S09）
-│   │   └── holiday_prompts.yaml           # 62% 夜科学停码漫游随机启发题库
-│   ├── evaluators/
-│   │   ├── base_instrument.py             # 仪器标准取数 get_public_input() 与四态返回体校验
-│   │   └── isolated_runner.py             # 跨进程可取消隔离执行、四元复合缓存、观测瞬间快照与校准回归
+│   │   ├── meta_reflection_categories.yaml    # 10 维通用外部专家反思题库（S01–S10）
+│   │   └── holiday_prompts.yaml               # 62% 夜科学停码漫游随机启发题库
+│   ├── evaluators/                            # 开放科研工具与多适配器隔离执行引擎（python_eval / cli_runner / toolkit_lib / mcp_plugin 契约）
 │   ├── mcp_server/
-│   │   ├── db/                            # 净室 v0.4.0 数据底座（33 业务表 + 2 FTS5 + 2 视图 + 4 防篡改触发器 + 1 纪元触发器 + 无损迁移）
-│   │   ├── db_runtime.py & db_schema.py   # 真只读连接、进程级单写者锁与薄门面
-│   │   ├── tool_registry.py & tool_specs_*.py # 8 角色 × 46 内核窄 MCP 工具单一契约源（Schema 0.4.0）
-│   │   ├── greatwall_core_mcp.py          # 快慢双池并发 stdio JSON-RPC 2.0 入口与 $/cancelRequest 真取消
-│   │   ├── academic_search_engine.py      # query_academic_sources 受控学术检索与公式段落提取引擎
-│   │   ├── works_discriminator_eval.py    # 判别器对冻结快照直测与自动退役机制
-│   │   ├── control_plane/                 # 无环控制面子域（lineage_repo_view / tree_worktree_prep / paper_capsule / blind_sandbox / wave_ledger / wave_engine / wave_verdict_actions / operator_ops / delivery_freeze / ui_projection 等）
-│   │   └── tools_*.py                     # 8 类角色窄工具实现（含独立拆分的 tools_verifier_stage2 / tools_explorer_pull / tools_companion_handoff）
-│   └── skills/                            # 主控操作规程 (SKILL.md) 与共享探针台账 SKILL_LEDGER.json
-├── dsh_plugin/                            # DSH (>= 0.2.2-rc.5) Cordis 插件与模块化只读指挥舱
-│   ├── cordis.patch.yml & package.json    # 插件清单（v0.4.0）与 8 套单源角色 Preset
-│   ├── client_src/                        # 零第三方依赖前端源码（三问与信号灯 / 馆藏生态地图与公报 / 节点微仓库抽屉）
+│   │   ├── db/                                # SQLite WAL 单写者数据底座（业务表 + FTS5 + 视图 + 防篡改触发器 + 幂等热迁移）
+│   │   ├── db_runtime.py & db_schema.py       # 真只读连接、进程级单写者锁与薄门面
+│   │   ├── tool_registry.py & tool_specs_*.py # 8 角色窄 MCP 工具单一契约源（CONTRACTS_SCHEMA_VERSION = "0.4.3"）
+│   │   ├── greatwall_core_mcp.py              # 快慢双池并发 stdio JSON-RPC 2.0 入口与 $/cancelRequest 真取消
+│   │   ├── academic_search_engine.py          # 受控外部学术检索与原文公式段落提取引擎
+│   │   ├── works_discriminator_eval.py        # 一次性跨分支判别器对冻结快照直测与自动退役机制
+│   │   ├── control_plane/                     # 无环控制面子域（谱系视图 / 工作树装配 / 前沿调度 / 论文胶囊 / 综述视图 / 盲审沙箱 / 研讨会账本与执行器 / 总控操作 / 终稿冻结 / UI 投影）
+│   │   └── tools_*.py                         # 8 类角色窄工具实现
+│   └── skills/                                # 主控操作规程 (SKILL.md) 与共享领域工具台账
+├── dsh_plugin/                                # DSH Cordis 薄编排插件与零依赖只读指挥舱
+│   ├── cordis.patch.yml & package.json        # 插件清单（v0.4.3）与 8 套角色 Preset
+│   ├── client_src/                            # 零第三方依赖只读前端（三问与信号灯 / 馆藏与综述公报 / 类 GitHub 节点微仓库抽屉）
 │   ├── lib/
-│   │   ├── contracts.generated.json       # 由 Python 注册表自动生成的 46 工具 × 8 角色跨层契约快照
-│   │   ├── clock_and_turn_gap.js          # 0.37 / 0.62 / 0.85 三档物理时钟与温和退场四前缀识别
-│   │   ├── pair_lifecycle.js              # 单代探索者 × 伴随导师生命周期编排（含退修短槽免强刷 85%）
-│   │   ├── read_isolated_sandbox.js       # 双向 realpathSync 沙箱守卫（保护 inputs / .parent_archive / donors / library）
-│   │   ├── orchestrator/                  # 三阶段派发与 NGT 通用科学共同体研讨会驱动 (wave_conference_runner.js)
-│   │   ├── runtime/ & sessions/ & host/   # host.lock、并发槽位、Outbox 消费者（含 REFRESH_ARCHIVE_MAP）、gw_chief 锚点卡与审批卡
-│   └── test/                              # 64 项 Node 全栈与双剧本零费用端到端沙盘测试
-└── tests/                                 # Python 全量回归套件与 replay_v04 跨范式黄金物料库
+│   │   ├── contracts.generated.json           # 由 Python 单源注册表自动同步生成的跨层契约快照
+│   │   ├── clock_and_turn_gap.js              # 0.37 / 0.62 / 0.85 物理时钟与温和退场四前缀识别
+│   │   ├── pair_lifecycle.js                  # 探索者 × 伴随导师单代生命周期驱动（含退修纯叶子轻快收口）
+│   │   ├── read_isolated_sandbox.js           # 双向 realpathSync 沙箱守卫与阶段动态只读锁
+│   │   ├── orchestrator/                      # Stage 1–3 调度、颠倒双盲审派发与四幕 NGT 研讨会引擎
+│   │   └── runtime/ & sessions/ & host/       # host.lock、普通/预备队/退修三通道槽位、Outbox 消费者、gw_chief 锚点卡
+│   └── test/                                  # Node 编排与契约回归测试
+└── tests/                                     # Python 架构契约、净室迁移与跨范式黄金回放测试
 ```
 
 ---
 
 ## 1. 问题背景、前沿文献坐标与核心系统矛盾
 
-### 1.1 为什么通用多智能体框架撑不起长程自主科研？
+### 1.1 为什么通用多智能体框架撑不起长周期自主科研？
 
-当前基座模型拥有强大的局部符号推演与编程带宽，但其学术品味（Research Taste）与长程自我纠偏能力依然薄弱。一旦进入十小时级、多学派并发的科学探索，通用框架会集中暴露五类结构性失效：
+当前大语言模型已具备相当强的局部符号推导与编码能力，但在十小时级、跨学科并发的开放科学研究中，简单的“单会话长跑”或“聊天室式多智能体协作”会稳定地撞上五类结构性失效：
 
-1. **长上下文退化与局部吸引子内卷**：单会话膨胀后注意力被早期局部修补锚定，在低价值局部极值或等价归约里反复打转；
-2. **群体多样性坍塌（Diversity Collapse）**：早期暴露领先草稿或在研讨会里抢先发言锚定他人，迅速把并发算力坍缩成昂贵的同质重复；
-3. **路灯效应、馆藏灌水与过度声称**：模型偏向容易写代码、容易出图表的边角修补，或把有限计算下的未命中夸大为普遍不可能定理；若常规推进与真正突破混杂入馆，中央馆很快被噪音淹没；
-4. **中层工程摩擦反噬科学思考**：冗长八股表单、千余文件目录反复拷贝超时、把评测脚本故障或文书包装瑕疵打回重审、把大坨未压缩 JSON 灌进上下文触发截断致盲，会把智能体拖垮在非科学杂务上；
-5. **宏观无法收敛与人类注意力过载**：缺乏客观饱和信号、开放题直通终局机制与低噪音总控界面，导致首题久拖不决或人类 PI 被拖成人工调度员。
+1. **长上下文注意力腐化与局部吸引子内卷**：单一会话累积到数十万 Token 后，注意力被早期局部修补锚定，模型容易在次要常数打磨、局部极值或等价难题归约中反复原地打转，而忘记原始科学目标；
+2. **群体多样性坍塌（Diversity Collapse）**：若多个并发智能体在探索初期就彼此看到草稿，或在研讨会上按先后顺序可见发言，先发言者的观点会迅速引发锚定级联与阿谀附和，把昂贵的并发算力坍缩成昂贵的同质重复；
+3. **路灯效应、馆藏灌水与过度声称**：模型倾向于挑选“容易写代码、容易出表格”的边角副题来制造推进幻觉，或将有限特例下的观测夸大为普遍定理；如果常规推进与真正改变研究格局的突破混杂入馆，中央知识库很快就会被低信噪比水文淹没；
+4. **工具生态封闭与中层工程摩擦反噬科学思考**：若评测引擎被焊死成单一学科的 Python 打分脚本、或系统到处布满严苛死板的字数/文件数红线与低效目录拷贝，智能体的大半算力都会消耗在绕门禁、猜接口和修文书上，根本无法拓展到形式化证明、化学/生物计算或开放社区科学插件；
+5. **宏观难以收敛与人类 PI 注意力过载**：缺乏客观停滞与饱和信号、缺乏开放题合法收敛通向终局的机制，以及缺乏低噪音的人机治理界面，会导致首个子题久拖不决，或迫使人类首席科学家沦为人工调度员。
 
-### 1.2 六大前沿范式在 `v0.4.0` 中的精准落位
+### 1.2 六大前沿研究范式的系统性落位
 
-| 前沿研究范式 | 核心实证洞察 | 在 GreatWall `v0.4.0` 中的精准落位 |
+GreatWall `v0.4.3` 将六条前沿学术与工程脉络有机统一到同一套可运行制度中：
+
+| 前沿研究范式 | 核心实证洞察 | 在 GreatWall `v0.4.3` 中的系统落位 |
 | :--- | :--- | :--- |
-| **The Station v1/v2**<br>(`arXiv:2608.23691`, `2610.08927`) | 私有血统记忆 0% 开放 vs 公共馆 37% 解锁；微型论文与客观地图；三维评审；9 维外部专家反思；夜科学停顿；「校准而非跟风」 | 本树微仓库 `0%` 全开 vs 外树 `L3/L2` `0–37%` 温和裁剪；`publish_archive_map` 客观《馆藏生态地图》；**完整移植 Station 9 维通用反思题库 (`S01–S09`)** 随机抽 2 镜；`62%` 夜科学漫游；`37%` 后强调 Calibration, Not Herding |
-| **ACL 2026 Diversity Collapse & NGT** | 先发言锚定级联与阿谀附和是群体思维坍塌主因；Nominal Group Technique（NGT）背靠背独立立论可显著保真多样性 | 研讨会 `ROUND_1_OPEN_POSTS` 物理隔离未交齐前他人发言（`ngt_blind_round_1 = true`），收齐后自动切 `ROUND_2_PEER_REPLIES` 全量解封横向交锋 |
-| **OpenAI 圈双覆盖猜想 (CDC) 提示词** | 按底层思想维护 `Approach Families`；严打等价归约伪完成；卡定理级缺失引理即标阻塞；7 类陷阱对抗红队严审 | `method_families` 附置顶公理 `pinned_axioms` 与正交边界 `orthogonal_contrast`；单树杈卡引理挂 `open_lemma_gaps` 腾槽；双区沙箱红队严审 + `ACCEPT_NARROWED` 剥离越界 |
-| **Google Quantum Swarm**<br>(`arXiv:2611.09822`) | 异步已验证知识库（决策改变门槛）+ 周期性虚拟会议强制点对点质询，未验证构想显式标记 | 纯净三书架 + **「决策改变试金石」**（常规有效推进归 `VERIFIED_IN_TREE` 回写本树徽章，不灌水中央馆）；研讨会点对点跟帖与 `[UNVERIFIED]` 硬标注 |
-| **Cogentic**<br>(`arXiv:2609.40324`) | 独立 Summarizer 蒸馏指针；对抗性审稿默认每步存疑；`Record`（反例/异议）+ `Verified Ledger` + 沉船局部引理打捞 | 伴随导师写 `<=600` 字 `save_spawn_guidance` 与自然散文微仓库 `readme_md`；四出口双盲审 + `propose_salvaged_lemma` 与归档自动打捞 |
-| **DeepSeek Super-agent & The Bitter Lesson** | **校验与状态机下沉代码内核，提示词回归纯粹科学品味**；物理剥权总控入口 + 置顶真源卡 + 人机注意力保护 | 8 份角色宪章 100% 脱离赛题过拟合术语；常驻总控 `gw_chief` 全景只读审码 + 六大当面直执权 + `AUTOPILOT` 物理禁用 `PAUSE_FOR_HUMAN` |
+| **The Station v1/v2**<br>(`arXiv:2511.06309` / `2610.08927`) | 私有血统记忆 0% 开放 vs 公共馆 37% 解锁；微型论文与专题综述；AI 审稿直接对照公开 Archive 文献库；外部专家多维反思；夜科学停顿；「校准而非跟风」 | 本树微仓库 `0%` 全开 vs 外树 `L3/L2` `0%–37%` 温和隔离；独立多篇可按需/会后产出的专题综述；双盲审开放查阅脱敏公共馆藏；`37%` 随机双镜头外部专家反思（`S01–S10`）；`62%` 夜科学漫游；`37%` 后强调 Calibration, Not Herding |
+| **ACL 2026 Diversity Collapse & NGT** | 先发言锚定级联与权威阿谀是群体坍塌主因；Nominal Group Technique（NGT）背靠背独立立论可有效保真多样性 | 研讨会第 1 轮 `ROUND_1_OPEN_POSTS` 物理隔离未交齐前他人发言，全员收齐后转入多轮自由交锋与主席点穴追辩 |
+| **OpenAI 圈双覆盖猜想 (CDC) 提示词** | 按底层科学思想维护 `Approach Families`；严打等价归约伪完成；卡在定理级缺失引理即标阻塞；对抗性红队严审 | `method_families` 维护正交边界 `orthogonal_contrast` 与 $\le 5$ 条置顶公理 `pinned_axioms`；单枝卡引理挂 `open_lemma_gaps` 腾槽；双区沙箱红队严审 + `VERIFIED_NARROWED` 精准剥离越界区间 |
+| **Google Quantum Swarm**<br>(`arXiv:2611.09822`) | 异步已验证知识库设立「决策改变门槛」；周期性虚拟会议强制点对点质询；未验证构想显式标 `[UNVERIFIED]` | 纯净三书架 + 决策改变试金石（常规有效推进归 `VERIFIED_IN_TREE` 回写本树徽章，不灌水中央馆）；研讨会点对点质询与未测构想硬标注 |
+| **Cogentic**<br>(`arXiv:2609.40324`) | 独立 Summarizer 蒸馏指针；对抗性 Verifier 基于共享已证实 Verified Ledger 找硬伤；沉淀反例 Record 并从废稿打捞局部引理 | 伴随导师提炼聚焦寄语与自然散文微仓库 `README.md`；红队在双区沙箱中对照脱敏已证馆藏逐条核验 `claims_to_verify`；`REFUTED` 前强制执行 `propose_salvaged_lemma` 沉船打捞自检 |
+| **DeepSeek Super-agent & The Bitter Lesson** | 确定性校验与状态机下沉代码内核，提示词回归纯粹科学品味；物理剥权总控入口 + 人机注意力保护 | 8 份角色宪章彻底剥离特定赛题术语；常驻总控 `gw_chief` 全景只读审码 + 当面直执与 Plan-First 分层纪律；`AUTOPILOT` 物理禁用会议无限挂起 |
 
 ### 1.3 非标量科学任务的通用性坚守与五大系统矛盾
 
-GreatWall 面向**纯数学定理证明、形式化验证（Lean 4）、构造性反例、复杂系统建模与无单一标量分数的开放机理发现**，严守四大通用底线：允许 0 判定器开局、正负成果（`POS_THEOREM / NEG_COUNTEREXAMPLE / BARRIER_PROOF`）平权入馆、废除一刀切标量/正则审稿硬编码、支持四通道收敛（含 `PAUSED_SATURATED` 合法直通 Stage 3 终签）。
+GreatWall 严守四条跨学科通用底线：**允许 0 判定器开局**（纯数学推导与开放理论题无需硬造打分脚本）、**正负成果平权入馆**（正向定理 `POS_THEOREM`、构造性反例 `NEG_COUNTEREXAMPLE`、不可能障碍 `BARRIER_PROOF` 同等尊严）、**工具与验收权威彻底解耦**（不把普通研究工具/社区插件强绑成行政门禁）、**多通道合法收敛**（支持完备解决与开放题优雅止盈 `PAUSED_SATURATED` 直通终局交付）。
 
-全栈正面化解五大矛盾：
-1. **确定性代码控制 vs. 模型学术自主权**：事务、触发器、沙箱、槽位守恒 $\sum_{\text{ACTIVE}} k_i \le M$ 与 `10 MB` 胶囊打包自愈由代码内核兜底；科学推理与同行评议完全交还模型。
-2. **高并发扩展 vs. 树内无冲突与极速交班**：学派树 DAG 与槽位配额解耦；原子预认领 + 独立 `worktrees/<node_id>/` + **`.parent_archive/` 同卷硬链接保洁 + 锁外单次轻量快照（`1,800` 文件 `< 1s`）** 根治 60s 交班超时风暴。
-3. **跨树隔离（防趋同） vs. 树内贯通与跨树嫁接**：`0–37%` 调 `get_library_overview` 温和裁剪不报错（仅给题面、仪器名录与外藏 `[R###]`）；`SYNTHESIS` 合体初代根 `tools/` 保持中立空白，凭 `.greatwall_donors/DONOR_INDEX.md` 与 `pull_lineage(checkout)` 按需提取双亲资产。
-4. **反路灯、防灌水 vs. 保护探索品味**：废除 `publish_tier / ADDENDUM / MARGINAL_NOTE` 杂糅，中央 `[L3]` 唯留 `CORE / SUPERSEDED`，常规有效推进走 `VERIFIED_IN_TREE` 回写本树 `[✅ Tree-Verified]` 徽章；路灯与饱和信号仅统计新增 `CORE L3`。
-5. **科研防伪红线 vs. 主任级人机协同工效**：触发器与沙箱焊死防造假底线，同时开放 `gw_chief` 全景只读审码与六大当面直执权，配合树感知锚点卡与 `Executive Diff` 审批卡。
+整套架构围绕五对核心矛盾给出结构性解法：
+1. **确定性代码控制 vs. 模型学术自主权**：并发事务、防篡改触发器、沙箱边界、槽位守恒 $\sum_{\text{ACTIVE}} k_i \le M$ 与大文件自愈归集全部交由代码兜底；科学推理、假设提出与同行评议完全归还模型；
+2. **高并发扩展 vs. 树内无冲突与极速交班**：学派谱系树（DAG）与实时算力配额解耦；原子预认领 + 独占工作树 + `.parent_archive/` 同卷硬链接保洁 + 锁外单次轻量快照，支撑深代千文件目录秒级交班；
+3. **跨树独立深潜 vs. 知识复用与对称交融**：`0%–37%` 仅开放本题目标、可用工具名录与外部经典文献 `[R###]`，保护独立起势；`37%+` 解锁中央图书馆轻索引、在役 `CORE L3` 胶囊与专题综述；跨树合体（`SYNTHESIS`）与树内合流（`INTRA_MERGE`）均以中立空白桌面 + 平等只读供体区起步，且合体树全代不断奶、支持可逆借槽；
+4. **严格学术守门 vs. 算力精准投放**：颠倒双盲审先用零沙箱 Stage 1 过滤低价值与换皮重复稿，只把有潜力的稿件送入 Stage 2 独立双区盲沙箱红队验真；同时退修任务（`REVISE_MANUSCRIPT`）限定为独立纯叶子轻快修完重投，绝不污染主线谱系；
+5. **科学防伪铁律 vs. 开放工具生态与人机协同工效**：底层防伪触发器与只读沙箱对全院（含 `gw_chief`）一视同仁；同时科研工具层通过多适配器开放接入自造脚本、外部 CLI 与开放社区科学 MCP 插件，并向人类 PI 提供低噪音总控入口与只读指挥舱。
 
 ---
 
 ## 2. 系统全景：三阶段生命周期与八角色物理分权
 
-### 2.1 三层嵌套架构全景图（`v0.4.0`）
+### 2.1 三层嵌套架构全景图
 
 ```mermaid
 flowchart TB
-    subgraph H["顶层人机协同平面（全景透明 · 当面直执 · 先议后行 · 保护人类注意力）"]
+    subgraph H["顶层人机协同平面（全景透明 · Plan-First · 保护人类注意力）"]
         PI["人类首席科学家 (PI)"]
-        CHIEF["gw_chief 常驻总控<br/>对话式协同立项 · 全景只读审码（含外置胶囊/快照）<br/>调树/剪枝/点穴/合体 · 带补丁批公报 · 解锁子题与独立复审"]
-        UI["右侧指挥舱（三问信号灯 · 馆藏生态地图 · 类 GitHub 节点微仓库抽屉）"]
+        CHIEF["gw_chief 常驻总控<br/>对话式立项 · 全景只读审码（含外置胶囊/快照）<br/>调树/剪枝/点穴/合体/批公报/复审救济"]
+        UI["右侧只读指挥舱<br/>三问信号灯 · 馆藏与专题综述 · 类 GitHub 微仓库抽屉"]
         PI <--> CHIEF & UI
     end
 
-    subgraph BASE["设施工程 (单写者底座) × 仪器科学工程 (纯粹科学测量标尺)"]
-        DB["SQLite WAL 净室库（33 业务表 + 2 FTS5 + 2 视图 + 4 防篡改硬触发器）<br/>唯一无债守恒 Σk_i ≤ M · 可逆休耕 SET_TREE_SLOTS(0) · 温和退场四前缀封存"]
-        INST["works_engineer + 三档四态隔离评测台 + 观测瞬间代码快照<br/>《仪器使用手册》强制交付 · 拦截文书伪工单 · 运行期主仪器稳定性契约<br/>一次性 DISCRIMINATOR 冻结快照直测后自动退役"]
+    subgraph BASE["设施工程（单写者底座 × 统一门禁）× 仪器科学工程（开放工具与插件底座）"]
+        DB["SQLite WAL 单写者真相源 + Outbox 60s 租约<br/>主线槽 Σk_i ≤ M · 总预备队槽（自由突发科研）· 每树按需 +1 退修短槽<br/>温和退场四前缀 · 孤儿槽位回收 · 统一单一配置源"]
+        INST["works_engineer（科研软件与插件工程师 RSE）<br/>多适配器：python_eval / cli_runner / mcp_plugin / toolkit_lib<br/>四维正交：tool_kind × adapter × origin × authority（默认 RESEARCH_TOOL）<br/>不可变实验记录本 [Obs-###] · 一次性 DISCRIMINATOR 直测后自动退役"]
     end
 
-    subgraph MICRO["微观与谱系层（后勤与谱系工程 · 类 GitHub 微仓库 × 匀称认知节律）"]
-        TREE["只追加学派谱系树 (method_families DAG · pinned_axioms ≤ 5)<br/>• pull_lineage(tree <4KB / readme 零脏列 / filter / checkout)<br/>• .parent_archive/ 同卷硬链接保洁 + 锁外单次轻量快照 (<1s)"]
-        PAIR["并发探索单元 (独立 worktrees/<node_id>/ · 360k 窗口)<br/>explorer (0%→37%双镜头→62%夜科学→85% HANDOFF_SEAL) ◄──► lineage_companion<br/>save_spawn_guidance (≤600字) · 退修短槽 REVISION_TASK.md 免强刷水位"]
+    subgraph MICRO["微观与谱系层（后勤与谱系工程 · 类 GitHub 微仓库 × 匀称节律）"]
+        TREE["只追加学派谱系树 (method_families DAG · pinned_axioms ≤ 5)<br/>pull_lineage(tree <4KB / readme 零脏列 / filter / checkout)<br/>.parent_archive/ 硬链接保洁 + 锁外单次轻量快照 (<1s)"]
+        PAIR["并发探索单元 (独占 worktrees/<node_id>/ · 360k 窗口)<br/>主线/预备队节点：0% → 37%双镜头 → 62%夜科学 → 85% HANDOFF_SEAL<br/>退修任务 (REVISE_MANUSCRIPT)：纯叶子轻快修完重投，绝不派生新前沿"]
         TREE <--> PAIR
     end
 
-    subgraph MESO["中观学术准入层（双区空白沙箱四出口盲审 · 决策改变试金石）"]
-        VER["library_verifier 独立双区空白沙箱法庭<br/>只读 submission/（母本快照 + INCREMENTAL_DIFF.md + 观测快照 + 公开仪器）+ 可写 reviewer_scratch/<br/>四出口：① CORE L3（折叠旧版 SUPERSEDED） ② VERIFIED_IN_TREE（回写本树徽章）<br/>③ REVISE（独立退修短槽，满 3 次入 L2） ④ REFUTED → L2 反例架（+ 沉船打捞）"]
+    subgraph MESO["中观学术准入层（颠倒双盲审 · 真学术双盲语义）"]
+        VER["library_verifier 独立两段异会话守门<br/>Stage 1（零沙箱/零终端/<28KB 分页）：Assume-True 价值横评、查重、提炼 1–3 条 claims_to_verify<br/>Stage 2（全新空白双区沙箱）：物理盲掉作者/学派/源树/Stage 1 评分分档，允许只读查脱敏已发表馆藏与工具手册<br/>确定性合流：CORE L3 / VERIFIED_IN_TREE / REVISE 退修纯叶子 / CLOSED_LOW_VALUE / L2 + 沉船打捞"]
     end
 
-    subgraph MACRO["宏观纯净三书架 × 客观生态地图 × NGT 脉冲研讨会《公报》"]
-        LIB["中央图书馆纯净三书架（JSON 严进 × Markdown 雅出）<br/>• 典藏突破架 [L3] (CORE / SUPERSEDED) · 跨树反例架 [L2] · 经典文献架 [R###]<br/>• get_library_overview：外 JSON 元数据壳 + 内纯净 overview_md（绝不阉割题面与生态地图）<br/>• get_library_entry(summary_and_api <4KB)：挂载胶囊默认直呈 CAPSULE_API.md"]
-        CHR["知识测绘与终稿官 (library_chronicler · 零外网零写盘)<br/>• Outbox REFRESH_ARCHIVE_MAP 驱动 publish_archive_map 刷新客观《馆藏生态地图》<br/>• 按需专题综述 · Stage 3 终稿（支持 PAUSED_SATURATED 合法结项）"]
-        CONF["NGT 脉冲研讨会 & 三段式《研讨会公报》 (conference_chair)<br/>• 递归 CTE 祖先去重 · 置顶 <6KB 极简三卡首屏（agenda 零冗余污染）<br/>• R1 NGT 背靠背盲发 → R2 盲点与同构交锋 → 主席追辩 (≤3 轮) → 三段式公报<br/>• AUTOPILOT 物理禁用 PAUSE_FOR_HUMAN"]
+    subgraph MACRO["宏观中央图书馆（轻索引 × 多专题综述）× 四幕 NGT 脉冲研讨会"]
+        LIB["中央图书馆（类 GitHub pull/push 同构）<br/>• 极轻实时索引 get_library_overview（三书架 + 工具插件名录 + 专题综述清单）<br/>• 纯净三书架：典藏突破 [L3] (CORE/SUPERSEDED) · 跨树反例 [L2] · 经典外藏 [R###]<br/>• 多篇独立专题综述 [SURVEY-###]（按需 pull 精读）"]
+        CHR["知识测绘与终稿官 (library_chronicler · 断网零写盘)<br/>• 双路径产综述：① 探索/总控按需专题综述 ② 研讨会后跨树汇流综述<br/>• Stage 3 终局汇编与外部不可变冻结导出"]
+        CONF["四幕 NGT 脉冲研讨会 & 《研讨会公报》 (conference_chair)<br/>• 递归 CTE 祖先去重 · 置顶 <6KB 极简三卡首屏 · 分批无损读帖<br/>• R1 NGT 盲发 → R2..Rk 自由交锋 → 主席焦点追辩 → 三段式公报 (9 动作)"]
     end
 
     H <--> DB
     PAIR <--> INST
-    PAIR -.->|"papers/<slug>/ (10MB 自愈胶囊) 异步送审"| VER
-    VER -->|"CORE L3 / VERIFIED_IN_TREE 徽章 / REVISE 短槽 / L2"| LIB & TREE
-    LIB -.->|"0–37% 温和裁剪外藏 | 37%+ 完整 overview_md 与胶囊只读挂载"| PAIR
+    PAIR -.->|"papers/<slug>/ 自愈胶囊异步送审"| VER
+    VER -->|"CORE L3 / Tree-Verified 徽章 / REVISE 纯叶子 / L2"| LIB & TREE
+    LIB -.->|"0–37% 温和裁剪外藏与工具 | 37%+ 全馆轻索引、胶囊与专题综述按需 pull"| PAIR
     LIB <--> CHR
     LIB & PAIR ==>|"波次达标 / 冷启动 / 总控强召"| CONF
-    CONF ==>|"公报委任状 + SET_TREE_SLOTS / PRUNE / SYNTHESIS / OPEN / CONVERGE"| TREE
+    CONF ==>|"公报委任状 + 调槽/休耕/剪枝/新树/合体/判别器/悬赏/收敛"| TREE & INST & CHR
 ```
 
 ### 2.2 宏观三阶段生命周期（Stage 1–3）
 
-- **Stage 1（对话式协同立项与冷启动）**：人类 PI 在 `gw_chief` 对话窗敲定 `Parse 0`（持久化单子题完整目标 `question_goal_md` 根治跨题腰斩 `B-14`、可选串行依赖 `question_order`、预算与首批正交树 `seed_families`；$M \ge 4$ 时默认留 1 机动席位）。并行执行 `works_engineer` 初始仪器校准上线（附必填《仪器使用手册》）与 `external_surveyor` 经 `query_academic_sources` 建立多学派正交文献图谱（经典基础界 + $\ge 3$ 条正交现代路线），确定性门禁核验后进入 Stage 2。
-- **Stage 2（微仓库并发演化、四出口盲审与 NGT 脉冲研讨会）**：各学派树按配额 $k_i$ 原子预认领前沿并在独立 `worktrees/<node_id>/` 中按 `0% → 37% → 62% → 85%` 推进；独立退修短槽按 `REVISION_TASK.md` 轻快修完即交班重投；成熟成果以 `10 MB` 自愈论文包异步送双区空白沙箱盲审；每达波次节拍，暂停本子题新派发，经递归 CTE 祖先去重召集独立活跃分支最前线代表召开 NGT 研讨会并签发《研讨会公报》，驱动可逆休耕、正交新树开辟、跨树合体、反路灯剪枝与四通道收敛。
-- **Stage 3（终局汇编与外部不可变冻结一步终核）**：全部必答子题完成 `FULL_GOAL` **或已合法进入 `PAUSED_SATURATED` 且拥有 $\ge 1$ 篇当前口径在役 `CORE L3`**（或人类批准部分交付）且在途铲子清零后，断网 `library_chronicler` 基于在役 `CORE L3` 胶囊导出五件套终稿至工作区外不可变冻结目录；独立盲审官复跑核验，单写者事务比对磁盘 SHA-256 一致即一步签发 `CLOSED_VERIFIED`。
+- **Stage 1（对话式协同立项与冷启动）**：人类 PI 在 `gw_chief` 对话窗敲定 `Parse 0` 契约——持久化每个子题的完整原始目标 `question_goal_md`、可选子题依赖序 `question_order`、预算配置、首批正交种子学派 `seed_families`（主线槽 $M \ge 4$ 时默认预留 1 机动席位），以及**可选的**显式官方基准验收工具（若本题存在客观基准测试；纯数学/开放理论题可完全留空）。随后并行执行：① `works_engineer` 配置初始科研仪器或接入已安装的社区科学插件并交付《工具使用手册》；② `external_surveyor` 经受控学术引擎建立多学派正交外部文献图谱（经典基础界 + $\ge 3$ 条正交现代路线）。确认就绪后自动进入 Stage 2。
+- **Stage 2（多学派并发演化、颠倒双盲审、双路径专题综述与四幕 NGT 研讨会）**：各活跃学派树按配额 $k_i$ 原子认领前沿并在独占工作树内按 `0% → 37% → 62% → 85%` 推进；突发高优探索或人类点穴验证可自由动用**总预备队槽位**完整演化；成熟稿件以自愈论文胶囊异步送审，先经零沙箱 Stage 1 过滤再由全新空白会话的 Stage 2 双区沙箱红队验真；需要退修的 `CORE_L3` 候选由本树按需 `+1` 退修短槽以**纯叶子任务**轻快修完直通 Stage 2 重投；每达波次节拍，在**零打断慢分支**的前提下，经递归 CTE 祖先去重召集各独立分支最前线的亲历伴随导师召开四幕 NGT 研讨会，签发三段式《研讨会公报》调整算力格局并触发 `library_chronicler` 撰写/更新专题综述；平时也可按需触发特定主题的专题综述。
+- **Stage 3（终局汇编与外部不可变冻结一步终签）**：当全部必答子题达成 `STOPPED_SOLVED`（单篇或组合 `FULL_GOAL`），或已合法进入 `PAUSED_SATURATED` 且拥有 $\ge 1$ 篇当前口径在役 `CORE L3`（或经人类批准部分交付），且在途铲子清零后，断网 `library_chronicler` 仅基于在役 `CORE L3` 胶囊汇编终局五件套并导出至工作区外不可变冻结目录；独立盲审官复跑核验通过、单写者事务核对磁盘 SHA-256 一致后，一步签发 `CLOSED_VERIFIED` 结项。
 
-### 2.3 八角色最小权限隔离矩阵（8 角色 × 46 内核窄工具）
+### 2.3 八角色最小权限物理隔离矩阵
 
-全院精确固化为 **8 个物理隔离角色 × 46 个内核窄 MCP 工具**（`CONTRACTS_SCHEMA_VERSION = "0.4.0"`，另加宿主级 `chief_get_node_recent_activity`）：
+全院严格划分为 **8 个职责正交、物理权限隔离的角色**，每个角色仅能看到并调用完成本职所需的窄 MCP 工具集：
 
-| 角色名 | 归属工程 | 外网 / 原生文件 / 终端权限 | 核心职责与工具数 |
+| 角色名 | 归属工程 | 外网 / 原生文件 / 终端物理边界 | 核心职责定位 |
 | :--- | :--- | :--- | :--- |
-| **`gw_chief`** | 设施工程 | 无外网 · 只读 `read/glob/grep`（含工作区及外置胶囊/快照只读区）· 无写 · 无终端 | 实验室主任与人机总入口：对话立项、全景只读审码、六大当面直执权（调树/剪枝/点穴/合体/带补丁批公报/解锁子题/阳光复审）、宽泛指令先议后行（**10 工具**） |
-| **`works_engineer`** | 仪器科学 | 无外网 · 仅写 `evaluators/` 与 `skills/` · 受限终端 | 三类仪器注册与校准升版（附必填手册）、拦截非科学文书伪工单、守护运行期主仪器稳定性、一次性判别器对冻结快照直测并自动退役、Stage B 重评（**6 工具**） |
-| **`explorer`** | 后勤与谱系 | 无外网 · 读写本节点 Worktree（`inputs / .parent_archive / donors / .greatwall_library` 只读；62%/85% 切只读）· 受限终端 | 一线独立学者：`0%` 起读本子题完整判据、`get_library_overview`、`pull_lineage(tree)` 独立破局；`37%` 外部专家双镜头问诊校准视野；`62%` 夜科学漫游；`85%` 亲笔总结；达决策改变标准时起草 `papers/<slug>/` 论文包（**11 工具**） |
-| **`lineage_companion`** | 后勤与谱系 | 无外网 · 只读本节点 Worktree · 无写 · 无终端（**封存参会态物理卸载写工具**） | 苏格拉底导师与知识结晶师：`PRE_SPAWN` 写 `<=600` 字 `save_spawn_guidance`；`37%` 依随机抽中 2 个 Station 外部专家镜头真 P2P 问诊（`1,500` 字/轮）；`85%` 封装节点微仓库（`about_md / topics / readme_md / headline_summary`）并异步送审；封存后代表分支出席 NGT 研讨会（**13 工具**） |
-| **`external_surveyor`** | 图书馆与评审 | **全院唯一可联网** · 专用学术引擎 `query_academic_sources` · 物理禁读院内一切 | 直连 OpenAlex / arXiv / Crossref / Wikipedia 提取原文定理与公式段落，按**单卡单源零私货**产出外藏 `[R###]`（**4 工具**） |
-| **`library_chronicler`** | 图书馆与评审 | 无外网 · 无写盘 · 无终端 · 只读内藏与 Stage 3 受控导出 | 响应 Outbox `REFRESH_ARCHIVE_MAP` 调用 `publish_archive_map` 维护纯客观《馆藏生态地图》（`80–2,500` 字，零路线指令）；按需撰写专题综述；Stage 3 冻结终稿（**6 工具**） |
-| **`library_verifier`** | 图书馆与评审 | 无外网 · 双区空白沙箱（`submission/` 只读 + `reviewer_scratch/` 受限可写 + 断网终端） | 对抗性双盲红队与典藏守门人：Stage 1 盲测锁严谨度（挂载母本快照与 `INCREMENTAL_DIFF.md`）；Stage 2 宿主强绑定 `review_id` 查重定级，执行四出口分流（`CORE L3` / `VERIFIED_IN_TREE` / `REVISE` / `L2`）与沉船打捞（**7 工具**） |
-| **`conference_chair`** | 图书馆与评审 | 无外网 · 无文件读写 · 无终端 · 免 `node_id` 全馆查卷 | 脉冲研讨会主持人：审阅置顶 `<6KB` 极简三卡、完整生态地图与看板帖流，按底层科学机制与 No Domain Prejudice 原则动态追辩（`<=3` 轮）并签发三段式《研讨会公报》（**9 工具**） |
+| **`gw_chief`** | 设施工程 | 零外网 · 只读 `read/glob/grep`（含工作区及外置胶囊/快照只读区）· 零写 · 零终端 | 常驻实验室主任与人机总入口：立项协同、全景只读审码与查账、紧急单点当面直执、宽泛决策 Plan-First 先议后行与审批卡呈送 |
+| **`works_engineer`** | 仪器科学 | 零外网 · 仅写 `evaluators/` 与 `skills/`（及配置授权的插件适配层）· 受限终端 | 科研软件与插件工程师（RSE）：按需建造科学仪器与共享代码库、接入与封装开放社区科学插件、交付《工具使用手册》、修故障封漏洞、执行一次性跨分支判别对拍与历史 Stage B 重评 |
+| **`explorer`** | 后勤与谱系 | 零外网 · 读写本节点独占 Worktree（只读挂区物理保护；37%/62%/85% 动态切只读）· 受限终端 | 一线独立学者：专注数学推演、代码实验、调用开放工具与社区插件、按需查阅馆藏与专题综述、在 37% 反思校准视野、在 62% 夜科学跨界联想、85% 亲笔总结并起草 `papers/<slug>/` 论文胶囊 |
+| **`lineage_companion`** | 后勤与谱系 | 零外网 · 只读本节点 Worktree · 零写 · 零终端（**封存参会态动态卸载全部写档案工具**） | 苏格拉底导师与知识结晶师：`PRE_SPAWN` 写开局战略寄语；`37%` 按随机 2 维外部专家镜头真 P2P 问诊；`85%` 封装类 GitHub 节点微仓库、排班前沿与异步送审；封存后凭亲历记忆代表分支出席 NGT 研讨会 |
+| **`external_surveyor`** | 图书馆与评审 | **全院唯一可联网**（仅经白名单学术引擎）· 物理禁读院内一切文件与数据库表 · 零终端 | 对外学术采编员：直连 OpenAlex / arXiv / Crossref / Wikipedia 提取原文定理与公式段落，按**单卡单源零私货**产出外藏 `[R###]`，响应脱敏查新与全文深化 |
+| **`library_chronicler`** | 图书馆与评审 | 零外网 · 零写盘 · 零终端 · 只读全馆内藏与 Stage 3 受控冻结导出 | 知识测绘师与终稿官：承接双路径专题综述撰写与迭代（按需专题综述 + 研讨会后跨树汇流综述），客观穿透不同学派术语勾勒共性结构与空白区（零路线指令）；Stage 3 导出不可变终局五件套 |
+| **`library_verifier`** | 图书馆与评审 | 零外网 · **Stage 1**：零沙箱、零终端、只读查馆；**Stage 2**：全新空白异会话双区盲沙箱（`submission/` 只读 + `reviewer_scratch/` 受限可写 + 断网终端） | 颠倒双盲审守门人：Stage 1 秉持 Assume-True 与原题因果相关性做价值横评、查重并提炼 1–3 条精确 `claims_to_verify`；Stage 2 在隐去作者/学派/源树与 Stage 1 评分分档的真双盲沙箱中对照脱敏公共馆藏与工具手册做对抗红队验真，由内核确定性合流四出口并强检沉船打捞 |
+| **`conference_chair`** | 图书馆与评审 | 零外网 · 零文件读写 · 零终端 · 免 `node_id` 全馆查卷 | 四幕脉冲研讨会主持人：审阅置顶 `<6KB` 极简三卡首屏、专题综述目录与分批看板帖流，主持焦点追辩并秉持 No Domain Prejudice 原则签发三段式《研讨会公报》治理研究组合与反哺品味 |
 
 ---
 
 ## 3. 四大核心子系统深度拆解
 
-### 3.1 设施工程（Infrastructure Engineering）：运行底座、`gw_chief` 全景总控与人机工效
-> 详细白皮书：[`ARCH_PAPER_01_设施工程`](./docs/agent_kb_v0_3/ARCH_PAPER_01_设施工程_Infrastructure_Engineering.md)
+### 3.1 设施工程（Infrastructure Engineering）：单写者底座、统一门禁哲学、总预备队槽位与人机协同
+> 完整白皮书：[`ARCH_PAPER_01_设施工程`](./docs/agent_kb_v0_3/ARCH_PAPER_01_设施工程_Infrastructure_Engineering.md)
 
-- **净室单写者底座与双池真取消**：Node 薄插件 + Python 快慢双池（`fast_pool < 50ms` / `compute_pool` 支持 `$/cancelRequest` 实时杀子进程树）；进程级 `_SINGLE_WRITER_LOCK` + `BEGIN IMMEDIATE` 串行写事务；`host.lock` 防双开与 `epoch_id` 纪元栅栏；Windows 沙箱清理采用 `_rmtree_force` 递归清只读位并严格包裹在 `try/finally` 中，彻底根治孤儿槽位与 `Errno 13` 死循环（`B-10`）。
-- **Outbox 全链路真实接线**：事务后 `runtime_effects` 按 60 秒租约并发消费，**`REFRESH_ARCHIVE_MAP` 真实拉起 `library_chronicler` 异步刷新《馆藏生态地图》**（`B-13`），`DELIVER_BRANCH_NOTE` 载荷统一为 `{note_id, note_md}`（`B-09`）。
-- **温和退场四前缀与无债槽位守恒**：全院严守 $\sum_{\text{ACTIVE}} k_i \le M$，老树可随时 `SET_TREE_SLOTS(0)` 可逆休耕；对休眠、缩编（`DRAINED_BY_SLOT_REDUCTION`）、剪枝、归档四类温和退场，探索者跑完当前回合立即进入只读总结 + `HANDOFF_SEAL` 封存再释槽，根绝“在途节点冻成木乃伊”（`B-07`）。
-- **`gw_chief` 与指挥舱 UI**：全景只读审码（含外置 `library_capsules/`、`snapshots/`、`eval_artifacts/`），六大当面直执权 + 宽泛指令先议后行 + `AUTOPILOT` 物理禁用 `PAUSE_FOR_HUMAN`；前端 `client_src/` 升级为「三问信号灯 · 馆藏生态地图与公报 · 类 GitHub 节点微仓库抽屉」。
+- **双层物理分离与进程级单写者真相源**：上层 Node.js 薄编排插件（`dsh_plugin/`）仅管会话托管、实时水位采样、沙箱拦截与只读 HTTP 投影；下层 Python 确定性内核（`core_python/`）以 SQLite WAL 为唯一状态真源，划分快池（`< 50ms` 真只读查询）与计算池（隔离执行、沙箱装配与 `$/cancelRequest` 实时进程树终止），所有写操作在锁外做完重活后经唯一进程锁 `_SINGLE_WRITER_LOCK` + `BEGIN IMMEDIATE` 毫秒级提交；辅以 `host.lock` 防双开与 `epoch_id` 纪元栅栏。
+- **两类门禁清晰二分与单一配置源**：
+  - **DSH 宿主物理门禁**（单次工具返回 `>= 50 KB` 触发 Spill、上下文窗口上限、子进程超时）：完全通过接口层的轻量索引、分页切片（`< 28 KB` / `< 36 KB`）与沙箱路径直挂静默避开，绝不把长文或大文件整块塞进单次 JSON 回执；
+  - **插件业务门禁**（字数、条数、文件数上限）：全部收口至单一配置源 `core_python/config.json`，统一采用「提示词清晰倡导目标值 + 2.5–3 倍宽松防爆熔断」双层制，超量纯数据文件优雅省略并附清晰位置指引（零哈希折腾），杜绝低价值写错重试。
+- **三通道算力调度与温和退场**：严格区分**主线研究槽（$\sum_{\text{ACTIVE}} k_i \le M$，支持 `slot_quota = 0` 可逆休耕）**、**总预备队 / 突发算力槽（Reserve Slot，自由承接人类临时点穴验证某方向、突发高优科研等一等公民探索，不受纯叶子限制）**、以及**按需退修短槽（每活跃树至多 `+1` 席，专供 `REVISE_MANUSCRIPT`）**；一切缩编、休眠、剪枝与归档走统一温和退场四前缀封存释槽，异常重启由 `recover_runtime_slots` 与 60 秒租约 Outbox 自动回收续跑。
+- **`gw_chief` 与只读指挥舱**：全景只读审码（覆盖工作区与外置胶囊/快照）+ 树感知动态置顶锚点卡 + 分页只读阅读器 + 九类实体下钻查账；紧急单点当面直执、宽泛战略 Plan-First 先议后行；`AUTOPILOT` 物理禁用会议无限挂起人类。
 
-### 3.2 仪器科学工程（Instrument Science Engineering）：纯粹科学边界、隔离测量与一次性判别器自动退役
-> 详细白皮书：[`ARCH_PAPER_02_仪器科学工程`](./docs/agent_kb_v0_3/ARCH_PAPER_02_仪器科学工程_Instrument_Science_Engineering.md)
+### 3.2 仪器科学工程（Instrument Science Engineering）：面向开放社区插件的三层正交科研工具架构
+> 完整白皮书：[`ARCH_PAPER_02_仪器科学工程`](./docs/agent_kb_v0_3/ARCH_PAPER_02_仪器科学工程_Instrument_Science_Engineering.md)
 
-- **纯粹科学边界门禁与运行期主仪器稳定性契约（`v0.4.0` 新增）**：内核自动拦截要求编写“论文排版/字数检查/manifest 打包脚本”的非科学文书工单；进入 `STAGE2_EVOLVE` 后，已处于 `HEALTHY` 的主判据仪器（`VERDICT / ENV`）唯绑定真实 `INSTRUMENT_ERROR` 或 `EXPLOIT` 工单方可升版，确保跨代评测基准稳定可比。
-- **《仪器使用手册》强制交付门禁**：注册与升版必填 `purpose_one_liner`（一句话简介）与 `usage_manual_md`（接口契约、最小复跑样例与 `tracks` 词典）；探索者在 `overview_md` 中只见分组精简名录，按需调 `get_library_entry("INST:<id>")` 查阅完整手册。
-- **观测瞬间冻结快照 & 一次性判别器直测后自动退役**：每次正式观测原子冻结代码快照至 `eval_artifacts/<obs_id>/code_snapshot/`；研讨会 `DISCRIMINATOR` 工单由工造司直测目标冻结快照并将报告写入 `discriminator_eval_report_json`，**直测结案后内核自动将该一次性判别器置 `is_active = 0` 退役**（不误退通用 `ENV` 或全局仪器，历史手册仍可凭 `INST:<id>` 溯源），彻底防止长程运行中过期判别器越滚越多污染每代探索者开局与盲审沙箱。
+仪器科学工程彻底摆脱“单一学科 Python 竞赛打分机”的窄假设，建立面向跨学科探索与开放社区科学插件接入的**三层正交架构**：
 
-### 3.3 后勤与谱系工程（Logistics & Lineage Engineering）：节点微仓库、多叉演化树与匀称认知节律
-> 详细白皮书：[`ARCH_PAPER_03_后勤工程`](./docs/agent_kb_v0_3/ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md)
+1. **统一注册表 × 多形态执行适配器（Adapter）**：
+   - 所有科学基础设施——无论是仪器科自造工具、人类提供的仿真器，还是从开放社区接入的外部科学插件——均通过统一的 Manifest、版本指纹与《工具使用手册》注册进同一张工具表，并在图书馆轻索引中抬头可见；
+   - 原生支持四类适配器：**`python_eval`**（兼容现行 Python 验证/仿真脚本）、**`cli_runner`**（通用命令行与多文件工程目录适配器，直接承接 Lean 4 `lake build`、C++/Rust/Julia、OpenFOAM、RDKit/PyMOL、独立 Conda/uv 环境与容器）、**`mcp_plugin`**（开放社区科学 MCP 插件接入与观测留痕契约）、**`toolkit_lib`**（统一收编共享可导入领域代码库）；
+   - 输入泛化为 `ArtifactRef`（单文件、目录、JSON 参数或外部数据库 ID），输出泛化为「结构化摘要 + 可选指标 + 任意产出文件/图表/证明日志路径 + 可选判定结果」，换到任何学科都不炸缸。
+2. **四维正交属性，彻底把「验收权威」与「工具类型」剥离**：
+   - **`tool_kind`**（功能形态：`ENV` / `ANALYZER` / `VERIFIER` / `TOOLKIT`）× **`adapter_type`** × **`source_origin`**（`WORKS_BUILT` / `COMMUNITY_PLUGIN` / `HUMAN_PROVIDED`）× **`authority_level`**（默认 **`RESEARCH_TOOL`**，自由建造、自由引入、自由使用，**绝不自动变成卡死论文的行政门槛**；唯有在 `Parse 0` 显式登记为官方必过验收标准时才标为 **`BENCHMARK_GATE`**）。
+   - 纯数学定理证明或开放机理发现题可以 0 个 `BENCHMARK_GATE` 正常运行，论文是否达成 `FULL_GOAL` 由 Stage 2 红队审稿官结合原题目标与客观实证/证明做真正的科学判断。
+3. **仪器科回归科研软件工程师（RSE）与不可变实验记录本**：
+   - 仪器科专注三件事：按需造工具、接入封装社区科学插件、维修故障与封堵作弊漏洞（同时拦截非科学文书伪工单）；
+   - 按工具形态执行**分级健康自检**（`VERIFIER` 跑正反例回归测试，`ENV / ANALYZER / TOOLKIT / COMMUNITY_PLUGIN` 跑可复现 Smoke Test），不再逼所有领域手捏静态 JSON 校准表；
+   - 观测表 `observations` 回归“带完整输入指纹、工具版本指纹、运行环境与产物路径的不可变实验记录本”，一切客观可复现测量皆为一等公民 `[Obs-###]`；同时保留观测瞬间冻结代码快照、四元复合缓存、版本域隔离、Stage B 诚实重评，以及研讨会一次性 `DISCRIMINATOR` 冻结快照直测后自动退役机制。
 
-- **类 GitHub 节点微仓库与 `pull_lineage` 四模式**：彻底废除 8,000 字 `lineage_briefings` 与 A/B 八股交班，确立原生微仓库字段（`spawn_guidance_md <= 600字`、`about_md 15–160字`、`topics_json 2–4个禁填'general'`、`readme_md 150–3000字自然学术散文`、`headline_summary`、自动扫描 `packages_json`、`pinned_axioms <= 5条`）。`pull_lineage` 提供：
-  - `mode="tree"`：`< 4 KB` 类 GitHub 缩进式多叉演化树图（含置顶公理、客观硬徽章 `[🏆 CORE]` / `[✅ Tree-Verified]` / `[📌]`、topics 与 packages）；
-  - `mode="readme"`：100% 物理剥离数据库运维脏列的干净节点主页；
-  - `mode="filter"`：跨分叉按机制 `topic` 精确筛选正反节点；
-  - `mode="checkout"`：一键检出同树旁系（`.greatwall_intra_donors/`）或跨树合体双亲（`.greatwall_donors/`）干净代码与资产。
-- **5+1 类分支工作树检出与 `.parent_archive/` 硬链接保洁（`B-05`）**：顺延深挖（`EXTEND`）桌面仅保留干净 `tools/*.py` 与顶层轻汇总，父快照全量历史通过**同卷硬链接 `os.link` + `0o444` 只读**收纳进 `.parent_archive/`（纳入快照 `skip_names` 防套娃），配合写事务锁外单次轻量快照，实测 `1,800` 文件交班耗时 **`< 1s`**；`SYNTHESIS` 合体初代根 `tools/` 保持中立空白；`REVISE_MANUSCRIPT` 退修短槽自动生成内联审稿账本的 `REVISION_TASK.md`。
-- **匀称认知节律（`0% → 37% → 62% → 85%`）与退修短槽豁免**：
-  - **`0%` 单题聚焦（`< 3.5 KB`）**：注入 `subproblem_runtime_state.question_goal_md` 完整本题原文（根治多题契约腰斩 `B-14`）与 `<=600` 字导师战略寄语；
-  - **`37%` 外部专家双镜头反思**：从 Station 9 维通用题库（`S01–S09`）由内核 RNG 抽取 2 个不同维度镜头开展 1–2 轮真苏格拉底问答（放宽至 **`1,500` 字/轮**，告别 500 字电报截断），解锁全馆后秉持「校准而非跟风」原则；
-  - **`62%` 夜科学漫游**：精准位于 `37%` 与 `85%` 正中点（三段比例 `37% : 25% : 23%`），短时切只读 2 回合登记跨界假说 `submit_holiday_bet`；
-  - **`85%`（`HANDOFF_SEAL`）从容收官**：给足 37% 后的深挖与验真空间，探索者只读亲笔总结，伴随封装微仓库并异步送审；
-  - **独立退修短槽免强刷水位**：携带 `REVISION_TASK.md` 的 `REVISE_MANUSCRIPT` 短槽豁免 37%/62%/85% 强推循环，按审稿意见修完验真并结束回合后直接进入 `HANDOFF_SEAL` 重投，不白烧 30 万 Token。
+### 3.3 后勤与谱系工程（Logistics & Lineage Engineering）：类 GitHub 节点微仓库、匀称认知节律与退修纯叶子隔离
+> 完整白皮书：[`ARCH_PAPER_03_后勤工程`](./docs/agent_kb_v0_3/ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md)
 
-### 3.4 图书馆与评审工程（Library & Peer-Review Engineering）：纯净三书架、四出口盲审与 NGT 脉冲研讨会
-> 详细白皮书：[`ARCH_PAPER_04_图书馆工程`](./docs/agent_kb_v0_3/ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md)
+- **只追加学派树 DAG × 类 GitHub 节点微仓库**：每个节点原生承载一句话 `about_md`、2–4 个具体机制 `topics`（禁填 `'general'`）、自然散文 `readme_md`、关键结论徽章 `headline_summary` 与自动扫描的 `packages` 清单；`pull_lineage` 提供四模式：`tree`（`< 4 KB` 缩进演化树图）、`readme`（零运维脏列主页）、`filter`（跨分叉机制筛选）、`checkout`（只读检出旁系或合体双亲资产）。
+- **5+1 类工作树检出与 `.parent_archive/` 同卷硬链接保洁**：`EXTEND` 顺延深挖仅保留父代干净 `tools/`，父快照全量历史以同卷硬链接 `os.link` + `0o444` 只读收纳进 `.parent_archive/`；同树内融（`INTRA_MERGE`）与跨树合体（`SYNTHESIS`）统一采用**对称交融模型**（中立空白桌面 + 平等只读供体区 `.greatwall_donors/<nid>/` + `MERGE_BRIEF.md`），合体树全代永久不断奶且记录 `borrowed_slot_from` 支持失败原路退槽；锁外单次轻量快照实现千文件目录秒级交班。
+- **主线与预备队节点的匀称认知节律（`0% → 37% → 62% → 85%`）**：
+  - `0%` 注入单子题完整原文与导师战略寄语；`0%–37%` 独立净室深潜（查馆仅露题面、可用工具名录与外藏 `[R###]`，温和裁剪不报错）；
+  - `37%` 触发 1–2 轮真 P2P 外部专家双镜头苏格拉底反思（内核 RNG 从 `S01–S10` 抽 2 维，含主目标杠杆 vs 局部洁癖），完成后解锁全馆轻索引、胶囊与专题综述（秉持「校准而非跟风」）；
+  - `62%` 短时切只读进入夜科学（Night Science）停码漫游，登记跨界可证伪假说；
+  - `85%` 清醒交班（`HANDOFF_SEAL`）：探索者提交四栏强类型科研遗嘱（区分 Top-1 主杠杆与降级技术债），伴随导师按四档 `priority` 标尺（`1–100` + Top-5 滚动窗）排班前沿、封装微仓库、做出正交双决定（谱系去向 × 异步送审），悬赏池明确区分 `NON_BLOCKING` 备忘与 `LOAD_BEARING` 承重缺口，核销后走正门高优前沿唤醒。
+- **盲审退修任务（`REVISE_MANUSCRIPT`）纯叶子隔离**：
+  - **纯叶子限制仅绑定在 `REVISE_MANUSCRIPT` 任务语义上，绝不限制总预备队槽位**。
+  - 退修任务自动恢复送审冻结快照与 `REVISION_TASK.md`，**跳过 `PRE_SPAWN` 与 `37%/62%/85%` 强刷循环**，封死“派生新主线前沿 / 写入悬赏 / 入席研讨会”三条暗道；修完重投即直通 Stage 2 增量 Diff 核验并自然封存；若遇宿主被动中断允许原路续修 1 次，若探索者确认无法修复则优雅收口沉淀 `L2(UNRESOLVED_OBJECTION)`。
 
-- **纯净三书架 × 「JSON 严进，Markdown 雅出」**：
-  - 物理删除 `publish_tier / ADDENDUM / MARGINAL_NOTE / parent_entry_id` 与旧四栏表 `subproblem_living_surveys`；
-  - 中央典藏架 **`[L3]`** 仅留 `CORE / SUPERSEDED`（同路线超越覆盖时原子折叠旧版），跨树反例架 **`[L2]`** 专收证伪与超限异议，经典文献架 **`[R###]`** 由 `external_surveyor` 单卡单源维护；
-  - **`get_library_overview`**：`0–37%` 温和裁剪不报错；`37%+` 返回极简 JSON 元数据壳（`counts / entry_ids / access_tier`）+ Python 实时渲染的纯净 **`overview_md`**（完整保留题面原文与 `publish_archive_map` 撰写的客观《馆藏生态地图》，绝不截断核心认知信息）；
-  - **`get_library_entry`**：新增 `detail_level="summary_and_api"`（挂载时默认启用，`< 4 KB` 直呈摘要、精确成立域与 `CAPSULE_API.md`），胶囊打包放宽至 **`10 MB / 64 文件`** 并自动将 `>= 1 MB / .log` 归入 `supporting/raw_logs/`。
-- **四出口双盲审与「决策改变试金石」**：
-  - 移除旧版 Stage 2 霸王锁（`B-06`），三维打分 `overall = 0.40R + 0.25N + 0.35S`：
-    1. **`CORE L3`（`ACCEPT` / `ACCEPT_NARROWED`）**：`R >= 7` 且 `(N >= 7 或 S >= 7)` 且 `overall >= 7.0`，入驻中央典藏（`ACCEPT_NARROWED` 同步剥离越界部分入 `L2`），重置停滞计数并触发 Outbox `REFRESH_ARCHIVE_MAP`；
-    2. **`VERIFIED_IN_TREE`（`CLOSED_TREE_VERIFIED`）**：`R >= 7` 但仅属本树常规推进（`N <= 6` 且 `S <= 6` 或 `overall < 7.0`），原子回写 `[✅ Tree-Verified]` 徽章与 `verifier_receipt_md` 至已封存源节点（触发器豁免回写列，不灌水中央馆、不重置停滞计数）；
-    3. **`REVISE`**：生成本树独立 `REVISE_MANUSCRIPT` 退修短槽（投稿节点选 `CONCLUDE` 时若有在审稿件受保护不早死 `M-18`），重投沙箱自动挂载母本快照与 `INCREMENTAL_DIFF.md`，满 3 次自动归 `L2(UNRESOLVED_OBJECTION)`；
-    4. **`REFUTED`**：入 `L2` 反例架，废稿中若含严密局部引理可经 `propose_salvaged_lemma` 异会话打捞。
-- **NGT 背靠背通用科学共同体研讨会与《研讨会公报》**：
-  - **递归 CTE 子树祖先去重（`B-04`）**：凡子树下方已有封存后代入席的祖先一律不重复上桌，仅保留独立活跃分支最前线代表；
-  - **主席置顶 `< 6 KB` 极简三卡首屏（`B-01 / M-20`）**：`hard_ledger` 置首，彻底根除 `agenda_json` 重复塞入未压缩大账本的 63KB 爆炸，完整《馆藏生态地图》紧随首屏后供精读，`board_posts` 殿后；
-  - **第 1 轮 NGT 背靠背物理盲发**：收齐前物理隐藏他人本轮发言，斩断先发言锚定级联；第 2 轮聚焦隐性同构、群体共享盲点、精确失效范围与成熟跨学派嫁接；
-  - **四阶段通用议题与三段式公报**：零特定赛题术语，主席按 No Domain Prejudice 治理研究组合，支持 `PRUNE_BRANCH_TIP / SET_TREE_SLOTS / ARCHIVE_FAMILY / OPEN_NEW_TREE / SPAWN_SYNTHESIS / DISCRIMINATOR / CONVERGE_SUBPROBLEM`（修复剪枝/归档全套 SQL 错列 `B-11` 与饱和直通 Stage 3 `B-12`）。
+### 3.4 图书馆与评审工程（Library & Peer-Review Engineering）：轻索引多专题综述、颠倒双盲审与四幕 NGT 研讨会
+> 完整白皮书：[`ARCH_PAPER_04_图书馆工程`](./docs/agent_kb_v0_3/ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md)
 
----
-
-## 4. 核心工程契约与测试验证矩阵
-
-- **跨层契约单一真源**：[`core_python/mcp_server/tool_registry.py`](./greatwall-v6up/core_python/mcp_server/tool_registry.py)（`CONTRACTS_SCHEMA_VERSION = "0.4.0"`，**8 角色 × 46 个内核窄工具**），由 `build_contracts.mjs` 与 `control_plane/describe_contracts` 自动同步并强校验 Node/Python 100% 一致。
-- **净室 SQLite 底座**：**33 张核心业务表 + 2 张 FTS5 虚拟表 + 2 个只读视图 + 4 条防篡改硬触发器（`trg_nodes_lock_sealed_handoff` 精确豁免徽章回写列）+ 1 条纪元继承触发器 + 6 条 FTS5 同步触发器**，支持从 `v0.2.0` / `v0.3.x` 存量旧库幂等无损热迁移。完整精确 DDL 见 [`agent_kb_v0_3_04`](./docs/agent_kb_v0_3/agent_kb_v0_3_04_数据模型与旧库迁移_精确SQLite_DDL与工具契约增量.md)。
-- **全栈验证基准（`v0.4.0` 发布前实测全绿）**：
-  - Python 核心回归套件（含 `test_v04_cleanroom_and_replay.py` 9 项净室与 M-16~M-20 永久守卫、`test_architecture_contracts.py` 单文件 `< 900` 行红线、`v0.2.0` 迁移、并发与取消）：**50/50 PASS**；
-  - Node 全栈回归（含双剧本零费用端到端沙盘）+ `doctor`：**64/64 PASS** + **8/8 `[OK]`**；
-  - 8 大中层机制 CLI 深探针：**5/5 PASS**；
-  - 第六轮真实 54 节点独立迁移副本全栈压测（含 Wave 5 首屏 `5,049 B`、Q3 纯净 `overview_md` `15,271 B`、前端三视图渲染与真实 `PRUNE_BRANCH_TIP`）：**6/6 PASS**。
+- **类 GitHub 轻索引 × 纯净三书架 × 双路径多篇专题综述**：
+  - **`get_library_overview` 彻底回归纯自动轻索引**：实时渲染题面原文、可用科研仪器与社区插件名录、三书架紧凑目录（在役 `CORE L3`、`L2` 反例、`[R###]` 外藏、`OPEN` 承重悬赏）以及**当前已发布的专题综述清单（仅列 `SURVEY-###` 标题、专题范围、关联波次与一句话摘要）**——随每次 `push` 自动同步，永不膨胀、永不塞爆首屏；
+  - **多篇独立专题综述（`SURVEY-###`）双路径产出**：一个子题下可同时存在多篇针对不同专题或阶段的独立综述，不互相覆盖，通过两条路径产生：① **按需专题综述**（探索者/伴随/主席/总控按具体科学子领域或条目积累按需触发）；② **研讨会后汇流综述**（每波研讨会结案后，围绕跨树交锋、隐性同构与空白矩阵撰写或更新对应专题综述）。研究者按需调 `get_library_entry("SURVEY-###")` 精读；
+  - **纯净三书架与自愈胶囊**：`[L3]` 只留 `CORE / SUPERSEDED`（同路线超越原子折叠）；`[L2]` 专收跨树反例与未解硬伤；`[R###]` 由唯一联网角色 `external_surveyor` 单卡单源维护；论文胶囊实行 `10 MB / 64 文件` 自愈打包，超量/超大纯数据文件自动优雅省略并生成清晰路径指引（`OMITTED_LARGE_DATA.md`），挂载默认 `< 4 KB` 直呈摘要与 `CAPSULE_API.md`。
+- **颠倒双盲审（回归真正学术双盲审语义）**：
+  - **Stage 1（编辑部价值横评，零沙箱、零终端、`< 28 KB` 分页）**：秉持 Assume-True 原则（不无沙箱盲猜代码错）、原题因果相关性一票准绳（脱离原题的自造元工程 $S \le 4$ 硬阻断入 `CORE L3`）与反先例级联，快速剔除换皮重复（`REJECT_DUPLICATE`）与低价值噪音（`REJECT_LOW_VALUE`），对有潜力稿件锁定 `(candidate_tier, N, S)` 并提炼 **1–3 条精确可证伪的 `claims_to_verify`** 送入 Stage 2；
+  - **Stage 2（全新空白异会话真双盲红队沙箱验真）**：物理剥离**作者节点/学派血统、未发表源工作树 `worktrees/`，以及 Stage 1 的 `N/S` 分数与 `candidate_tier`**，彻底隔绝身份偏见与先验锚定；同时**开放只读查阅脱敏后的已发表中央馆藏（`CORE L3 / L2 / R###`）与工具手册（`INST:<id>`）**，使红队能够真正核查稿件对前置定理的引用是否越界滥用；在双区沙箱（`submission/` 只读 + `reviewer_scratch/` 可写，附自动生成的 `INCREMENTAL_DIFF.md`）内独立复算找反例，签发四态实证裁决（`VERIFIED_FULL / VERIFIED_NARROWED / NEEDS_CRITICAL_FIX / REFUTED`），`REFUTED` 前强制执行沉船引理打捞自检（`propose_salvaged_lemma`）；
+  - **确定性合流矩阵**：内核原子合流 Stage 1 价值锁盘与 Stage 2 红队裁决，分流至 `CORE L3`（重置路灯计数）、`VERIFIED_IN_TREE`（原子回写 `[✅ Tree-Verified]` 徽章不灌水中央馆）、`REVISE`（`CORE_L3` 候选交本树退修纯叶子短槽，满 2 次退修终结入 `L2`；`TREE_VERIFIED` 缺陷稿轻结案 `CLOSED_LOW_VALUE` 不耗杂务算力）、或 `REFUTED`（沉淀 `L2` 反例架）。
+- **四幕 NGT 脉冲研讨会与《研讨会公报》**：
+  - 经波次节拍触发或总控强召，零打断慢分支，通过递归 CTE 祖先去重召集独立分支最前线的亲历伴随（动态剥权零写权）；
+  - 跑通四幕流程：**R1 NGT 背靠背盲发（+ 跨树查卷门禁） → `FREE_DISCUSSION` 多轮自由交锋（含 `ready_to_converge` 收敛表态） → `CHAIR_MODERATION` 主席审阅 `< 6 KB` 置顶三卡首屏与分批无损读帖并点穴追辩（1–3 组 `focus_topics`，上限 2 轮） → `ADJUDICATING` 签发三段式《研讨会公报》**（9 类标准动作含 `MANAGE_LEMMA_GAP`、4 道 Pre-flight 干跑硬门禁、三阶段拓扑执行器、Meta-Review 品味反哺），散会当场点火空槽并触发会后专题综述。
 
 ---
 
-## 5. 已知技术债与当前坦诚局限
+## 4. 核心工程契约与测试验证基准
 
-1. **受控跨领域等预算对照实验待开展**：`v0.4.0` 已在代码级与真实 54 节点回放上清除全部已知中层硬伤，但多学派制度在固定 Token 预算下相对单智能体基线的净收益，仍待纯数学证明、算法优化与开放机理发现三类真机课题的定量消融实验检验。
-2. **应用层软沙箱与单宿主绑定**：当前隔离沙箱依赖路径规范化（`fs.realpathSync`）与命令守卫，尚未接入 Docker / WSL2 / MicroVM 内核级容器与 cgroups 硬资源隔离；插件编排层目前仍绑定 DSH Cordis 运行时。
-3. **超大规模并发（64+ 活跃铲子）的分层研讨会待演进**：当前中小并发（2–12 路）下独立活跃分支最前线代表制信息保真度最优；未来若扩展至单子题数十把并发铲子，可在树内先做同树末端分层摘要。
-4. **科学直觉天花板**：制度能消除群体坍塌、路灯刷分、馆藏灌水、过度声称与工程卡死，但真正划时代的科学洞见上限依然取决于基座模型推理能力与人类 PI 的关键点拨。
+- **跨层契约单一真源**：[`core_python/mcp_server/tool_registry.py`](./greatwall-v6up/core_python/mcp_server/tool_registry.py) 是全部 **8 角色窄 MCP 工具** 的唯一权威 Schema 定义，自动同步生成 [`contracts.generated.json`](./greatwall-v6up/dsh_plugin/lib/contracts.generated.json)，启动时强制跨语言版本握手；
+- **净室 SQLite WAL 底座**：支持从历史旧库全自动幂等无损热迁移至 `v0.4.3`（涵盖双路径多篇专题综述表 `library_surveys`、开放科研工具正交元数据列、以及颠倒双盲审状态机与防篡改触发器），迁移完毕强制通过 `PRAGMA foreign_key_check` 与 `PRAGMA integrity_check`；
+- **现代架构契约守卫**：以 `test_architecture_contracts.py`（含全仓单文件 `< 900` 行红线与跨层工具同步校验）、`npm run doctor`（宿主与插件健康自检）及真实多范式 CLI/内核端到端探针为核心验收基准。
+
+---
+
+## 5. 已知技术债与坦诚局限
+
+1. **受控跨领域等预算对照实验待开展**：多学派并发制度在固定 Token 预算下相对单智能体基线的净产出增益，仍需在纯数学定理证明、算法/建模优化与开放机理发现三类真实课题上做严谨消融实验；
+2. **应用层软沙箱向内核级容器演进**：当前隔离沙箱依赖路径规范化（`fs.realpathSync`）与命令解析守卫，对恶意逃逸属于应用层防线；长期演进目标是将 `cli_runner` 与探索沙箱接入 Docker / WSL2 / MicroVM + cgroups 级硬资源与网络命名空间隔离；
+3. **超大规模并发（64+ 活跃铲子）的分层研讨会**：当前中小并发（2–12 路）下独立最前线代表制保真度最优；未来扩展至单子题数十把并发铲子时，需引入树内分层预摘要；
+4. **基座推理天花板**：再严密的科研共同体制度也只能消除群体坍塌、路灯刷分、馆藏灌水、过度声称与工程摩擦，真正划时代的科学跃迁依然受制于底层模型的原创推理能力与人类首席科学家的关键点拨。

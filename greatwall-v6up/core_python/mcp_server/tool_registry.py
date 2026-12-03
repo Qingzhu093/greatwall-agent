@@ -1,4 +1,4 @@
-"""GreatWall Agent v0.4 全系统 8 角色 × 46 窄 MCP 工具单一契约注册表（Single Source of Truth）。
+"""GreatWall Agent v0.4.3 全系统 8 角色 × 43 窄 MCP 工具单一契约注册表（Single Source of Truth）。
 
 职责边界：
 - 汇总 `tool_specs_governance.py` 与 `tool_specs_research.py` 的唯一权威元数据；
@@ -17,20 +17,20 @@ from .tool_specs_common import CANONICAL_ROLES, _ARRANGEMENT_SCHEMA, _CHIEF_OPER
 from .tool_specs_governance import GOVERNANCE_TOOL_SPECS
 from .tool_specs_research import RESEARCH_TOOL_SPECS
 
-CONTRACTS_SCHEMA_VERSION = "0.4.0"
-EXPECTED_TOOL_COUNT = 46
+CONTRACTS_SCHEMA_VERSION = "0.4.3"
+EXPECTED_TOOL_COUNT = 43
 
 ERROR_CODES: tuple[str, ...] = tuple(sorted(CORE_ERROR_CODES))
 
 _RAW_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     *GOVERNANCE_TOOL_SPECS[:8],     # gw_chief (8)
-    *RESEARCH_TOOL_SPECS[:8],       # explorer & shared pull (8)
+    *RESEARCH_TOOL_SPECS[:8],       # explorer & shared pull + request_topic_survey (8)
     *RESEARCH_TOOL_SPECS[8:13],     # lineage_companion (5)
     *GOVERNANCE_TOOL_SPECS[8:11],   # external_surveyor (3)
-    *GOVERNANCE_TOOL_SPECS[11:18],  # library_chronicler & archive_map/survey (7)
-    *GOVERNANCE_TOOL_SPECS[18:21],  # conference_chair (3)
+    *GOVERNANCE_TOOL_SPECS[11:15],  # library_chronicler · 双路径专题综述与终稿 (4)
+    *GOVERNANCE_TOOL_SPECS[15:19],  # conference_chair · 四幕研讨会与分批读帖 (4)
     *RESEARCH_TOOL_SPECS[13:18],    # library_verifier (5)
-    *GOVERNANCE_TOOL_SPECS[21:28],  # submit_works_ticket (1) + works_engineer (6)
+    *GOVERNANCE_TOOL_SPECS[19:25],  # submit_works_ticket (1) + works_engineer (5)
 )
 
 if len(_RAW_TOOL_SPECS) != len(GOVERNANCE_TOOL_SPECS) + len(RESEARCH_TOOL_SPECS) or len(_RAW_TOOL_SPECS) != EXPECTED_TOOL_COUNT:

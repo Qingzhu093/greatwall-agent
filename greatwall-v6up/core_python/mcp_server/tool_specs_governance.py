@@ -34,7 +34,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="chief_read",
         roles="gw_chief",
         access="read",
-        description="[gw_chief] 按 UTF-16 游标分页只读任意单对象（契约、生态地图 archive_map/<Q>、节点微仓库 node/<id>/(readme|summary|transcript)、胶囊、仪器手册、公报、回执等）。",
+        description="[gw_chief] 按 UTF-16 游标分页只读任意单对象（契约、独立专题综述 survey/<SURVEY-ID>、节点微仓库 node/<id>/(readme|summary|transcript)、胶囊、仪器手册、公报、回执等）。",
         input_schema=_schema(
             {
                 "resource": {"type": "string"},
@@ -258,13 +258,13 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     # ========================================================================
-    # 3. library_chronicler & 客观《馆藏生态地图》/ 院内专题综述（7 个）
+    # 3. library_chronicler · 定期增量《领域知识综述》与 Stage 3 终稿（4 个）
     # ========================================================================
     _spec(
         name="get_chronicler_snapshot",
         roles="library_chronicler",
         access="read",
-        description="[library_chronicler] 零外网只读拉取指定子题的在役 CORE L3、L2 反例、外藏 [R###] 目录、最新《馆藏生态地图》与待办任务。",
+        description="[library_chronicler] 零外网只读拉取子题轻量无截断快照（<18KB）：含上一版完整综述、本波新增 Delta、全量紧凑索引、外藏 [R###] 覆盖度矩阵与核心依赖边。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string", "default": "ALL"},
@@ -274,20 +274,41 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     _spec(
-        name="publish_archive_map",
+        name="read_chronicler_items",
         roles="library_chronicler",
-        access="write",
-        concludes_turn=True,
-        description="[library_chronicler] 发布或刷新子题客观《馆藏生态地图》（<=2500 字单正文：穿透私有术语揭示共性底层结构、已证实阶梯、带精确前提的证伪边界与开放空白区，严禁下达路线指令）。",
+        access="read",
+        description="[library_chronicler] 按需分批精读指定或分页的 L3/L2/R/GAP/SURVEY 馆藏条目全文（单次 <36KB，彻底避免 50KB 截断；精读研讨会帖文请统一调用 read_conference_posts）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
-                "archive_map_md": {"type": "string"},
-                "cited_entry_ids": {"type": "array", "items": {"type": "string"}},
-                "trigger_reason": {"type": "string", "default": "REFRESH_ARCHIVE_MAP"},
-                "conference_id": {"type": ["string", "null"], "default": None},
+                "kind": {"type": "string", "enum": ["L3", "L2", "R", "GAP", "SURVEY"]},
+                "ids": {"type": "array", "items": {"type": "string"}, "default": []},
+                "offset": {"type": "integer", "default": 0},
+                "limit": {"type": "integer", "default": 6},
             },
-            ["question_id", "archive_map_md", "cited_entry_ids"],
+            ["question_id", "kind"],
+        ),
+    ),
+    _spec(
+        name="publish_topic_survey",
+        roles="library_chronicler",
+        access="write",
+        concludes_turn=True,
+        description="[library_chronicler] 双路径发布或迭代独立专题综述 [SURVEY-###]（支持按需专题 ON_DEMAND_TOPIC 与会后汇流 POST_CONFERENCE_SYNTHESIS；多篇并存互不覆盖，倡导 1500–8000 字 / 熔断 24000 字，零路线指令）。",
+        input_schema=_schema(
+            {
+                "question_id": {"type": "string"},
+                "topic_slug": {"type": "string"},
+                "title": {"type": "string"},
+                "one_line_summary": {"type": "string"},
+                "body_md": {"type": "string"},
+                "cited_entry_ids": {"type": "array", "items": {"type": "string"}},
+                "survey_kind": {"type": "string", "enum": ["ON_DEMAND_TOPIC", "POST_CONFERENCE_SYNTHESIS"], "default": "POST_CONFERENCE_SYNTHESIS"},
+                "conference_id": {"type": ["string", "null"], "default": None},
+                "request_id": {"type": ["string", "null"], "default": None},
+                "trigger_reason": {"type": "string", "default": "RUN_TOPIC_SURVEY"},
+            },
+            ["question_id", "topic_slug", "title", "one_line_summary", "body_md", "cited_entry_ids"],
         ),
     ),
     _spec(
@@ -309,79 +330,55 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             ["delivery_mode", "formal_paper_md", "selected_l3_ids_by_question", "remaining_gaps_by_question", "reproduction_candidate_nodes"],
         ),
     ),
-    _spec(
-        name="request_internal_survey",
-        roles=("explorer", "lineage_companion", "gw_chief"),
-        access="write",
-        description="[explorer(37%+)/lineage_companion/gw_chief] 异步请求零外网院内专题文献综述（每节点最多两次）。",
-        input_schema=_schema(
-            {
-                "question_id": {"type": "string"},
-                "query_md": {"type": "string"},
-                "focus_scope": {"type": "string", "default": "QUESTION_ONLY"},
-                "node_id": {"type": ["string", "null"], "default": None},
-            },
-            ["question_id", "query_md"],
-        ),
-    ),
-    _spec(
-        name="get_internal_survey_report",
-        roles=("explorer", "lineage_companion", "gw_chief", "conference_chair"),
-        access="read",
-        description="[explorer(37%+)/lineage_companion/conference_chair/gw_chief] 读取纯只读院内专题综述报告。",
-        input_schema=_schema(
-            {
-                "survey_req_id": {"type": "string", "default": ""},
-                "question_id": {"type": "string", "default": "ALL"},
-            },
-            [],
-        ),
-    ),
-    _spec(
-        name="get_internal_survey_task",
-        roles="library_chronicler",
-        access="read",
-        description="[library_chronicler] 读取专题综述原始查询、全馆三书架目录、题面契约与有效观测摘要。",
-        input_schema=_schema({"survey_req_id": {"type": "string"}}, ["survey_req_id"]),
-    ),
-    _spec(
-        name="publish_internal_survey_report",
-        roles="library_chronicler",
-        access="write",
-        concludes_turn=True,
-        description="[library_chronicler] 发布 200–16000 字纯只读院内专题综述（只做证据综合，绝不替研究者下达路线指令）。",
-        input_schema=_schema(
-            {
-                "survey_req_id": {"type": "string"},
-                "report_md": {"type": "string"},
-                "cited_entry_ids": {"type": "array", "items": {"type": "string"}},
-                "cited_obs_ids": {"type": "array", "items": {"type": "string"}, "default": []},
-            },
-            ["survey_req_id", "report_md", "cited_entry_ids"],
-        ),
-    ),
     # ========================================================================
-    # 4. conference_chair（3 个：置顶 <6KB 极简三卡账本、焦点追问、共同体公报）
+    # 4. conference_chair（4 个：极简三卡+帖目录、分批精读帖文、多焦点战略质询、共同体公报）
     # ========================================================================
     _spec(
         name="get_conference_dossier",
         roles="conference_chair",
         access="read",
-        description="[conference_chair] 拉取研讨会置顶极简三卡账本 hard_ledger（<6KB：活跃流派演进轨迹、未测种子池、结题与饱和信号）及共享看板帖流。",
+        description="[conference_chair] 拉取研讨会置顶极简三卡 hard_ledger（<6KB：含合体借槽来源与开放悬赏池）、最新定期综述与全部帖子楼层目录索引 posts_index（精读全文请配 read_conference_posts）。",
         input_schema=_schema({"conference_id": {"type": "string"}}, ["conference_id"]),
+    ),
+    _spec(
+        name="read_conference_posts",
+        roles=("conference_chair", "lineage_companion", "library_chronicler"),
+        access="read",
+        description="[conference_chair / 参会态 lineage_companion / library_chronicler] 按帖号列表或轮次分批无损精读研讨会发言全文（单次 <36KB，彻底解决 50KB 截断）。",
+        input_schema=_schema(
+            {
+                "conference_id": {"type": "string"},
+                "post_nos": {"type": "array", "items": {"type": "integer"}, "default": []},
+                "round_no": {"type": ["integer", "null"], "default": None},
+                "offset": {"type": "integer", "default": 0},
+                "limit": {"type": "integer", "default": 6},
+            },
+            ["conference_id"],
+        ),
     ),
     _spec(
         name="moderate_conference_round",
         roles="conference_chair",
         access="write",
         concludes_turn=True,
-        description="[conference_chair] 在 CHAIR_MODERATION 阶段决策 CONTINUE_DEBATE（点名 1–3 名代表追辩 <=3 轮）或 CONVERGE_TO_COMMUNIQUE 直入公报裁决。",
+        description="[conference_chair] 在 CHAIR_MODERATION 阶段决策 CONTINUE_DEBATE（支持 1–3 个独立战略焦点 focus_topics 点穴追辩，上限 2 轮；实证归因分歧请转 DISCRIMINATOR）或 CONVERGE_TO_COMMUNIQUE 直入公报裁决。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
                 "decision": {"type": "string"},
                 "target_node_ids": {"type": "array", "items": {"type": "string"}, "default": []},
                 "focus_md": {"type": "string", "default": ""},
+                "focus_topics": {
+                    "type": "array",
+                    "default": [],
+                    "items": _schema(
+                        {
+                            "topic_md": {"type": "string"},
+                            "target_node_ids": {"type": "array", "items": {"type": "string"}},
+                        },
+                        ["topic_md", "target_node_ids"],
+                    ),
+                },
                 "minutes_md": {"type": "string", "default": ""},
             },
             ["conference_id", "decision"],
@@ -393,7 +390,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[conference_chair] 签发三段式《研讨会公报》（按底层思想流派治理研究组合，支持 SET_TREE_SLOTS(0) 休耕让槽、SPAWN_SYNTHESIS 合体与 CONVERGE_SATURATED 饱和止盈；严禁低层技术微操）。",
+        description="[conference_chair] 签发凝聚共同体战役意志的《研讨会公报》（9 类动作含 MANAGE_LEMMA_GAP 与可逆借槽 SPAWN_SYNTHESIS；严禁越界发明评审细则或低层微操）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -454,12 +451,17 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         long_running=True,
-        description="[works_engineer] 注册新科研仪器（硬门禁：VERDICT 须过校准集，且所有仪器必须提供 purpose_one_liner 与 usage_manual_md）。",
+        description="[works_engineer] 注册新科研工具或插件适配（默认 authority_level='RESEARCH_TOOL'；须交付 purpose_one_liner 与 usage_manual_md）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
                 "instrument_id": {"type": "string"},
-                "instrument_role": {"type": "string"},
+                "instrument_role": {"type": "string", "default": ""},
+                "tool_kind": {"type": "string", "default": ""},
+                "adapter_type": {"type": "string", "default": "python_eval"},
+                "source_origin": {"type": "string", "default": "WORKS_BUILT"},
+                "authority_level": {"type": "string", "default": "RESEARCH_TOOL"},
+                "env_allowlist": {"type": "array", "items": {"type": "string"}, "default": []},
                 "instrument_rel_path": {"type": "string"},
                 "purpose_one_liner": {"type": "string"},
                 "usage_manual_md": {"type": "string"},
@@ -468,7 +470,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "plugin_protocol_version": {"type": "string", "default": "v3"},
                 "default_spec": {"type": ["object", "null"], "default": None},
             },
-            ["question_id", "instrument_id", "instrument_role", "instrument_rel_path", "purpose_one_liner", "usage_manual_md", "artifact_schema", "plugin_protocol_version"],
+            ["question_id", "instrument_id", "instrument_rel_path", "purpose_one_liner", "usage_manual_md"],
         ),
     ),
     _spec(
@@ -502,26 +504,6 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         long_running=True,
         description="[works_engineer] 读持久化 Stage A 产物按新版仪器诚实重评（保留旧收据，缺字段标 INCOMPATIBLE）。",
         input_schema=_schema({"obs_id": {"type": "string"}, "question_id": {"type": "string"}}, ["obs_id", "question_id"]),
-    ),
-    _spec(
-        name="update_skill_ledger",
-        roles="works_engineer",
-        access="write",
-        needs_workspace_root=True,
-        description="[works_engineer] 校验实存后向工作区 SKILL_LEDGER.json 登记共享领域探索工具及调用说明。",
-        input_schema=_schema(
-            {
-                "skill_id": {"type": "string"},
-                "applicable_scope": {"type": "string"},
-                "version": {"type": "integer"},
-                "raw_success_count": {"type": "integer"},
-                "raw_failure_count": {"type": "integer"},
-                "verified_artifact_rel_path": {"type": "string"},
-                "rollback_pointer": {"type": "string"},
-                "usage_summary": {"type": "string", "default": ""},
-            },
-            ["skill_id", "applicable_scope", "version", "raw_success_count", "raw_failure_count", "verified_artifact_rel_path", "rollback_pointer"],
-        ),
     ),
     _spec(
         name="resolve_works_ticket",

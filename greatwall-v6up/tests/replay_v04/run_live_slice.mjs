@@ -90,7 +90,7 @@ async function verifyConferenceRunnerPrompts() {
     board_state_json: '{}',
   }
 
-  for (const st of ['ROUND_1_OPEN_POSTS', 'ROUND_2_PEER_REPLIES', 'CHAIR_MODERATION', 'ADJUDICATING']) {
+  for (const st of ['ROUND_1_OPEN_POSTS', 'FREE_DISCUSSION', 'CHAIR_MODERATION', 'ADJUDICATING']) {
     await runner.advanceConference({ ...mathConf, status: st })
   }
   if (capturedCalls.length !== 8) {

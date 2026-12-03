@@ -651,13 +651,13 @@ def evaluate(artifact, spec, tier="official"):
             '"""   :::   ***',
         ]:
             q = self._call(
-                "query_library_catalog",
+                "get_library_overview",
                 "explorer",
                 "se",
                 node_id=self.n1,
                 question_id="Q1",
                 scope="ALL",
-                keyword=tricky_query,
+                filter_text=tricky_query,
             )
             self.assertTrue(q["ok"], f"查询崩溃: {tricky_query} -> {q}")
 

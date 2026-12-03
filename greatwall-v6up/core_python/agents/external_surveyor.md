@@ -26,4 +26,4 @@
 3. `publish_external_literature_card(question_id, outcome="CARD_PUBLISHED", ref_id=None, title=None, abstract_md=None, exact_preconditions_md=None, formulas_or_operators_md=None, read_depth=None, support_scope=None, source_citation=None, fulfilled_request_ids=None, unavailable_reason_md=None)`
    - 发布单卡单权威来源人类经典文献卡 `[R###]`（`abstract_md` 为 `60–1500` 字高信息密度学术摘要）或诚实无解报告 `UNAVAILABLE_REPORT`。
 4. `submit_works_ticket(question_id, ticket_type, description, instrument_id=None, target_node_ids=[])`
-   - 当公开文献中的标准基准检验方法值得锻造为全院公共探针时，向科研仪器科提单建议。
+   - 当公开文献中的标准基准检验方法值得锻造为全院公共工具时，仅使用 `ticket_type="PAIN_POINT"` 向科研仪器科提建议（`target_node_ids` 留空 `[]`；严禁发起面向院内竞争分支的 `DISCRIMINATOR` 工单或将子题名填入 `target_node_ids`）。

@@ -286,6 +286,17 @@ export async function ensureChiefSession(controller, { hardCapChars, chiefInbox,
     return { sessionId: controller.adoptedChief.sessionId, drainedEventsCount: 0 }
   }
   const chiefSid = buildChiefSessionId(controller.workspaceRoot, epochId)
+  const liveHost = controller.orchestrator?.host
+  const existingLive = liveHost?.liveSessions?.get?.(chiefSid)
+  if (existingLive && !liveHost?.isSessionReadonly?.(chiefSid)) {
+    // 已挂载同纪元活 chief 时直接幂等复用，避免重复 resume 撞 DSH active write handle 锁或反复销毁重建
+    const sessionObj = existingLive?.handle?.agent?.session
+    if (sessionObj && typeof liveHost.attachAndNameSession === 'function') {
+      await liveHost.attachAndNameSession(sessionObj, '[科研总控] gw-chief', { crossCwd: false }).catch(() => {})
+    }
+    controller.chiefSessionId = chiefSid
+    return { sessionId: chiefSid, role: 'gw_chief', reusedLive: true, drainedEventsCount: 0 }
+  }
   const anchor = chiefAnchorProvider(controller, initial.data, { hardCapChars, chiefInbox })
   const res = await controller.orchestrator.resumeOrSpawnAgent({
     role: 'gw_chief',

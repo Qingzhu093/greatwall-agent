@@ -1,4 +1,4 @@
-# dsh-greatwall-v6up v0.3.3 Cordis Bundle 声明（DSH 0.2.2-rc.5 唯一权威 Preset 来源）
+# dsh-greatwall-v6up v0.4.3 Cordis Bundle 声明（DSH 0.2.2-rc.5 唯一权威 Preset 来源）
 # - 注册 8 套角色专用 Preset 一对一覆盖全院 8 大角色，物理落实双区沙箱/零终端/零外网隔离
 # - greatwall-chief 复用根压缩服务，Web Profile 未启用根服务时使用总控专属压缩组
 # - 仅 greatwall-external-surveyor 挂载 @deepseek-ai/dsh-tool-web（唯一联网，物理禁读院内成果）
@@ -61,7 +61,7 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 'You are a GreatWall v0.3 scientific explorer operating strictly inside your assigned branch worktree.'
+              prefix: 'You are a GreatWall v0.4.3 scientific explorer operating strictly inside your assigned branch worktree.'
               complete: false
               includeRuntimeContext: false
           - id: tool-executor-native
@@ -86,13 +86,13 @@
       config:
         id: greatwall-verifier
         name: '长城 · 隔离沙箱盲审官 (Verifier)'
-        description: '双区空白盲审沙箱跑证（submission/只读 + reviewer_scratch/受限可写）、两阶段三维盲审与 Stage 3 冻结包终签预设（禁 DB/禁外网）'
+        description: '颠倒双盲审官预设：Stage 1 零沙箱零原生价值横评 → Stage 2 全新异会话双区盲化红队验真（submission/只读 + reviewer_scratch/可写）与 Stage 3 终签（禁 DB/禁外网）'
         order: 51
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 'You are a GreatWall v0.3.3 Library Verifier executing two-stage blind verification inside an isolated dual-zone sandbox (read-only submission/ + writable reviewer_scratch/).'
+              prefix: 'You are a GreatWall v0.4.3 Library Verifier executing reversed two-stage peer review (Stage 1 zero-native triage, Stage 2 isolated dual-zone blind verification sandbox).'
               complete: false
               includeRuntimeContext: false
           - id: tool-executor-native
@@ -123,7 +123,7 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 'You are a GreatWall v0.3 Lineage Companion managing bounded briefing, 37% expert diagnosis, objective two-column handoff, and sealed conference participation.'
+              prefix: 'You are a GreatWall v0.4.3 Lineage Companion managing bounded briefing, 37% expert diagnosis, node micro-repo handoff, pure-leaf revision closure, and sealed conference participation.'
               complete: false
               includeRuntimeContext: false
           - id: tool-executor-native
@@ -150,7 +150,7 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 'You are a GreatWall v0.3 Works Engineer forging domain-agnostic verification instruments, discriminators, and calibration suites.'
+              prefix: 'You are a GreatWall v0.4.3 Works Engineer forging domain-agnostic verification instruments, discriminators, and calibration suites.'
               complete: false
               includeRuntimeContext: false
           - id: tool-executor-native
@@ -181,7 +181,7 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 'You are a GreatWall v0.3 External Literature Surveyor restricted exclusively to external web search and unverified [R###] cards.'
+              prefix: 'You are a GreatWall v0.4.3 External Literature Surveyor restricted exclusively to external web search and unverified [R###] cards.'
               complete: false
               includeRuntimeContext: false
           - id: tool-executor-native
@@ -197,13 +197,13 @@
       config:
         id: greatwall-chronicler
         name: '长城 · 馆内专题综述与终稿官 (Chronicler)'
-        description: '零外网零终端零写盘：专司按需院内专题文献综述（200–16000字）与 Stage 3 胶囊终稿冻结'
+        description: '零外网零终端零写盘：专司按波次增量《领域知识综述》（倡导 <=6000 字 / 弹性上限 8500 字）与 Stage 3 胶囊终稿冻结'
         order: 55
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 'You are a GreatWall v0.3.3 Library Chronicler with zero network and zero filesystem write access. Produce on-demand internal thematic surveys (200-16000 chars) and Stage 3 final reports with verified capsules.'
+              prefix: 'You are a GreatWall v0.4.3 Library Chronicler with zero network and zero filesystem write access. Produce incremental domain surveys and Stage 3 final reports with verified capsules.'
               complete: false
               includeRuntimeContext: false
           - id: tool-executor-native
@@ -220,7 +220,7 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 'You are a GreatWall v0.3.3 Conference Chair operating exclusively via narrow SQLite MCP tools.'
+              prefix: 'You are a GreatWall v0.4.3 Conference Chair operating exclusively via narrow SQLite MCP tools.'
               complete: false
               includeRuntimeContext: false
           - id: tool-executor-native

@@ -19,6 +19,7 @@ from .schema_base import BASE_SCHEMA_SQL, STAGE1_TRIGGER_SQL
 from .schema_v03 import V03_SCHEMA_SQL
 from .schema_v031 import V031_SCHEMA_SQL
 from .schema_v032 import V032_SCHEMA_SQL
+from .schema_v033 import V033_OPEN_LEMMA_GAPS_DDL
 from .schema_v04 import (
     V04_ARCHIVE_MAPS_DDL,
     V04_EPISTEMIC_EDGES_DDL,
@@ -133,21 +134,7 @@ def _rebuild_clean_table(conn: sqlite3.Connection, table: str, clean_ddl_script:
     _run_without_fk(conn, _do)
 
 
-_INTERNAL_LEDGER_FTS_TRIGGERS = """
-CREATE TRIGGER IF NOT EXISTS trg_int_led_ai AFTER INSERT ON internal_research_ledger BEGIN
-    INSERT INTO internal_research_fts(rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
-    VALUES (new.rowid, new.entry_id, new.title, new.abstract_md, COALESCE(new.exact_verified_scope_md,''), COALESCE(new.exact_refuted_scope_md,''));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_int_led_ad AFTER DELETE ON internal_research_ledger BEGIN
-    INSERT INTO internal_research_fts(internal_research_fts, rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
-    VALUES ('delete', old.rowid, old.entry_id, old.title, old.abstract_md, COALESCE(old.exact_verified_scope_md,''), COALESCE(old.exact_refuted_scope_md,''));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_int_led_au AFTER UPDATE ON internal_research_ledger BEGIN
-    INSERT INTO internal_research_fts(internal_research_fts, rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
-    VALUES ('delete', old.rowid, old.entry_id, old.title, old.abstract_md, COALESCE(old.exact_verified_scope_md,''), COALESCE(old.exact_refuted_scope_md,''));
-    INSERT INTO internal_research_fts(rowid, entry_id, title, abstract_md, exact_verified_scope_md, exact_refuted_scope_md)
-    VALUES (new.rowid, new.entry_id, new.title, new.abstract_md, COALESCE(new.exact_verified_scope_md,''), COALESCE(new.exact_refuted_scope_md,''));
-END;
+_INTERNAL_LEDGER_GUARD_TRIGGERS = """
 CREATE TRIGGER IF NOT EXISTS trg_l3_require_verified_review
 BEFORE INSERT ON internal_research_ledger
 WHEN NEW.ledger_type = 'L3_VERIFIED'
@@ -456,22 +443,19 @@ def _migrate_v03x_to_v04_cleanroom(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_works_tickets_status ON works_engineering_queue(status, question_id);
         """
         _rebuild_clean_table(conn, "works_engineering_queue", _WORKS_V04_DDL)
-    # 无论是否重建 internal_research_ledger，迁移末尾统一确保 FTS5 虚表与触发器完整并 rebuild
-    conn.executescript(
-        """
-        CREATE VIRTUAL TABLE IF NOT EXISTS internal_research_fts USING fts5(
-            entry_id UNINDEXED,
-            title,
-            abstract_md,
-            exact_verified_scope_md,
-            exact_refuted_scope_md,
-            content='internal_research_ledger',
-            content_rowid='rowid'
-        );
-        """
-        + _INTERNAL_LEDGER_FTS_TRIGGERS.rstrip().rstrip(";")
-        + ";\nINSERT INTO internal_research_fts(internal_research_fts) VALUES('rebuild');\n"
-    )
+    # v0.4.3 净室瘦身：幂等清理历史残留的 2 张 FTS5 虚表与 6 条同步触发器，保留业务硬约束触发器 trg_l3_require_verified_review
+    for _old_fts_trig in (
+        "trg_ext_lit_ai",
+        "trg_ext_lit_ad",
+        "trg_ext_lit_au",
+        "trg_int_led_ai",
+        "trg_int_led_ad",
+        "trg_int_led_au",
+    ):
+        conn.execute(f"DROP TRIGGER IF EXISTS {_old_fts_trig}")
+    conn.execute("DROP TABLE IF EXISTS external_literature_fts")
+    conn.execute("DROP TABLE IF EXISTS internal_research_fts")
+    conn.executescript(_INTERNAL_LEDGER_GUARD_TRIGGERS.rstrip().rstrip(";") + ";\n")
 
     if "'ADDENDUM_OF'" in _table_sql(conn, "epistemic_edges") or "'SUPERSEDES'" not in _table_sql(conn, "epistemic_edges"):
         with rw_immediate_tx(conn):
@@ -717,17 +701,98 @@ def _ensure_incremental_columns_and_defaults(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_v042_schema(conn: sqlite3.Connection) -> None:
+    """幂等升级 v0.4.0/v0.4.1 旧库至 v0.4.2 约束与列（100% 保留数据、触发器与外键）。"""
+    tables = {
+        str(r["name"])
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    }
+    if "subproblem_archive_maps" in tables:
+        sql_amap = _table_sql(conn, "subproblem_archive_maps")
+        if "<= 2500" in sql_amap or "<=2500" in sql_amap:
+            _rebuild_clean_table(conn, "subproblem_archive_maps", V04_ARCHIVE_MAPS_DDL)
+
+    if "open_lemma_gaps" in tables:
+        sql_gap = _table_sql(conn, "open_lemma_gaps")
+        if "'NON_BLOCKING'" not in sql_gap or "'conference_communique'" not in sql_gap:
+            _rebuild_clean_table(conn, "open_lemma_gaps", V033_OPEN_LEMMA_GAPS_DDL)
+
+    if "review_queue" in tables:
+        sql_rq = _table_sql(conn, "review_queue")
+        if "'CLOSED_LOW_VALUE'" not in sql_rq or "'REJECT_LOW_VALUE'" not in sql_rq:
+            _rebuild_clean_table(conn, "review_queue", V04_REVIEW_QUEUE_DDL, extra_triggers_sql=STAGE1_TRIGGER_SQL)
+
+    if "tree_frontier_leads" in tables:
+        sql_tfl = _table_sql(conn, "tree_frontier_leads")
+        if "'SYNTHESIS_MERGE'" not in sql_tfl or "'gap_fulfilled'" not in sql_tfl:
+            _rebuild_clean_table(conn, "tree_frontier_leads", V04_TREE_FRONTIER_LEADS_DDL)
+
+    if "wave_conferences" in tables:
+        sql_wc = _table_sql(conn, "wave_conferences")
+        if "'FREE_DISCUSSION'" not in sql_wc:
+            _rebuild_clean_table(conn, "wave_conferences", V04_WAVE_CONFERENCES_DDL)
+
+
+def _migrate_v042_alpha2_schema(conn: sqlite3.Connection) -> None:
+    """幂等升级 v0.4.0/v0.4.1/v0.4.2 存量库至 v0.4.2-alpha.2（颠倒盲审 + 8500 字缓冲）。"""
+    tables = {
+        str(r["name"])
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    }
+    if "subproblem_archive_maps" in tables:
+        sql_amap = _table_sql(conn, "subproblem_archive_maps")
+        if "16000" not in sql_amap:
+            _rebuild_clean_table(conn, "subproblem_archive_maps", V04_ARCHIVE_MAPS_DDL)
+
+    if "review_queue" in tables:
+        rq_cols = _table_cols(conn, "review_queue")
+        sql_rq = _table_sql(conn, "review_queue")
+        if (
+            "'STAGE1_TRIAGE'" not in sql_rq
+            or "'SALVAGE'" not in sql_rq
+            or "candidate_tier" not in rq_cols
+            or "stage2_ledger_json" not in rq_cols
+        ):
+            # 重建时不提前挂 trg_reviews_lock_stage1，留待下方统一安全重置在途旧单后由 init_database_schema 统一重装
+            _rebuild_clean_table(conn, "review_queue", V04_REVIEW_QUEUE_DDL)
+
+        # 关键：卸除旧触发器后再把尚未结案的存量在途旧单（含 STAGE1_BLIND / STAGE2_UNBLIND）统一安全重置回 STAGE1_TRIAGE，
+        # 彻底避免旧 STAGE2_UNBLIND 带着 N=NULL, S=NULL 被新 trg_reviews_lock_stage1 永久锁死；全部 CLOSED_* 历史行原样保留。
+        conn.execute("DROP TRIGGER IF EXISTS trg_reviews_lock_stage1")
+        with rw_immediate_tx(conn):
+            conn.execute(
+                """
+                UPDATE review_queue
+                SET review_status = 'STAGE1_TRIAGE',
+                    candidate_tier = '',
+                    stage1_locked_at = NULL,
+                    stage1_ledger_json = NULL,
+                    stage2_ledger_json = NULL,
+                    rigor_score = NULL,
+                    novelty_score = NULL,
+                    significance_score = NULL
+                WHERE review_status IN ('STAGE1_BLIND', 'STAGE2_UNBLIND')
+                """
+            )
+
+
 def init_database_schema(conn: sqlite3.Connection) -> None:
-    """幂等初始化 v0.4 全量纯净 Schema，或将存量 v0.3.x 数据库无损净室升级至 v0.4。"""
+    """幂等初始化 v0.4.2-alpha.2 全量纯净 Schema，或将存量 v0.3.x / v0.4.x 数据库无损热迁移至 v0.4.2-alpha.2。"""
     _detect_legacy_v2_database(conn)
     conn.executescript(BASE_SCHEMA_SQL)
     conn.executescript(V03_SCHEMA_SQL)
     conn.executescript(V031_SCHEMA_SQL)
-    conn.executescript(V032_SCHEMA_SQL)
+    if V032_SCHEMA_SQL.strip():
+        conn.executescript(V032_SCHEMA_SQL)
+    conn.executescript(V04_ARCHIVE_MAPS_DDL)
     conn.executescript(V04_TREE_FRONTIER_LEADS_DDL)
 
     _migrate_v03x_to_v04_cleanroom(conn)
+    _migrate_v042_schema(conn)
+    _migrate_v042_alpha2_schema(conn)
     _ensure_incremental_columns_and_defaults(conn)
+    from .migrations_v043 import migrate_v043_schema
+    migrate_v043_schema(conn, table_sql_fn=_table_sql, rebuild_clean_table_fn=_rebuild_clean_table)
 
     conn.executescript(STAGE1_TRIGGER_SQL)
     conn.executescript(V04_SEALED_HANDOFF_TRIGGER_SQL)

@@ -347,7 +347,28 @@ export class GreatwallControlService {
         if (startRes?.started && !startRes?.alreadyRunning && typeof this.ctx?.agents?.create === 'function') {
           void this._mountChief(ctrl).catch(() => {})
         }
-        return { ok: Boolean(startRes?.started), action: act, callerSource: caller, ...startRes }
+        const startWarnings = []
+        if (process.platform === 'win32' && callerAgent?.session) {
+          try {
+            const permSvc = this.ctx?.get?.('permissionPresets') || this.ctx?.root?.get?.('permissionPresets')
+            const sbSvc = this.ctx?.get?.('sandboxPolicy') || this.ctx?.root?.get?.('sandboxPolicy')
+            const curPreset = typeof permSvc?.current === 'function' ? String(permSvc.current(callerAgent.session) || '') : ''
+            const curMode = typeof sbSvc?.resolve === 'function' ? String(sbSvc.resolve({ session: callerAgent.session })?.mode || '') : ''
+            const effMode = curMode || curPreset
+            if (effMode && effMode !== 'danger-full-access') {
+              startWarnings.push(
+                `WINDOWS_SANDBOX_PWSH_WARNING: 当前会话处于 ${effMode} 权限模式，子会话继承后在 Windows 上运行 pwsh 极易触发 0xC0000142 (STATUS_DLL_INIT_FAILED)。请以 --permission-mode danger-full-access（或 Desktop 全权模式，GreatWall 自带双向物理路径沙箱守卫）启动。`,
+              )
+            }
+          } catch {}
+        }
+        return {
+          ok: Boolean(startRes?.started),
+          action: act,
+          callerSource: caller,
+          ...(startWarnings.length > 0 ? { warnings: startWarnings } : {}),
+          ...startRes,
+        }
       })
     }
 

@@ -106,7 +106,7 @@ test('DSH RC5 流式拒答：首次回合与续跑均保留错误码并写入遥
 })
 
 test('1. 8套Preset、8角色路由与平台感知原生工具白名单', () => {
-  assert.equal(ALL_31_MCP_TOOLS.size, 46)
+  assert.equal(ALL_31_MCP_TOOLS.size, 43)
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('register_question_instrument'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('upgrade_instrument_with_calibration'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('resolve_works_ticket'))
@@ -305,10 +305,10 @@ test('4. 360k 物理时钟（无 eval_count 门槛）与 Stage 1 REVISE/REFUTED 
   assert.equal(s1.pressureTokens, 192_000)
   assert.equal(s1.source, 'sessionProjections.contextPressure')
 
-  // Stage 1 判 PASS 不中断（继续 Stage 2）；REVISE / REFUTED 立即收尾
-  assert.equal(shouldConcludeTurnAfterTool('submit_stage1_blind_ledger', { ok: true, data: { stage1_verdict: 'PASS' } }), false)
-  assert.equal(shouldConcludeTurnAfterTool('submit_stage1_blind_ledger', { ok: true, data: { stage1_verdict: 'REVISE' } }), true)
-  assert.equal(shouldConcludeTurnAfterTool('submit_stage1_blind_ledger', { ok: true, data: { stage1_verdict: 'REFUTED' } }), true)
+  // 颠倒双盲审 Stage 1 与 Stage 2 独立会话，提交后均立即收尾
+  assert.equal(shouldConcludeTurnAfterTool('submit_stage1_triage_decision', { ok: true, data: { triage_verdict: 'PASS_TO_VERIFY' } }), true)
+  assert.equal(shouldConcludeTurnAfterTool('submit_stage2_verify_verdict', { ok: true, data: { verify_verdict: 'VERIFIED_FULL' } }), true)
+  assert.equal(shouldConcludeTurnAfterTool('get_library_overview', { ok: true }), false)
   assert.equal(shouldConcludeTurnAfterTool('submit_node_handoff', { ok: true }), true)
 })
 
@@ -333,7 +333,7 @@ test('5. GreatwallMcpBridge 分级超时与 Python 31 窄工具实时握手冒�
     assert.equal(bridge.resolveControlTimeoutMs('control_plane/recover_heavy_jobs'), 300_000)
 
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 46)
+    assert.equal(tools.length, 43)
     const snap = await bridge.control('control_plane/schedule_snapshot', {})
     assert.equal(snap?.ok, true)
     assert.equal(snap?.data?.stage, 'STAGE1_PARSE0')
@@ -486,7 +486,7 @@ test('8. 无阈值绝不跳过 37% 提前交接 + 70% 只读禁写/评测 MCP + 
     })
     assert.match(String(evalExp({ name: 'run_isolated_eval', arguments: {} })), /只读态/)
     assert.match(String(evalExp({ name: 'request_literature_survey', arguments: {} })), /只读态/)
-    assert.equal(evalExp({ name: 'query_library_catalog', arguments: {} }), undefined)
+    assert.equal(evalExp({ name: 'get_library_overview', arguments: {} }), undefined)
 
     // 2) 验证探索者首轮未触 37% 时绝不直接切只读收官，必须续推并在触达 37% -> 70% 后才持久化遗嘱
     let expTurn = 0
@@ -1460,7 +1460,7 @@ test('26. GreatwallMcpBridge.describeContracts 实时握手与 Node 静态契约
   try {
     const snap1 = await bridge.describeContracts()
     const pyAll = [...new Set(Object.values(snap1.role_mcp_tools || {}).flat())].sort()
-    assert.equal(snap1.tool_count, 46)
+    assert.equal(snap1.tool_count, 43)
     assert.deepEqual(pyAll, [...ALL_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.readonly_blocked_mcp_tools].sort(), [...READONLY_BLOCKED_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.long_running_mcp_tools].sort(), [...LONG_RUNNING_MCP_TOOLS].sort())
@@ -1680,13 +1680,13 @@ test('30. Phase 2A+2B Bridge spawn error 防崩、AbortSignal 真取消与工具
           return { ok: false, error_code: 'ERR_LOCKED', error: '未解锁内藏' }
         },
       },
-      toolSchemas: [{ name: 'query_library_catalog', description: 'q', inputSchema: { type: 'object', properties: {} } }],
-      allowedToolNames: ['query_library_catalog'],
+      toolSchemas: [{ name: 'get_library_overview', description: 'q', inputSchema: { type: 'object', properties: {} } }],
+      allowedToolNames: ['get_library_overview'],
       role: 'explorer',
       workspaceRoot: tmpRoot,
     })
 
-    const toolSpec = registered.get('query_library_catalog')
+    const toolSpec = registered.get('get_library_overview')
     assert.equal(toolSpec.timeoutMs, 120_000, '工具定义必须声明协作 timeoutMs')
     const ac = new AbortController()
     await assert.rejects(() => toolSpec.execute({}, { signal: ac.signal, concludeTurn() {} }), /MCP 请求超时/)
@@ -1739,7 +1739,7 @@ test('31. Phase 2B RC5 严格 JSON Schema 适配：遍历全量 47 工具 100% �
 
   try {
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 46)
+    assert.equal(tools.length, 43)
     for (const t of tools) {
       const adapted = normalizeSchemaForDsh(t.inputSchema, { toolName: t.name })
       assertRc5StrictSchema(adapted, t.name)
@@ -1756,7 +1756,7 @@ test('31. Phase 2B RC5 严格 JSON Schema 适配：遍历全量 47 工具 100% �
     assert.deepEqual(fr.oneOf[0], { type: 'array', items: { type: 'string' } })
 
     // 精确验证 l3_entry_kind (原 enum 含 null) 已移入分支且去除 null
-    const s2 = tools.find((t) => t.name === 'submit_stage2_unblind_verdict')
+    const s2 = tools.find((t) => t.name === 'submit_stage2_verify_verdict')
     const normS2 = normalizeSchemaForDsh(s2.inputSchema, { toolName: s2.name })
     assert.ok(!normS2.properties.l3_entry_kind.oneOf[0].enum.includes(null))
 

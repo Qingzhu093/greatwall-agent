@@ -1,7 +1,7 @@
 {
   "name": "dsh-greatwall-v6up",
-  "version": "0.4.0",
-  "description": "GreatWall Agent v0.4：面向通用自主科学发现的 DSH 人机协同总控 × 类 GitHub 节点微仓库与多叉演化树图 × 纯净三书架与客观生态地图 × 四出口盲审 × 科学共同体研讨会 × Python Single-Writer 46 窄工具引擎。",
+  "version": "0.4.3",
+  "description": "GreatWall Agent v0.4.3：颠倒双盲审（Stage 1 零沙箱编辑部价值横评 → Stage 2 全新空白异会话盲化红队验真）× 杂务铲子完整纯叶子生命周期与三暗道隔离 × ACI 双轨弹性缓冲与清晰位置指引 × 研讨会信号校准与仪器全周期治理 × Python Single-Writer 43 窄工具引擎。",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",

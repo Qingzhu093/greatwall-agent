@@ -14,6 +14,14 @@ import sqlite3
 from typing import Any
 
 from .control_plane.delivery_freeze import export_stage3_deliverables_v03
+from .control_plane.library_survey_view import (
+    build_chronicler_compact_snapshot,
+    read_chronicler_items_batch,
+)
+from .control_plane.wave_board_reader import (
+    build_posts_index,
+    read_conference_posts_batch,
+)
 from .control_plane.wave_engine import (
     append_conference_statement,
     build_wave_hard_ledger,
@@ -38,9 +46,10 @@ from .db_schema import (
 from .mcp_core_helpers import (
     build_tool_receipt,
     enforce_role_tool_permission,
+    load_runtime_config,
 )
 
-_MAX_ARCHIVE_MAP_CHARS = 2500
+_DEFAULT_MAX_ARCHIVE_MAP_CHARS = 6000
 _MIN_ARCHIVE_MAP_CHARS = 80
 _DOSSIER_HARD_LEDGER_BUDGET = 4200
 
@@ -249,7 +258,7 @@ def tool_publish_external_literature_card(
     )
 
 # ============================================================================
-# 2. library_chronicler（3 个：零外网零代码，三书架快照 + 生态地图 + Stage 3 冻结终稿）
+# 2. library_chronicler（4 个：零外网零代码，轻量快照 + 分批精读 + 定期综述 + Stage 3 终稿）
 # ============================================================================
 def tool_get_chronicler_snapshot(
     conn: sqlite3.Connection,
@@ -258,114 +267,61 @@ def tool_get_chronicler_snapshot(
     question_id: str = "ALL",
     conference_id: str | None = None,
 ) -> dict[str, Any]:
-    """零外网只读拉取三书架硬账本：在役 CORE L3、L2 反例、外藏 [R###] 与最新《馆藏生态地图》。"""
+    """零外网只读拉取子题轻量无截断快照（<18KB）：上一版综述 + 本波 Delta + 全量索引 + 外藏 [R###] 覆盖度矩阵 + 依赖边。"""
     enforce_role_tool_permission(conn, caller_role, "get_chronicler_snapshot", session_id=session_id)
     qf = str(question_id or "ALL").strip()
-    p0 = conn.execute("SELECT * FROM parse0_contract WHERE contract_id = 'active'").fetchone()
-    where_q = "" if qf.upper() == "ALL" else " AND question_id = ?"
-    q_args: tuple[Any, ...] = () if qf.upper() == "ALL" else (qf,)
-
-    l3 = [
-        dict(r)
-        for r in conn.execute(
-            f"""
-            SELECT entry_id, question_id, l3_entry_kind, goal_coverage, entry_tier,
-                   superseded_by_entry_id, updates_baseline, verified_spec_revision,
-                   author_family_id, author_node_id, title, abstract_md, exact_verified_scope_md,
-                   rigor_score, novelty_score, significance_score, overall_score, capsule_dir_abs_path
-            FROM internal_research_ledger
-            WHERE ledger_type = 'L3_VERIFIED' AND is_active = 1{where_q}
-            ORDER BY question_id, entry_id
-            """,
-            q_args,
-        ).fetchall()
-    ]
-    core_l3 = [
-        r for r in l3 if str(r["entry_tier"] or "CORE") == "CORE" and not str(r["superseded_by_entry_id"] or "").strip()
-    ]
-    l2 = [
-        dict(r)
-        for r in conn.execute(
-            f"""
-            SELECT entry_id, question_id, l2_category, title, abstract_md, exact_refuted_scope_md, created_at
-            FROM internal_research_ledger
-            WHERE ledger_type = 'L2_FAILURE_RECORD' AND is_active = 1{where_q}
-            ORDER BY question_id, entry_id
-            """,
-            q_args,
-        ).fetchall()
-    ]
-    ext = [
-        dict(r)
-        for r in conn.execute(
-            f"""
-            SELECT ref_id, question_id, title, abstract_md, exact_preconditions_md,
-                   read_depth, support_scope, source_citation
-            FROM external_literature_cards WHERE 1=1{where_q} ORDER BY ref_id
-            """,
-            q_args,
-        ).fetchall()
-    ]
-    gaps = [
-        dict(r)
-        for r in conn.execute(
-            f"""
-            SELECT gap_id, question_id, blocked_family_id, formal_statement_md, created_at
-            FROM open_lemma_gaps
-            WHERE status = 'OPEN' AND gap_tier = 'LOAD_BEARING'{where_q}
-            ORDER BY question_id, created_at ASC
-            """,
-            q_args,
-        ).fetchall()
-    ]
-    archive_maps = [
-        dict(r)
-        for r in conn.execute(
-            f"""
-            SELECT map_id, question_id, revision, archive_map_md, cited_entry_ids_json, trigger_reason, created_at
-            FROM subproblem_archive_maps
-            WHERE (? = 'ALL' OR question_id = ?)
-            ORDER BY question_id, revision DESC
-            """,
-            (qf, qf),
-        ).fetchall()
-    ]
-    latest_by_q: dict[str, dict[str, Any]] = {}
-    for m in archive_maps:
-        latest_by_q.setdefault(str(m["question_id"]), m)
-    conf = None
-    if conference_id:
-        crow = conn.execute("SELECT * FROM wave_conferences WHERE conference_id = ?", (str(conference_id),)).fetchone()
-        if crow:
-            conf = dict(crow)
-    hard_ledger = build_wave_hard_ledger(conn, qf) if qf.upper() != "ALL" else None
-
+    snapshot = build_chronicler_compact_snapshot(conn, qf, conference_id=conference_id)
+    delta = snapshot.get("wave_delta") or {}
+    new_l3 = delta.get("new_or_updated_l3_ids") or []
+    new_l2 = delta.get("new_l2_ids") or []
     return build_tool_receipt(
         conn=conn,
         tool_name="get_chronicler_snapshot",
         question_id=qf,
         next_step_guidance=(
-            "请据三书架硬账本（在役 CORE L3 / L2 反例 / 外藏 R###）撰写客观《馆藏生态地图》并调 publish_archive_map 发布，"
-            "或汇编 Stage 3 终稿与不可变论文胶囊套件（严禁凭空编造未核验结论）。"
+            f"轻量全局快照已就绪（本波新增/更新 L3={len(new_l3)} 篇、L2={len(new_l2)} 篇，零截断）。"
+            " 请先调 read_chronicler_items(question_id, kind='L3'|'L2'|'R'|'GAP'|'SURVEY', ids=[...]) 分批精读关键馆藏条目全文（精读研讨会帖文请调 read_conference_posts），"
+            " 再调用 publish_topic_survey 发布或迭代独立专题综述 [SURVEY-###]（多篇不同专题可并存，倡导 1500–8000 字 / 熔断 24000 字），或汇编 Stage 3 终稿。"
         ),
-        data={
-            "goal_and_completion_md": str(p0["goal_and_completion_md"]) if p0 else "",
-            "required_questions": _loads_list(p0["subquestions_json"]) if p0 else [],
-            "hard_ledger": hard_ledger,
-            "conference": conf,
-            "core_l3_verified": core_l3,
-            "superseded_l3": [r for r in l3 if r not in core_l3],
-            "l2_failures": l2,
-            "external_literature": ext,
-            "open_lemma_gaps": gaps,
-            "latest_archive_maps": list(latest_by_q.values()),
-            "archive_map_history": archive_maps[:10],
-        },
+        data=snapshot,
+    )
+
+
+def tool_read_chronicler_items(
+    conn: sqlite3.Connection,
+    caller_role: str,
+    session_id: str,
+    question_id: str,
+    kind: str,
+    ids: list[str] | None = None,
+    offset: int = 0,
+    limit: int = 6,
+) -> dict[str, Any]:
+    """按需分批无损精读 L3 / L2 / R / GAP / SURVEY 全文（单次硬控 <36KB；研讨会帖文请调 read_conference_posts）。"""
+    enforce_role_tool_permission(conn, caller_role, "read_chronicler_items", session_id=session_id)
+    batch = read_chronicler_items_batch(
+        conn,
+        question_id=question_id,
+        kind=kind,
+        ids=ids,
+        offset=offset,
+        limit=limit,
+    )
+    has_more = bool(batch.get("has_more"))
+    return build_tool_receipt(
+        conn=conn,
+        tool_name="read_chronicler_items",
+        question_id=str(question_id or "ALL"),
+        next_step_guidance=(
+            f"已返回 {batch.get('returned_count', 0)}/{batch.get('total_matching', batch.get('total_matching_posts', 0))} 条 {str(kind).upper()} 完整记录。"
+            + (f"仍有后续批次，可传 offset={batch.get('next_offset')} 继续分批精读。" if has_more else "本批精读完成。")
+        ),
+        data=batch,
     )
 
 
 def _verify_cited_entry_ids(conn: sqlite3.Connection, question_id: str, cited: list[str]) -> list[str]:
-    """核验《馆藏生态地图》引用的条目编号实存（L3/L2 条目或外藏 [R###]）。"""
+    """核验《领域知识综述》引用的条目编号实存（L3/L2 条目或外藏 [R###]）。"""
     clean = list(dict.fromkeys(str(c).strip() for c in (cited or []) if str(c).strip()))
     missing: list[str] = []
     for eid in clean:
@@ -382,7 +338,7 @@ def _verify_cited_entry_ids(conn: sqlite3.Connection, question_id: str, cited: l
         elif str(row["question_id"]) not in (question_id, "ALL"):
             missing.append(f"{eid}(跨子题)")
     if missing:
-        raise FailClosedError(ERR_INVALID_INPUT, f"《馆藏生态地图》引用了不存在的条目编号: {missing}")
+        raise FailClosedError(ERR_INVALID_INPUT, f"《领域知识综述》引用了不存在的条目编号: {missing}")
     return clean
 
 
@@ -396,70 +352,36 @@ def tool_publish_archive_map(
     trigger_reason: str = "REFRESH_ARCHIVE_MAP",
     conference_id: str | None = None,
 ) -> dict[str, Any]:
-    """发布或刷新子题客观《馆藏生态地图》（单正文 80–2500 字，引用编号须实存）。"""
-    enforce_role_tool_permission(conn, caller_role, "publish_archive_map", session_id=session_id)
-    qid = str(question_id or "").strip()
-    if conn.execute("SELECT 1 FROM subproblem_runtime_state WHERE question_id = ?", (qid,)).fetchone() is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"子题 {qid!r} 不存在")
-    text = str(archive_map_md or "").strip()
-    if not _MIN_ARCHIVE_MAP_CHARS <= len(text) <= _MAX_ARCHIVE_MAP_CHARS:
-        raise FailClosedError(
-            ERR_INVALID_INPUT,
-            f"archive_map_md 须为 {_MIN_ARCHIVE_MAP_CHARS}–{_MAX_ARCHIVE_MAP_CHARS} 字（实收 {len(text)} 字）",
-        )
-    cited = _verify_cited_entry_ids(conn, qid, list(cited_entry_ids or []))
-    reason = str(trigger_reason or "REFRESH_ARCHIVE_MAP").strip() or "REFRESH_ARCHIVE_MAP"
-    now = utc_now_iso()
-    conf_id = str(conference_id or "").strip()
+    """历史兼容入口：委托 `tool_publish_topic_survey` 写入多篇专题综述体系（topic_slug='wave_overview'）。"""
+    from .tools_topic_surveys import tool_publish_topic_survey
 
-    with rw_immediate_tx(conn):
-        new_rev = (
-            int(
-                conn.execute(
-                    "SELECT COALESCE(MAX(revision), 0) AS m FROM subproblem_archive_maps WHERE question_id = ?",
-                    (qid,),
-                ).fetchone()["m"]
-                or 0
-            )
-            + 1
-        )
-        map_id = f"map_{qid.lower()}_r{new_rev}"
-        conn.execute(
-            """
-            INSERT INTO subproblem_archive_maps(
-                map_id, question_id, revision, archive_map_md, cited_entry_ids_json, trigger_reason, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (map_id, qid, new_rev, text, json.dumps(cited, ensure_ascii=False), reason, now),
-        )
-        linked = False
-        if conf_id:
-            cur = conn.execute(
-                "UPDATE wave_conferences SET linked_archive_map_id = ? WHERE conference_id = ? AND question_id = ?",
-                (map_id, conf_id, qid),
-            )
-            linked = cur.rowcount > 0
-            if not linked:
-                raise FailClosedError(ERR_NOT_FOUND, f"研讨会 {conf_id!r} 不存在或不属于子题 {qid!r}")
-
-    return build_tool_receipt(
+    raw = str(archive_map_md or "").strip()
+    first_heading = ""
+    first_line = ""
+    for ln in raw.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("```"):
+            continue
+        if s.startswith("#") and not first_heading:
+            first_heading = s.lstrip("#").strip()[:120]
+            continue
+        if len(s.lstrip("-*> ")) >= 8 and not first_line:
+            first_line = s.lstrip("-*> ").strip()[:180]
+            if first_heading:
+                break
+    return tool_publish_topic_survey(
         conn=conn,
-        tool_name="publish_archive_map",
-        question_id=qid,
-        next_step_guidance=(
-            f"《馆藏生态地图》{map_id}（v{new_rev}，{len(text)}/{_MAX_ARCHIVE_MAP_CHARS} 字，引用 {len(cited)} 条）已发布"
-            + (f"，并回写研讨会 {conf_id} 的 linked_archive_map_id" if linked else "")
-            + "。"
-        ),
-        data={
-            "map_id": map_id,
-            "question_id": qid,
-            "revision": new_rev,
-            "trigger_reason": reason,
-            "cited_entry_ids": cited,
-            "linked_conference_id": conf_id or None,
-            "linked_applied": linked,
-        },
+        caller_role=caller_role,
+        session_id=session_id,
+        question_id=question_id,
+        topic_slug="wave_overview",
+        title=first_heading or f"{question_id} 波次跨树汇流综述",
+        one_line_summary=first_line or first_heading or f"{question_id} 客观跨树进展与空白综述",
+        body_md=raw,
+        cited_entry_ids=cited_entry_ids,
+        survey_kind="POST_CONFERENCE_SYNTHESIS",
+        conference_id=conference_id,
+        trigger_reason=trigger_reason,
     )
 
 
@@ -499,7 +421,7 @@ def tool_export_stage3_final_delivery(
     )
 
 # ============================================================================
-# 3. conference_chair（3 个）+ lineage_companion 研讨会发言（1 个）
+# 3. conference_chair（4 个）+ lineage_companion 研讨会发言（1 个）
 # ============================================================================
 def tool_submit_conference_statement(
     conn: sqlite3.Connection,
@@ -513,6 +435,7 @@ def tool_submit_conference_statement(
     reply_to_post_nos: list[int] | None = None,
     speech_act: str = "PROPOSE_AND_SELF_AUDIT",
     unverified_ideas: list[str] | None = None,
+    ready_to_converge: bool = False,
 ) -> dict[str, Any]:
     enforce_role_tool_permission(conn, caller_role, "submit_conference_statement", session_id=session_id, node_id=node_id)
     res = append_conference_statement(
@@ -525,6 +448,7 @@ def tool_submit_conference_statement(
         reply_to_post_nos=reply_to_post_nos,
         speech_act=speech_act,
         unverified_ideas=unverified_ideas,
+        ready_to_converge=bool(ready_to_converge),
     )
     return build_tool_receipt(
         conn=conn,
@@ -536,13 +460,50 @@ def tool_submit_conference_statement(
     )
 
 
+def tool_read_conference_posts(
+    conn: sqlite3.Connection,
+    caller_role: str,
+    session_id: str,
+    conference_id: str,
+    post_nos: list[int] | None = None,
+    round_no: int | None = None,
+    offset: int = 0,
+    limit: int = 6,
+    caller_node_id: str = "",
+) -> dict[str, Any]:
+    """按帖号列表或轮次分批无损精读研讨会发言全文（单次 <36KB，严守 R1 NGT 盲发隔离）。"""
+    enforce_role_tool_permission(conn, caller_role, "read_conference_posts", session_id=session_id, node_id=caller_node_id or None)
+    batch = read_conference_posts_batch(
+        conn,
+        conference_id=conference_id,
+        post_nos=post_nos,
+        round_no=round_no,
+        offset=offset,
+        limit=limit,
+        caller_role=caller_role,
+        caller_node_id=caller_node_id,
+    )
+    has_more = bool(batch.get("has_more"))
+    return build_tool_receipt(
+        conn=conn,
+        tool_name="read_conference_posts",
+        question_id=str(batch.get("question_id") or "ALL"),
+        node_id=caller_node_id or None,
+        next_step_guidance=(
+            f"已无损读取 {batch.get('returned_count', 0)}/{batch.get('total_matching_posts', 0)} 条发言全文。"
+            + (f"仍有后续帖文，请传 offset={batch.get('next_offset')} 继续分批精读。" if has_more else "本批帖文已全部读完。")
+        ),
+        data=batch,
+    )
+
+
 def tool_get_conference_dossier(
     conn: sqlite3.Connection,
     caller_role: str,
     session_id: str,
     conference_id: str,
 ) -> dict[str, Any]:
-    """拉取研讨会置顶极简三卡账本（hard_ledger 首键，三卡 + 参会概览首屏 <6KB）、生态地图与看板帖流。"""
+    """拉取研讨会置顶极简三卡账本（hard_ledger 首键 <6KB）、最新《领域知识综述》与轻量楼层目录 posts_index。"""
     enforce_role_tool_permission(conn, caller_role, "get_conference_dossier", session_id=session_id)
     conf = conn.execute("SELECT * FROM wave_conferences WHERE conference_id = ?", (str(conference_id),)).fetchone()
     if conf is None:
@@ -550,31 +511,39 @@ def tool_get_conference_dossier(
     qid = str(conf["question_id"])
     hard_ledger = compact_hard_ledger(build_wave_hard_ledger(conn, qid), max_bytes=_DOSSIER_HARD_LEDGER_BUDGET)
     board_state = json.loads(conf["board_state_json"] or "{}")
+    if not isinstance(board_state, dict):
+        board_state = {}
+    all_posts = list(board_state.get("posts") or [])
+    if not all_posts:
+        all_posts = _loads_list(conf["critiques_ledger_json"])
+    posts_index = build_posts_index(all_posts)
     comm_json = json.loads(conf["communique_json"] or "{}")
     comm_public = str(conf["communique_public_md"] or "")
     participants = _loads_list(conf["participant_nodes_json"])
     participants_compact = compact_conference_participants(conn, qid, participants)
     agenda_obj = json.loads(conf["agenda_json"] or "{}")
     if isinstance(agenda_obj, dict):
-        # 修 M-20：严禁把未压缩 hard_ledger 经 agenda_json 重复塞入主席首屏
         agenda_obj.pop("hard_ledger", None)
-    archive_map_row = conn.execute(
-        """
-        SELECT map_id, revision, archive_map_md FROM subproblem_archive_maps
-        WHERE question_id = ? ORDER BY revision DESC LIMIT 1
-        """,
-        (qid,),
-    ).fetchone()
-    archive_map_md = str(archive_map_row["archive_map_md"] or "") if archive_map_row is not None else ""
+    from .tools_topic_surveys import list_active_surveys_for_question
+
+    topic_surveys_menu = list_active_surveys_for_question(conn, qid, limit=12)
     st = str(conf["status"])
-    if st in ("CHAIR_MODERATION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
-        guidance = "请审阅共享看板全部自由挂帖与跟帖，调用 moderate_conference_round 选择 CONTINUE_DEBATE（点名 1–3 名末端追辩，至多 3 轮）或 CONVERGE_TO_COMMUNIQUE 收敛直入 ADJUDICATING。"
+    if st in ("CHAIR_MODERATION", "FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
+        guidance = (
+            f"看板现有 {len(posts_index)} 条发言，请先调用 read_conference_posts(conference_id='{conference_id}', ...) 分批无损精读关键帖文；"
+            " 需要查看专题综述全文请调 get_library_entry('SURVEY-###')；纯实证/口径分歧请转 DISCRIMINATOR 工单；"
+            " 战略/下界/交融焦点可调 moderate_conference_round(decision='CONTINUE_DEBATE', focus_topics=[1..3组]) 追辩（上限 2 轮），"
+            " 或调 CONVERGE_TO_COMMUNIQUE 直入 ADJUDICATING。"
+        )
     elif st == "ADJUDICATING":
-        guidance = "请对照极简三卡账本（活跃流派演进轨迹、未测种子池、结题与饱和信号）与看板帖流，调用 submit_conference_verdict 签发三段式《研讨会公报》。"
+        guidance = (
+            "请结合极简三卡 hard_ledger、专题综述清单（按需调 get_library_entry('SURVEY-###') 精读）与 read_conference_posts 精读结论，"
+            " 调用 submit_conference_verdict 签发凝聚共同体战役意志的《研讨会公报》（含 MANAGE_LEMMA_GAP 与可逆借槽 SPAWN_SYNTHESIS）。"
+        )
     elif st == "FOLLOWUP_DEBATE":
-        guidance = "当前处于定向追辩轮次，等待被点名末端通过 submit_conference_statement 回复后自动返回 CHAIR_MODERATION。"
+        guidance = "当前处于定向多焦点追辩轮次，等待被点名末端通过 submit_conference_statement 回复后自动返回 CHAIR_MODERATION。"
     else:
-        guidance = f"研讨会当前状态为 {st}，请结合极简三卡账本与确定性和状态盘跟进。"
+        guidance = f"研讨会当前状态为 {st}，请结合极简三卡账本与 posts_index 跟进。"
 
     conference_meta: dict[str, Any] = {
         "conference_id": str(conf["conference_id"]),
@@ -585,23 +554,14 @@ def tool_get_conference_dossier(
         "human_agenda_md": str(conf["human_agenda_md"] or "")[:400],
         "human_review_notes_md": str(conf["human_review_notes_md"] or "")[:400],
         "convergence_mode": conf["convergence_mode"],
-        "linked_archive_map_id": conf["linked_archive_map_id"],
-        "archive_map_meta": (
-            {
-                "map_id": str(archive_map_row["map_id"]),
-                "revision": int(archive_map_row["revision"]),
-                "chars": len(archive_map_md),
-            }
-            if archive_map_row is not None
-            else None
-        ),
+        "linked_survey_id": conf["linked_survey_id"] if "linked_survey_id" in conf.keys() else conf["linked_archive_map_id"],
+        "topic_surveys_count": len(topic_surveys_menu),
         "minutes_md": str(conf["minutes_md"] or "")[:500],
         "communique_public_md": comm_public[:500] if comm_public else "",
         "first_screen_bytes": 0,
     }
     first_screen_bytes = fit_conference_first_screen(hard_ledger, conference_meta, participants_compact)
     conference_meta["first_screen_bytes"] = first_screen_bytes
-    # 再校准计入 first_screen_bytes 数字本身后的真实字节数
     conference_meta["first_screen_bytes"] = len(
         json.dumps(
             {
@@ -613,17 +573,19 @@ def tool_get_conference_dossier(
         ).encode("utf-8")
     )
 
-    # 修 B-01 / M-20：hard_ledger 置首，置顶三块（hard_ledger + conference_meta + participants_compact）严格 <6KB；
-    # 完整 archive_map_md 紧随首屏之后供主席精读，board_posts 殿后
     data: dict[str, Any] = {
         "hard_ledger": hard_ledger,
         "conference_meta": conference_meta,
         "participants_compact": participants_compact,
-        "archive_map_md": archive_map_md,
+        "topic_surveys_menu": topic_surveys_menu,
         "board_posts": {
-            "board_state": board_state,
-            "critiques_ledger": _loads_list(conf["critiques_ledger_json"]),
-            "peer_takeaways": json.loads(conf["peer_takeaways_json"] or "{}"),
+            "posts_count": len(posts_index),
+            "posts_index": posts_index,
+            "current_round_no": int(board_state.get("current_round_no", 1) or 1),
+            "max_discussion_rounds": int(board_state.get("max_discussion_rounds", 3) or 3),
+            "followup_rounds_used": int(board_state.get("followup_rounds_used", 0) or 0),
+            "focus_topics": list(board_state.get("focus_topics") or []),
+            "moderation_history": list(board_state.get("moderation_history") or []),
             "communique": comm_json,
         },
     }
@@ -687,9 +649,10 @@ def tool_moderate_conference_round(
     decision: str,
     target_node_ids: list[str] | None = None,
     focus_md: str = "",
+    focus_topics: list[dict[str, Any]] | None = None,
     minutes_md: str = "",
 ) -> dict[str, Any]:
-    """脉冲研讨会主持人中段调度：定向点名 1–3 名末端追辩（<=3 轮）或收敛直入 ADJUDICATING。"""
+    """脉冲研讨会主席战略质询调度：支持 1–3 组独立 focus_topics 点穴追辩（<=2 轮）或收敛直入 ADJUDICATING。"""
     enforce_role_tool_permission(conn, caller_role, "moderate_conference_round", session_id=session_id)
     dec = str(decision or "").strip().upper()
     if dec not in ("CONTINUE_DEBATE", "CONVERGE_TO_COMMUNIQUE"):
@@ -698,7 +661,7 @@ def tool_moderate_conference_round(
         conf = conn.execute("SELECT * FROM wave_conferences WHERE conference_id = ?", (conference_id,)).fetchone()
         if conf is None:
             raise FailClosedError(ERR_NOT_FOUND, f"脉冲研讨会 {conference_id!r} 不存在")
-        if str(conf["status"]) not in ("CHAIR_MODERATION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
+        if str(conf["status"]) not in ("CHAIR_MODERATION", "FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
             raise FailClosedError(ERR_LOCKED, f"会议 {conference_id!r} 当前状态为 {conf['status']}，不可调用 moderate_conference_round")
         participants = _loads_list(conf["participant_nodes_json"])
         valid_node_ids = {str(p.get("node_id") or "") for p in participants if isinstance(p, dict)}
@@ -708,26 +671,66 @@ def tool_moderate_conference_round(
         followup_rounds = int(board_state.get("followup_rounds_used", 0) or 0)
 
         if dec == "CONTINUE_DEBATE":
-            if followup_rounds >= 3:
-                raise FailClosedError(ERR_LOCKED, "动态追辩已达上限 3 轮，请改用 CONVERGE_TO_COMMUNIQUE 收敛进入 ADJUDICATING 签发公报")
-            targets = [str(x).strip() for x in (target_node_ids or []) if str(x).strip()]
-            targets = list(dict.fromkeys(targets))
-            if not 1 <= len(targets) <= 3:
-                raise FailClosedError(ERR_INVALID_INPUT, "CONTINUE_DEBATE 必须点名 1–3 名参会末端节点")
-            invalid = [t for t in targets if t not in valid_node_ids]
-            if invalid:
-                raise FailClosedError(ERR_INVALID_INPUT, f"点名追辩节点不在本场参会席中: {invalid}")
-            clean_focus = str(focus_md or "").strip()
-            if len(clean_focus) < 10:
-                raise FailClosedError(ERR_INVALID_INPUT, "CONTINUE_DEBATE 必须提供 >=10 字的具体核验焦点 focus_md")
-            next_round_no = 3 + followup_rounds
+            if followup_rounds >= 2:
+                raise FailClosedError(ERR_LOCKED, "多焦点战略质询已达上限 2 轮，请改用 CONVERGE_TO_COMMUNIQUE 收敛进入 ADJUDICATING 签发公报")
+            normalized_topics: list[dict[str, Any]] = []
+            if isinstance(focus_topics, list) and len(focus_topics) > 0:
+                if len(focus_topics) > 3:
+                    raise FailClosedError(ERR_INVALID_INPUT, "focus_topics 每次至多指定 3 个独立战略焦点")
+                for idx, ft in enumerate(focus_topics):
+                    if not isinstance(ft, dict):
+                        raise FailClosedError(ERR_INVALID_INPUT, f"focus_topics[{idx}] 必须为对象")
+                    t_md = str(ft.get("topic_md") or "").strip()
+                    t_nodes = list(dict.fromkeys(str(x).strip() for x in (ft.get("target_node_ids") or []) if str(x).strip()))
+                    if len(t_md) < 10:
+                        raise FailClosedError(ERR_INVALID_INPUT, f"focus_topics[{idx}].topic_md 须 >=10 字")
+                    if not 1 <= len(t_nodes) <= 3:
+                        raise FailClosedError(ERR_INVALID_INPUT, f"focus_topics[{idx}].target_node_ids 须点名 1–3 名参会代表")
+                    bad = [n for n in t_nodes if n not in valid_node_ids]
+                    if bad:
+                        raise FailClosedError(ERR_INVALID_INPUT, f"focus_topics[{idx}] 点名节点不在参会席中: {bad}")
+                    normalized_topics.append({"topic_md": t_md, "target_node_ids": t_nodes})
+            else:
+                targets_legacy = list(dict.fromkeys(str(x).strip() for x in (target_node_ids or []) if str(x).strip()))
+                clean_focus = str(focus_md or "").strip()
+                if not 1 <= len(targets_legacy) <= 3:
+                    raise FailClosedError(ERR_INVALID_INPUT, "CONTINUE_DEBATE 必须提供 focus_topics（1–3 组）或 target_node_ids（1–3 名参会代表）")
+                bad = [t for t in targets_legacy if t not in valid_node_ids]
+                if bad:
+                    raise FailClosedError(ERR_INVALID_INPUT, f"点名追辩节点不在本场参会席中: {bad}")
+                if len(clean_focus) < 10:
+                    raise FailClosedError(ERR_INVALID_INPUT, "CONTINUE_DEBATE 必须提供 >=10 字的具体核验焦点 focus_md")
+                normalized_topics.append({"topic_md": clean_focus, "target_node_ids": targets_legacy})
+
+            all_targets: list[str] = []
+            for ft in normalized_topics:
+                for nid in ft["target_node_ids"]:
+                    if nid not in all_targets:
+                        all_targets.append(nid)
+            merged_focus_md = "\n".join(
+                f"[议题 {i + 1}]（点名 {', '.join(ft['target_node_ids'])}）：{ft['topic_md']}"
+                for i, ft in enumerate(normalized_topics)
+            )
+            max_disc = int(board_state.get("max_discussion_rounds", 3) or 3)
+            cur_r = int(board_state.get("current_round_no", max_disc) or max_disc)
+            next_round_no = max(cur_r, max_disc) + 1
             board_state["followup_rounds_used"] = followup_rounds + 1
             board_state["current_round_no"] = next_round_no
-            board_state["pending_followup_targets"] = targets
+            board_state["pending_followup_targets"] = all_targets
             board_state["responded_followup_targets"] = []
-            board_state["current_focus_md"] = clean_focus
+            board_state["focus_topics"] = normalized_topics
+            board_state["current_focus_md"] = merged_focus_md
             history = list(board_state.get("moderation_history") or [])
-            history.append({"round_no": next_round_no, "decision": dec, "targets": targets, "focus_md": clean_focus, "at": utc_now_iso()})
+            history.append(
+                {
+                    "round_no": next_round_no,
+                    "decision": dec,
+                    "targets": all_targets,
+                    "focus_topics": normalized_topics,
+                    "focus_md": merged_focus_md,
+                    "at": utc_now_iso(),
+                }
+            )
             board_state["moderation_history"] = history
             conn.execute(
                 "UPDATE wave_conferences SET status = 'FOLLOWUP_DEBATE', board_state_json = ? WHERE conference_id = ?",
@@ -737,8 +740,18 @@ def tool_moderate_conference_round(
                 conn=conn,
                 tool_name="moderate_conference_round",
                 question_id=str(conf["question_id"]),
-                next_step_guidance=f"已开启第 {followup_rounds + 1}/3 轮定向追辩（round={next_round_no}），点名 {targets} 围绕焦点答辩后将重新唤醒主持人。",
-                data={"conference_id": str(conference_id), "status": "FOLLOWUP_DEBATE", "round_no": next_round_no, "targets": targets},
+                next_step_guidance=(
+                    f"已开启第 {followup_rounds + 1}/2 轮多焦点战略质询（round={next_round_no}，共 {len(normalized_topics)} 个议题、点名 {all_targets}）；"
+                    "各代表回应完毕后将自动返回 CHAIR_MODERATION。"
+                ),
+                data={
+                    "conference_id": str(conference_id),
+                    "status": "FOLLOWUP_DEBATE",
+                    "round_no": next_round_no,
+                    "current_round_no": next_round_no,
+                    "targets": all_targets,
+                    "focus_topics": normalized_topics,
+                },
             )
 
         clean_min = str(minutes_md or "").strip()
@@ -766,7 +779,7 @@ def tool_moderate_conference_round(
         conn=conn,
         tool_name="moderate_conference_round",
         question_id=str(conf["question_id"]),
-        next_step_guidance="讨论已收敛并直切 ADJUDICATING，请在下一拍调用 submit_conference_verdict 签发三段式《研讨会公报》。",
+        next_step_guidance="讨论已收敛并直切 ADJUDICATING，请在下一拍调用 submit_conference_verdict 签发《研讨会公报》。",
         data={"conference_id": str(conference_id), "status": "ADJUDICATING"},
     )
 

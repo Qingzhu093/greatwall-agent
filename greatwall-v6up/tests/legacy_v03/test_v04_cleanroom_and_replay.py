@@ -39,9 +39,9 @@ class TestV04CleanroomAndReplayGates(unittest.TestCase):
                 os.environ["GREATWALL_PLUGIN_DATA_DIR"] = self._old_env
             self._tmp.cleanup()
 
-    def test_01_cleanroom_schema_and_46_contracts_invariants(self) -> None:
-        """验证 v0.4 物理表零旧包袱、46 工具精确对齐以及 8 份角色宪章零过拟合。"""
-        self.assertEqual(len(TOOL_SPECS), 46)
+    def test_01_cleanroom_schema_and_44_contracts_invariants(self) -> None:
+        """验证 v0.4.2 物理表零旧包袱、44 工具精确对齐以及 8 份角色宪章零过拟合。"""
+        self.assertEqual(len(TOOL_SPECS), 44)
         tables = {
             str(r["name"])
             for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
@@ -117,7 +117,7 @@ class TestV04CleanroomAndReplayGates(unittest.TestCase):
             copy_to_local_tools=True,
         )
         self.assertIn("tools/wedge_op_4.py", co_res["copied_to_local_tools"])
-        self.assertTrue((pathlib.Path(self.ws_root) / "worktrees" / "node_q2_026" / ".greatwall_intra_donors" / "node_q2_004" / "NODE_README.md").is_file())
+        self.assertTrue((pathlib.Path(self.ws_root) / "worktrees" / "node_q2_026" / ".greatwall_donors" / "node_q2_004" / "NODE_README.md").is_file())
 
     def test_03_1800_files_worktree_hygiene_and_subsecond_handoff(self) -> None:
         """验证 B-05 与 B-08：1,800 个历史文件下桌面保洁 + 硬链接只读抽屉 + 单次轻量快照 <1.5s，且硬拒 'general' 标签。"""
@@ -522,11 +522,14 @@ class TestV04CleanroomAndReplayGates(unittest.TestCase):
         """永久回归护城河：锁死 M-16（S01-S09 题库解析与随机抽卡非空）与 M-18（CONCLUDE 有在审稿不早死）。"""
         from core_python.mcp_server.mcp_core_helpers import load_meta_reflection_categories, sample_expert_lenses
         from core_python.mcp_server.tools_companion import tool_submit_node_handoff
-        from core_python.mcp_server.tools_verifier import tool_submit_stage1_blind_ledger
+        from core_python.mcp_server.tools_verifier import (
+            tool_submit_stage1_blind_ledger,
+            tool_submit_stage2_unblind_verdict,
+        )
 
         cats = load_meta_reflection_categories()
-        self.assertEqual(len(cats), 9, f"S01-S09 外部专家镜头题库解析异常: {sorted(cats.keys())}")
-        self.assertTrue(all(k.startswith("S0") for k in cats))
+        self.assertEqual(len(cats), 10, f"S01-S10 外部专家镜头题库解析异常: {sorted(cats.keys())}")
+        self.assertTrue(all(k.startswith(("S0", "S1")) for k in cats))
         lenses = sample_expert_lenses(2)
         self.assertEqual(len(lenses), 2)
         self.assertNotEqual(lenses[0]["category"], lenses[1]["category"])
@@ -573,14 +576,23 @@ class TestV04CleanroomAndReplayGates(unittest.TestCase):
             self.conn, "library_verifier", "v_revguard",
             review_id=rev_id, question_id="Q1",
             ledger_items=[{"claim": "边界条件待补", "evidence_location_and_quote": "paper.md", "is_verified": False}],
-            stage1_verdict="REVISE", rigor_score=5,
+            stage1_verdict="NEEDS_FIX", rigor_score=5,
             revision_or_refutation_reason="请补齐退化情形证明并重投。",
         )
         self.assertTrue(s1["ok"])
+        self.assertEqual(s1["data"]["review_status"], "STAGE2_UNBLIND")
+        s2 = tool_submit_stage2_unblind_verdict(
+            self.conn, "library_verifier", "v_revguard",
+            review_id=rev_id, final_verdict="REVISE",
+            novelty_score=7, significance_score=7,
+            revision_requests=["请补齐退化情形证明并重投。"],
+            reviewer_comment_md="思路具备高学术价值，按 Stage 1 缺口补齐退化情形证明后重投。",
+        )
+        self.assertTrue(s2["ok"])
         lead_cnt = self.conn.execute(
             "SELECT COUNT(*) FROM tree_frontier_leads WHERE family_id = 'fam_q1_revguard' AND lead_kind = 'REVISE_MANUSCRIPT' AND status = 'OPEN'"
         ).fetchone()[0]
-        self.assertEqual(int(lead_cnt), 1, "M-18 回归失败：REVISE 后必须成功写入 OPEN 的 REVISE_MANUSCRIPT 前沿点")
+        self.assertEqual(int(lead_cnt), 1, "M-18 回归失败：Stage 2 REVISE 后必须成功写入 OPEN 的 REVISE_MANUSCRIPT 前沿点")
 
     def test_09_m19_m20_markdown_overview_and_dossier_guards(self) -> None:
         """永久回归护城河：锁死 M-19（中文大库零死循环 + 绝不阉割题面与生态地图）与 M-20（主席与探路者 agenda 零 hard_ledger 污染且首屏 <6KB）。"""
