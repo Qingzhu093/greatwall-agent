@@ -84,6 +84,7 @@
       "get_library_entry",
       "request_literature_survey",
       "request_topic_survey",
+      "pull_lineage",
       "get_conference_dossier",
       "read_conference_posts",
       "moderate_conference_round",

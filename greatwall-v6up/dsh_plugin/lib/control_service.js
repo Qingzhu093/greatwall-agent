@@ -60,15 +60,19 @@ export function normalizeInitParse0Payload(args = {}) {
   const rawSubQs = src.subquestions ?? src.required_questions ?? src.requiredQuestions
   const subQs = Array.isArray(rawSubQs) && rawSubQs.length ? rawSubQs : ['Q1']
   const rawOrder = src.question_order ?? src.questionOrder
+  const rawGoalsById = src.question_goals_by_id ?? src.questionGoalsById
   const rawInsts = src.initial_instruments ?? src.initialInstruments
   const rawSeeds = src.seed_families ?? src.seedFamilies
   const rawBudget = src.total_budget ?? src.totalBudget
   const rawShared = src.shared_inputs_rel_paths ?? src.sharedInputsRelPaths
   const rawEpochId = src.epoch_id ?? src.epochId
+  const rawMaxRevise = src.max_revise_per_family ?? src.maxRevisePerFamily
+  const rawHumanReserve = src.human_reserve_slots ?? src.humanReserveSlots
   return {
     goalAndCompletionMd: goalText,
     subquestions: subQs,
     questionOrder: Array.isArray(rawOrder) ? rawOrder : [],
+    questionGoalsById: rawGoalsById && typeof rawGoalsById === 'object' && !Array.isArray(rawGoalsById) ? rawGoalsById : null,
     initialInstruments: Array.isArray(rawInsts)
       ? rawInsts.map((it) => {
           if (!it || typeof it !== 'object') return it
@@ -85,6 +89,8 @@ export function normalizeInitParse0Payload(args = {}) {
     epochId: rawEpochId == null ? null : Number(rawEpochId),
     humanSignedAt: normalizeHumanSignedAt(src.human_signed_at ?? src.humanSignedAt ?? null),
     autonomyMode: src.autonomy_mode ?? src.autonomyMode ?? null,
+    maxRevisePerFamily: rawMaxRevise == null || rawMaxRevise === '' ? null : Number(rawMaxRevise),
+    humanReserveSlots: rawHumanReserve == null || rawHumanReserve === '' ? null : Number(rawHumanReserve),
   }
 }
 
@@ -230,9 +236,12 @@ export class GreatwallControlService {
           delivery_spec_md: norm.deliverySpecMd,
           shared_inputs_rel_paths: norm.sharedInputsRelPaths,
           stage: norm.stage,
+          ...(norm.questionGoalsById ? { question_goals_by_id: norm.questionGoalsById } : {}),
           ...(Number.isInteger(norm.epochId) ? { epoch_id: norm.epochId } : {}),
           ...(norm.humanSignedAt ? { human_signed_at: norm.humanSignedAt } : {}),
           ...(norm.autonomyMode ? { autonomy_mode: norm.autonomyMode } : {}),
+          ...(Number.isInteger(norm.maxRevisePerFamily) ? { max_revise_per_family: norm.maxRevisePerFamily } : {}),
+          ...(Number.isInteger(norm.humanReserveSlots) ? { human_reserve_slots: norm.humanReserveSlots } : {}),
         })
         if (res?.ok) {
           orchestrator.host.sharedInputPaths = Array.isArray(res?.data?.shared_inputs_rel_paths)

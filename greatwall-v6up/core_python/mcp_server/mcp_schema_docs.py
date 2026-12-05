@@ -74,7 +74,7 @@ _COMMON_DESCRIPTIONS: dict[str, str] = {
     "cross_draft_comparison_notes": "与同题在役 CORE L3 / L2 馆藏的横向对照与增量说明。",
     "exploit_ticket_payload": "发现评测漏洞时同事务签发给科研仪器科的 EXPLOIT 工单负载。",
     "minutes_md": "研讨会阶段收敛纪要与争议焦点正文。",
-    "actions": "《研讨会公报》宏观组合治理动作列表（8 类标准动作）。",
+    "actions": "《研讨会公报》宏观组合治理动作列表（11 类正交动作）。",
     "selected_l3_ids_by_question": "按子题映射的终稿入选 CORE L3 条目 ID 列表。",
     "remaining_gaps_by_question": "按子题映射的开放边界与未闭合缺口诚实说明。",
     "formal_paper_md": "Stage 3 正式研究总报告正文（Markdown）。",
@@ -122,13 +122,13 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     "chief_send_branch_note": {
         "node_id": {"description": "接收导师点拨的目标节点 ID（与 family_id 二选一必填）。"},
         "family_id": {"description": "整树广播目标学派树 ID（与 node_id 二选一必填）。"},
-        "note_md": {"minLength": 2, "maxLength": 4000, "description": "导师指导便签正文（2–4000 字 Markdown）。"},
+        "note_md": {"minLength": 2, "description": "导师指导便签正文（倡导 <=4000 字 Markdown）。"},
         "update_tree_mandate": {"description": "传 family_id 时是否同步更新 method_families.latest_tree_mandate_md。"},
     },
     "chief_seed_branch": {
         "question_id": {"description": "目标子题编号（如 Q1）。"},
         "family_signature": {"description": "新学派核心机制签名（<=200 字）。"},
-        "blueprint_md": {"minLength": 10, "maxLength": 8000, "description": "完整研究蓝图正文（10–8000 字）。"},
+        "blueprint_md": {"minLength": 10, "description": "完整研究蓝图正文（倡导 <=8000 字）。"},
         "orthogonal_contrast": {"description": "与现有学派的正交概念差异说明。"},
         "slot_quota": {"minimum": 1, "description": "新树初始并发铲子配额（默认 1）。"},
         "target_family_id": {"description": "可选：非空则向已有学派树注入高优前沿。"},
@@ -171,14 +171,10 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     "get_library_entry": {
         "entry_id": {"description": "条目编号（R### / L3-### / L2-### / SURVEY-### 或 INST:<instrument_id>）。"},
         "node_id": {"description": "explorer / lineage_companion 调用必填；conference_chair / library_verifier 可留空。"},
-        "review_id": {"description": "library_verifier Stage 1 或 Stage 2 绑定单号（Stage 2 自动脱敏剥离作者与学派血统）。"},
-        "conference_id": {"description": "conference_chair 查卷或参会态伴随传入当前 conference_id。"},
-        "detail_level": {
-            "enum": ["", *sorted(ALLOWED_LIBRARY_DETAIL_LEVELS)],
-            "description": "详情粒度：'summary_and_api'（<3.6KB 摘要+成立域+CAPSULE_API.md+文件表，挂载时默认启用）| 'full'（完整正文）。",
-        },
-        "attachment_rel_path": {"description": "可选：按相对路径单读该 L3 胶囊内的附件源码或数据（如 appendix/solver.py）。"},
-        "mount_to_worktree": {"description": "可选：explorer 设为 true 将该 L3 胶囊只读挂载至 .greatwall_library/<entry_id>/。"},
+        "review_id": {"description": "library_verifier Stage 1 或 Stage 2 绑定单号（Stage 2 自动脱敏并只读检出至盲审沙箱 .greatwall_library/<ID>/）。"},
+        "conference_id": {"description": "conference_chair 或参会态伴随传入当前 conference_id（chair 克隆至专属只读沙箱 conference_sandboxes/<conf_id>/.greatwall_library/<ID>/；参会伴随克隆至原工作树 .greatwall_library/<ID>/；仅离树无沙箱角色返无损分页纯文本）。"},
+        "body_offset": {"minimum": 0, "description": "无沙箱角色纯文本分页起始字符偏移（默认 0；续读传 next_body_offset）；有工作区/沙箱角色自动 Clone 落盘忽略此参数。"},
+        "body_limit": {"minimum": 1000, "maximum": 36000, "description": "无沙箱角色单页最大字符数（默认 24000，硬上限 36000 防 Spill）。"},
     },
     "request_topic_survey": {
         "topic_slug": {"description": "专题短标识（如 geometry_bounds / spectral_gap），同子题不同专题多篇并存互不覆盖。"},
@@ -188,13 +184,13 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     "pull_lineage": {
         "mode": {
             "enum": sorted(ALLOWED_PULL_LINEAGE_MODES),
-            "description": "演化树 Pull 模式：tree（<4KB 多叉演化树图）| readme（单节点微仓库主页）| filter（按机制 topic 跨分叉筛选）| checkout（检出历史干净资产）。",
+            "description": "演化树 Pull 模式：tree（<10KB 多叉演化树图 + 完整 OPEN 待挖工单池 + 本树待决夜科学假说）| readme（单节点微仓库主页）| filter（按机制 topic 跨分叉筛选）| checkout（完整独立拷贝历史微仓库至本地目录 .greatwall_donors/<nid>/；探索期可写、研讨会主席与参会伴随只读隔离）。",
         },
-        "family_id": {"description": "可选：默认当前本树 family_id；SYNTHESIS 跨树合体初代特许传入双亲 family_id 浏览与检出。"},
+        "family_id": {"description": "可选：默认当前本树 family_id；SYNTHESIS 跨树合体树全代特许双亲跨树，研讨会 conference_chair 与参会态伴随（传 conference_id）享有全院跨树只读查阅与检出权限。"},
+        "conference_id": {"description": "研讨会主席（conference_chair）或参会态伴随（lineage_companion）跨树只读查阅/检出时传入当前活跃 conference_id。"},
         "target_node_id": {"description": "mode='readme' 或 'checkout' 时必填的目标节点 ID。"},
         "topic": {"description": "mode='filter' 时检索的具体机制标签或关键词。"},
-        "rel_paths": {"description": "mode='checkout' 时可选指定检出的相对文件路径列表（空数组默认检出全部干净 packages）。"},
-        "copy_to_local_tools": {"description": "mode='checkout' 时是否将检出的 tools/*.py 同步拷贝至本节点可编辑的 tools/ 目录。"},
+        "rel_paths": {"description": "mode='checkout' 时可选指定检出的相对文件/目录路径列表（空数组默认原样克隆整座微仓库）。"},
     },
     "handback_to_chief": {
         "human_request_md": {"minLength": 5, "description": "人类在子节点聊天窗提出的跨树或全局原始诉求。"},
@@ -206,12 +202,10 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     "save_spawn_guidance": {
         "focus_guidance_md": {
             "minLength": 10,
-            "maxLength": 1800,
-            "description": "开局战略聚焦寄语（倡导 10–600 字，内核宽松熔断 1800 字：点明本代核心科学问题与本学派正交思想边界）。",
+            "description": "开局战略聚焦寄语（倡导 10–600 字：点明本代核心科学问题与本学派正交思想边界）。",
         },
         "claimed_lead_id": {"description": "可选：确认本节点预认领的 tree_frontier_leads.lead_id。"},
         "active_claim_md": {"description": "可选：本节点的在途探索焦点声明（向同树兄弟铲子公示防撞车）。"},
-        "pinned_axioms": {"description": "可选：更新本学派树 <=5 条置顶公理（本树实验已确立的底层不变量与边界铁律）。"},
     },
     "record_reflection_and_unlock_pull": {
         "turns": {
@@ -220,8 +214,8 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "question": {"type": "string", "maxLength": 4000},
-                    "answer": {"type": "string", "maxLength": 4000},
+                    "question": {"type": "string"},
+                    "answer": {"type": "string"},
                 },
                 "required": ["question", "answer"],
             },
@@ -230,9 +224,8 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     },
     "submit_node_handoff": {
         "about_md": {
-            "minLength": 15,
-            "maxLength": 400,
-            "description": "必填（倡导 15–160 字，内核宽松熔断 400 字）：节点微仓库完整一句话定位与核心结论（内核自动同步回填轻量徽章摘要）。",
+            "minLength": 10,
+            "description": "必填（倡导 15–160 字）：节点微仓库完整一句话定位与核心结论（内核自动同步回填轻量徽章摘要）。",
         },
         "topics": {
             "minItems": 1,
@@ -240,17 +233,16 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
             "description": "必填（推荐 2–4 个）：具体底层数学/科学机制标签（严禁填写泛化空词 'general'）。",
         },
         "readme_md": {
-            "maxLength": 9000,
-            "description": "必填（倡导 300–3000 字，内核宽松熔断 9000 字）：自然学术散文撰写的节点微仓库 README。",
+            "description": "必填（倡导 300–3000 字）：自然学术散文撰写的节点微仓库 README。",
         },
         "evidence_grade": {"enum": sorted(ALLOWED_EVIDENCE_GRADES)},
-        "pinned_axioms": {"description": "可选：更新本学派树 <=5 条置顶公理。"},
+        "curated_packages": {"description": "伴随导师自主核定 Push 入库节点微仓库的相对文件/目录路径清单（不限目录与后缀；纯理论无代码传 []；本次送审论文内核自动并入；仅受路径安全与超大纯数据物理防爆省略保护）。"},
         "tree_next_action": {
             "enum": sorted(ALLOWED_TREE_NEXT_ACTIONS),
             "description": "单树杈交班去向：CONTINUE | WAIT_FOR_LEMMA | CONCLUDE。",
         },
         "proposed_frontier_leads": {
-            "description": "向本学派树写入 1–3 个待挖前沿（EXTEND / BACKTRACK_BRANCH / INTRA_MERGE / REVISE_MANUSCRIPT，回溯支持 clean_slate=true）。",
+            "description": "按实向本学派树写入 0–2 个待挖前沿（EXTEND / BACKTRACK_BRANCH / INTRA_MERGE / REVISE_MANUSCRIPT，回溯支持 clean_slate=true；若本支路确已走完或证伪请显式传 []，绝不硬凑）。",
             "items": {
                 "type": "object",
                 "properties": {
@@ -293,21 +285,28 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "acknowledged_review_ids": {"description": "本班已消化的历史审稿单 review_id 列表。"},
     },
     "submit_conference_statement": {
-        "round_no": {"minimum": 1, "maximum": 6, "description": "1=背靠背独立学派立论，2=横向盲点交锋与交叉授粉，3–5=自由讨论或主席焦点追辩。"},
-        "statement_md": {"minLength": 20, "maxLength": 12000, "description": "本轮学术研讨发言正文（倡导 <=4000 字，内核宽松熔断 12000 字）。"},
+        "round_no": {"minimum": 1, "maximum": 32, "description": "全局递增轮次（学术区与算力区共享连续计数，上限 32；前 2 轮全员强制，第 3 轮起真自由讨论）。"},
+        "statement_md": {"minLength": 10, "description": "本轮学术/算力研讨发言正文（倡导 <=4000 字）。"},
         "speech_act": {"enum": sorted(ALLOWED_CONFERENCE_SPEECH_ACTS), "description": "发言类型动作枚举。"},
         "unverified_ideas": {"description": "微观探索中浮现但尚未及验证的高潜构想清单。"},
-        "target_node_ids": {"description": "点名交锋或拟议嫁接的参会代表节点 ID 列表。"},
-        "reply_to_post_nos": {"description": "引用的看板帖子编号列表。"},
+        "target_node_ids": {"description": "点名交锋、追问或拟议嫁接的参会代表节点 ID 列表（自由讨论阶段被点名的静坐代表将自动重新唤醒）。"},
+        "reply_to_post_nos": {"description": "引用的看板帖子编号列表（对应作者在自由讨论阶段将自动重新唤醒）。"},
+        "ready_to_converge": {"description": "自由讨论轮专属信号（默认 false，强制前 2 轮忽略）：仅当你确认针对你的质疑已答复完毕且对他人观点确无新增异议、愿静坐旁听时才设 true（绝非礼貌赞同）。"},
+    },
+    "read_conference_posts": {
+        "section": {
+            "enum": ["ALL", "ACADEMIC", "PORTFOLIO"],
+            "description": "按大区筛选帖流：ALL（全部）| ACADEMIC（仅学术区）| PORTFOLIO（仅算力区）。",
+        },
     },
     "moderate_conference_round": {
         "decision": {
             "enum": sorted(ALLOWED_MODERATE_DECISIONS),
-            "description": "主持调度决策：CONTINUE_DEBATE（1–3 组独立战略焦点 focus_topics 点穴追辩，上限 2 轮）| CONVERGE_TO_COMMUNIQUE（收敛签发公报）。",
+            "description": "主持调度决策：CONTINUE_DEBATE（1–3 组独立焦点 focus_topics 点穴追辩：学术区 <=2 轮、算力区 <=1 轮）| ADVANCE_TO_PORTFOLIO（学术区专属：锁存学术纪要切入算力区，禁跳过算力区直收）| CONVERGE_TO_COMMUNIQUE（算力区专属：收敛进入 ADJUDICATING 签发公报）。",
         },
         "target_node_ids": {"description": "单焦点兼容字段：点名追问的 1–3 名参会节点 ID（多焦点请优先传 focus_topics）。"},
-        "focus_md": {"description": "单焦点兼容字段：具体关键科学争议质询（多焦点请优先传 focus_topics）。"},
-        "minutes_md": {"description": "CONVERGE_TO_COMMUNIQUE 时必填（>=30 字）：交锋纪要与共识/分歧汇总。"},
+        "focus_md": {"description": "单焦点兼容字段：具体关键科学/算力争议质询（多焦点请优先传 focus_topics）。"},
+        "minutes_md": {"description": "ADVANCE_TO_PORTFOLIO 或 CONVERGE_TO_COMMUNIQUE 时必填（>=30 字）：本大区共识/分歧与盲区纪要。"},
     },
     "publish_external_literature_card": {
         "outcome": {"enum": sorted(ALLOWED_SURVEY_OUTCOMES)},
@@ -316,14 +315,13 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "abstract_md": {"minLength": 60, "maxLength": 1500, "description": "文献高密度核心摘要（60–1500 字）。"},
     },
     "publish_topic_survey": {
-        "topic_slug": {"description": "专题标识短语（如 wave_overview / geometry_bounds）；不同专题多篇并存互不覆盖，同专题迭代递增版本号。"},
+        "topic_slug": {"description": "专题标识短语（会后全景地形图固定为 global_landscape；按需专题自定义如 geometry_bounds）；不同专题多篇并存互不覆盖，同专题迭代递增版本号。"},
         "survey_kind": {"enum": sorted(ALLOWED_SURVEY_KINDS), "description": "综述产出路径：ON_DEMAND_TOPIC（按需专题）| POST_CONFERENCE_SYNTHESIS（会后汇流）。"},
-        "title": {"minLength": 4, "maxLength": 120, "description": "专题综述标题（将自动展示于图书馆轻索引）。"},
-        "one_line_summary": {"maxLength": 200, "description": "一句话高信噪比摘要（将自动展示于图书馆轻索引，便于研究者决定是否按需精读）。"},
+        "title": {"minLength": 4, "description": "专题综述标题（倡导 <=120 字，将自动展示于图书馆轻索引）。"},
+        "one_line_summary": {"description": "一句话高信噪比摘要（倡导 <=200 字，将自动展示于图书馆轻索引，便于研究者决定是否按需精读）。"},
         "body_md": {
-            "minLength": 80,
-            "maxLength": 24000,
-            "description": "独立专题综述正文（倡导 1500–8000 字，内核宽松熔断 24000 字；纯客观测绘，严禁下达路线指令）。",
+            "minLength": 10,
+            "description": "独立专题综述正文（倡导 1500–8000 字；纯客观测绘，严禁下达路线指令）。",
         },
         "cited_entry_ids": {"description": "正文引用的在役 L3 / L2 / R### / SURVEY-### 条目编号列表。"},
         "conference_id": {"description": "可选：关联的研讨会 ID，自动写回 wave_conferences.linked_survey_id。"},
@@ -339,15 +337,17 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "node_takeaways": {"description": "按参会 node_id 映射的关键学术反馈。"},
         "actions": {
             "description": (
-                "《研讨会公报》第三段 9 类标准组合治理动作数组（每项用 type 指定动作类型）："
+                "《研讨会公报》第三段 11 类正交组合治理动作数组（每项用 type 指定动作类型）："
                 "SET_TREE_SLOTS(family_id, slot_quota) | "
                 "PRUNE_BRANCH_TIP(node_id, reason, cancel_gap_ids?) | "
                 "ARCHIVE_FAMILY(family_id, reason, salvage_audit?, salvage_node_ids?) | "
                 "OPEN_NEW_TREE(mechanism_signature, orthogonal_contrast, slot_quota?, seed_goal_md?, requires?) | "
                 "SPAWN_SYNTHESIS(primary_node_id, secondary_node_id, synthesis_goal_md, borrowed_slot_from?, target_family_id?, slot_quota?, requires?) | "
-                "DISCRIMINATOR(description, target_node_ids?, instrument_id?) | "
+                "MANAGE_FRONTIER_POOL(op='DROP'|'REPRIORITIZE'|'SEED', lead_id|lead_ids|family_id, priority?, goal_md?, lead_kind?, anchor_node_id?, clean_slate?) | "
+                "RESOLVE_HOLIDAY_BETS(node_id, resolution='PROMOTE_TO_LEAD'|'DISMISSED', target_family_id?, priority?, goal_md?, reason?；亦支持批量 items) | "
                 "MANAGE_LEMMA_GAP(op='CREATE'|'PROMOTE_LOAD_BEARING'|'DEMOTE_NON_BLOCKING'|'CANCEL', gap_id|gap_ids 或 CREATE 时 formal_statement_md + gap_tier) | "
-                "CONVERGE_SUBPROBLEM(mode, summary_md, composite_entry_ids?) | "
+                "DISCRIMINATOR(description, target_node_ids?, instrument_id?) | "
+                "CONVERGE_SUBPROBLEM(mode, summary_md, composite_entry_ids?；触发强制 PENDING_HUMAN_APPROVAL 等人类批复) | "
                 "PAUSE_FOR_HUMAN(reason，AUTOPILOT 下禁用)。"
             ),
             "items": {
@@ -367,14 +367,35 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
                     "primary_node_id": {"type": "string"},
                     "secondary_node_id": {"type": "string"},
                     "synthesis_goal_md": {"type": "string"},
-                    "target_family_id": {"type": "string", "description": "SPAWN_SYNTHESIS 可选目标合体学派 ID。"},
+                    "target_family_id": {"type": "string", "description": "SPAWN_SYNTHESIS 或 RESOLVE_HOLIDAY_BETS 目标学派 ID。"},
                     "borrowed_slot_from": {"type": "string", "description": "SPAWN_SYNTHESIS 借调槽位的休耕母树 family_id（合体失败可原路退槽）。"},
                     "requires": {"type": "array", "items": {"type": "string"}, "description": "前置条件数组（仅允许 L3-### 或 OBS:<instrument_id>:PASS）。"},
                     "op": {
                         "type": "string",
-                        "enum": ["CREATE", "PROMOTE_LOAD_BEARING", "DEMOTE_NON_BLOCKING", "CANCEL"],
-                        "description": "MANAGE_LEMMA_GAP 必填子操作类型。",
+                        "enum": [
+                            "CREATE",
+                            "PROMOTE_LOAD_BEARING",
+                            "DEMOTE_NON_BLOCKING",
+                            "CANCEL",
+                            "DROP",
+                            "REPRIORITIZE",
+                            "SEED",
+                            "PROMOTE_TO_LEAD",
+                            "DISMISSED",
+                        ],
+                        "description": "子操作枚举：MANAGE_LEMMA_GAP(CREATE/PROMOTE_LOAD_BEARING/DEMOTE_NON_BLOCKING/CANCEL) | MANAGE_FRONTIER_POOL(DROP/REPRIORITIZE/SEED) | RESOLVE_HOLIDAY_BETS(PROMOTE_TO_LEAD/DISMISSED)。",
                     },
+                    "lead_id": {"type": "string", "description": "MANAGE_FRONTIER_POOL(DROP/REPRIORITIZE) 目标单条工单 lead_id。"},
+                    "lead_ids": {"type": "array", "items": {"type": "string"}, "description": "MANAGE_FRONTIER_POOL(DROP/REPRIORITIZE) 批量目标工单 lead_id 数组。"},
+                    "priority": {"type": "integer", "minimum": 1, "maximum": 100, "description": "工单优先级（1–100，大数优先）。"},
+                    "goal_md": {"type": "string", "description": "MANAGE_FRONTIER_POOL(SEED) 或 RESOLVE_HOLIDAY_BETS(PROMOTE_TO_LEAD) 的任务目标描述。"},
+                    "lead_kind": {"type": "string", "enum": sorted(ALLOWED_LEAD_KINDS), "description": "SEED 新工单类型（默认 EXTEND）。"},
+                    "anchor_node_id": {"type": ["string", "null"], "description": "SEED 新工单可选锚定父节点 ID。"},
+                    "clean_slate": {"type": "boolean", "description": "SEED 回溯或重开时是否建议空桌面起步。"},
+                    "bet_node_id": {"type": "string", "description": "RESOLVE_HOLIDAY_BETS 兼容别名（推荐直接填 node_id）。"},
+                    "resolution": {"type": "string", "enum": ["PROMOTE_TO_LEAD", "DISMISSED"], "description": "RESOLVE_HOLIDAY_BETS 裁决结论（PROMOTE_TO_LEAD | DISMISSED）。"},
+                    "outcome": {"type": "string", "enum": ["PROMOTE_TO_LEAD", "DISMISSED"], "description": "RESOLVE_HOLIDAY_BETS 兼容别名（推荐填 resolution）。"},
+                    "items": {"type": "array", "items": {"type": "object"}, "description": "RESOLVE_HOLIDAY_BETS 可选批量裁决数组。"},
                     "gap_id": {"type": "string", "description": "MANAGE_LEMMA_GAP(PROMOTE/DEMOTE/CANCEL) 目标单条悬赏 ID（如 gap_005）。"},
                     "gap_ids": {
                         "type": "array",
@@ -405,12 +426,15 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         },
     },
     "submit_holiday_bet": {
-        "anomaly_or_analogy_md": {"minLength": 30, "maxLength": 600, "description": "观察到的反常现象或跨领域隐喻。"},
-        "testable_hypothesis_md": {"minLength": 30, "maxLength": 500, "description": "可证伪的新科学假说。"},
-        "falsification_experiment_md": {"minLength": 30, "maxLength": 500, "description": "最小证伪判别实验方案。"},
+        "anomaly_or_analogy_md": {"minLength": 10, "description": "观察到的反常现象或跨领域隐喻（倡导 <=600 字）。"},
+        "testable_hypothesis_md": {"minLength": 10, "description": "可证伪的新科学假说（倡导 <=500 字）。"},
+        "falsification_experiment_md": {"minLength": 10, "description": "最小证伪判别实验方案（倡导 <=500 字）。"},
+    },
+    "get_works_engineering_queue": {
+        "ticket_id": {"description": "可选：传入具体工单编号（如 tkt_xxx）直查该工单完整无截断描述与关联冻结快照路径；留空返回轻索引列表。"},
     },
     "upgrade_instrument_with_calibration": {
-        "resolved_ticket_ids": {"description": "本次升版明确修复的 OPEN 工单编号（STAGE2_EVOLVE 健康主仪器升版须绑真实故障或漏洞工单）。"},
+        "resolved_ticket_ids": {"description": "本次升版明确修复的 OPEN 工单编号（STAGE2_EVOLVE 下仅对健康 BENCHMARK_GATE 官方基准尺升版须绑真实故障或漏洞工单）。"},
         "upgrade_summary_md": {"description": "修复与校准回归说明。"},
     },
     "get_triage_manuscript_and_peers": {
@@ -460,8 +484,8 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "revision_requests": {
             "minItems": 1,
             "maxItems": 3,
-            "items": {"type": "string", "maxLength": 1000},
-            "description": "NEEDS_CRITICAL_FIX 时必填（硬限 1–3 条致命硬伤，每条倡导 <=300 字、宽松熔断 1000 字）。",
+            "items": {"type": "string"},
+            "description": "NEEDS_CRITICAL_FIX 时必填（1–3 条致命硬伤，每条倡导 <=300 字）。",
         },
         "reviewer_comment_md": {"description": "公开审稿评语（入 CORE L3 固化为 PEER_REVIEW.md；VERIFIED_IN_TREE 回写源节点 verifier_receipt_md）。"},
         "confirmed_citations": {"description": "可选：经脱敏查阅中央馆藏/外藏核实成立的引用 ID（如 L3-### / R###），留空则自动承接原稿实存引用；严禁填入实验观测编号 Obs-###。"},
@@ -475,6 +499,8 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         },
     },
     "propose_salvaged_lemma": {
+        "source_review_id": {"description": "Stage 2 双盲审稿官推荐必填：当前盲审单号 review_id（服务端安全反查绑定节点与冻结快照，回执绝不回显 source_node_id）。"},
+        "source_node_id": {"description": "可选兼容：归档死树离线打捞时传源节点 ID（与 source_review_id 二选一）。"},
         "self_contained_proof_md": {"minLength": 20, "description": "自包含局部引理命题与严密证明/验证正文。"},
         "scope_notes_md": {"description": "精确适用前提与边界条件说明。"},
     },

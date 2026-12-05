@@ -36,25 +36,49 @@ def _compact_one_line(text: Any, max_chars: int) -> str:
 
 
 def extract_capsule_api_one_liner(capsule_api_md: Any, max_chars: int = 84) -> str:
-    """从 CAPSULE_API.md 提取首句最具信息量的可复用模块能力摘要，供第一层书目直呈。"""
+    """从 CAPSULE_API.md 提取真正可调用的模块/函数签名或接口入口，跳过“节点/一句话/学派”等背景元信息行。"""
     raw = str(capsule_api_md or "").strip()
     if not raw:
         return ""
-    fallback = ""
+    import re as _re
+
+    meta_skip_re = _re.compile(
+        r"^(?:节点|一句话|学派|子题|口径|模拟器|证据级|时间|日期|状态|作者|版本|CAPSULE_API)\b",
+        _re.IGNORECASE,
+    )
+    code_sig_re = _re.compile(
+        r"(?:^\s*(?:def|class|async\s+def)\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\([^)]*\)|^\s*from\s+[a-zA-Z0-9_.]+\s+import\s+.+|`[a-zA-Z0-9_./-]+\.py(?:::[a-zA-Z0-9_]+)?`|[a-zA-Z_][a-zA-Z0-9_]*\([^()]{0,60}\))"
+    )
+
+    sig_candidates: list[str] = []
+    prose_candidates: list[str] = []
+    fallback_heading = ""
     for line in raw.splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith("```"):
+        if not stripped or stripped.startswith("```") or stripped.startswith("---"):
             continue
         is_heading = stripped.startswith("#")
-        clean = stripped.lstrip("#*- >").strip()
-        if len(clean) < 6:
+        clean = stripped.lstrip("#*- >").replace("**", "").strip()
+        if len(clean) < 4:
             continue
         if is_heading:
-            if not fallback:
-                fallback = clean
+            if not fallback_heading and not clean.upper().startswith("CAPSULE_API"):
+                fallback_heading = clean
             continue
-        return _compact_one_line(clean, max_chars)
-    return _compact_one_line(fallback or raw, max_chars)
+        m_sig = code_sig_re.search(clean)
+        if m_sig and not meta_skip_re.match(clean):
+            sig_candidates.append(clean)
+            if len(sig_candidates) >= 2:
+                break
+            continue
+        if not meta_skip_re.match(clean) and len(clean) >= 8:
+            prose_candidates.append(clean)
+
+    if sig_candidates:
+        return _compact_one_line("; ".join(sig_candidates), max_chars)
+    if prose_candidates:
+        return _compact_one_line(prose_candidates[0], max_chars)
+    return _compact_one_line(fallback_heading or raw, max_chars)
 
 
 def build_external_r_coverage_matrix(conn: sqlite3.Connection, question_id: str) -> list[dict[str, Any]]:
@@ -129,7 +153,7 @@ def build_chronicler_compact_snapshot(
     question_id: str = "ALL",
     conference_id: str | None = None,
 ) -> dict[str, Any]:
-    """构建严格无截断、单次 <18KB 的编年史官增量综述快照（详情按需走 read_chronicler_items 分批精读）。"""
+    """构建单次 <28KB 的编年史官增量综述快照（绝不截断 question_goal_md；详情按需走 read_chronicler_items 分批精读）。"""
     from .wave_board_reader import build_posts_index
 
     qf = str(question_id or "ALL").strip()
@@ -141,9 +165,9 @@ def build_chronicler_compact_snapshot(
     if qf.upper() != "ALL":
         srow = conn.execute("SELECT question_goal_md FROM subproblem_runtime_state WHERE question_id = ?", (qf,)).fetchone()
         if srow and str(srow["question_goal_md"] or "").strip():
-            sub_goal = str(srow["question_goal_md"]).strip()[:1200]
+            sub_goal = str(srow["question_goal_md"]).strip()
     if not sub_goal and p0:
-        sub_goal = str(p0["goal_and_completion_md"] or "").strip()[: (600 if qf.upper() == "ALL" else 1200)]
+        sub_goal = str(p0["goal_and_completion_md"] or "").strip()
 
     latest_map_row = (
         conn.execute(
@@ -331,31 +355,29 @@ def build_chronicler_compact_snapshot(
         "open_lemma_gaps": open_gaps,
         "latest_conference": conf_summary,
     }
-    # 生产大库硬预算保护（严格 < 18 KB，绝不逼近 50 KB 截断线）
-    budget_bytes = 17400
+    # v0.4.3-alpha.4 生产大库预算保护（< 28 KB，远低于 50 KB Spill 红线，永久禁止截断 question_goal_md）
+    budget_bytes = 28000
     def _sz(obj: dict[str, Any]) -> int:
         return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
     if _sz(snap) > budget_bytes and isinstance(snap.get("previous_survey"), dict):
         prev_md = str(snap["previous_survey"].get("archive_map_md") or "")
-        if len(prev_md) > 1200:
+        if len(prev_md) > 1600:
             snap["previous_survey"] = {
                 **snap["previous_survey"],
-                "archive_map_md": prev_md[:1000] + "\n…[已节略以守 18KB 快照预算；旧综述仍完整存库]…\n" + prev_md[-200:],
+                "archive_map_md": prev_md[:1200] + "\n…[旧综述已节略以守 28KB 快照预算；如需完整全文请调 read_chronicler_items(kind='SURVEY')]…\n" + prev_md[-300:],
                 "truncated_in_snapshot": True,
             }
-    if _sz(snap) > budget_bytes and len(snap["question_goal_md"]) > 400:
-        snap["question_goal_md"] = snap["question_goal_md"][:400] + "…"
     if _sz(snap) > budget_bytes and isinstance(snap.get("latest_conference"), dict):
-        snap["latest_conference"]["posts_index"] = snap["latest_conference"]["posts_index"][-6:]
+        snap["latest_conference"]["posts_index"] = snap["latest_conference"]["posts_index"][-8:]
     if _sz(snap) > budget_bytes:
         snap["full_compact_index"]["superseded_l3"] = [x["entry_id"] for x in superseded_index]
     if _sz(snap) > budget_bytes:
         for item in snap["full_compact_index"]["core_l3"]:
             item.pop("api", None)
-            item["title"] = _compact_one_line(item.get("title"), 24)
+            item["title"] = _compact_one_line(item.get("title"), 48)
         for item in snap["full_compact_index"]["l2_failures"]:
-            item["title"] = _compact_one_line(item.get("title"), 24)
+            item["title"] = _compact_one_line(item.get("title"), 48)
     return snap
 
 
@@ -606,7 +628,7 @@ def render_library_overview_md_v042(overview: dict[str, Any], *, max_bytes: int 
         if surveys_menu or scope_u == "SURVEYS":
             lines.extend([
                 "",
-                f"## 专题综述书架 [SURVEY-###]（展示 {len(surveys_menu)}/{surveys_total} · 按需调 `get_library_entry(\"SURVEY-###\")` 精读全文）",
+                f"## 专题综述书架 [SURVEY-###]（展示 {len(surveys_menu)}/{surveys_total} · 调 `get_library_entry(\"SURVEY-###\")` 按需检出阅读）",
             ])
             for sv in surveys_menu:
                 skind = "按需专题" if sv.get("survey_kind") == "ON_DEMAND_TOPIC" else "会后汇流"
@@ -631,7 +653,7 @@ def render_library_overview_md_v042(overview: dict[str, Any], *, max_bytes: int 
         shown_l3 = core_l3 if l3_cap is None else core_l3[:l3_cap]
         if scope_u in ("ALL", "INTERNAL_L3"):
             sup_hint = f"已展开含 SUPERSEDED {sup_cnt} 篇" if include_sup else f"已折叠 SUPERSEDED {sup_cnt} 篇"
-            lines.extend(["", f"## 典藏突破架 [L3]（展示 {len(shown_l3)}/{l3_total} · {sup_hint} · 挂载胶囊传 `mount_to_worktree=True`）"])
+            lines.extend(["", f"## 典藏突破架 [L3]（展示 {len(shown_l3)}/{l3_total} · {sup_hint} · 调 `get_library_entry(\"L3-###\")` 检出整颗胶囊）"])
             if shown_l3:
                 def _fmt_l3_line(c: dict[str, Any]) -> str:
                     tags = [

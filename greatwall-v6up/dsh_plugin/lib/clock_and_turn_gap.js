@@ -109,6 +109,39 @@ export function sampleAgentContextPressure(ctx, agent, defaultWindow = 360_000) 
   return { pressureTokens, contextWindow, source }
 }
 
+/** 测量内存中或历史落盘会话的当前上下文占用比例（0..1），供研讨会 78% 伴随上下文保护阀使用。 */
+export async function measureSessionContextPct(ctx, liveSessions, sessionId, defaultWindow = 360_000) {
+  const sid = String(sessionId || '').trim()
+  if (!sid) return 0
+  const effDefault = Math.max(1, Number(defaultWindow || 360_000))
+  const live = liveSessions?.get?.(sid)
+  if (live?.handle?.agent) {
+    const s = sampleAgentContextPressure(ctx, live.handle.agent, effDefault)
+    if (s.pressureTokens > 0) return Math.min(1, s.pressureTokens / Math.max(1, s.contextWindow || effDefault))
+  }
+  try {
+    const sess = ctx?.sessions?.get?.(sid)
+    let events = typeof sess?.snapshotEvents === 'function' ? sess.snapshotEvents() : null
+    if (!Array.isArray(events) && typeof ctx?.sessionQuery?.listEvents === 'function') {
+      events = await ctx.sessionQuery.listEvents(sid)
+    }
+    if (Array.isArray(events)) {
+      for (let i = events.length - 1; i >= 0; i--) {
+        const d = events[i]?.data || events[i]?.payload || {}
+        const tok = Number(
+          d?.projectedTokens ?? d?.pressureTokens ?? d?.usage?.inputTokens ?? d?.usage?.promptTokens ?? d?.inputTokens ?? 0,
+        )
+        if (Number.isFinite(tok) && tok > 0) {
+          const win = Number(d?.contextWindow || 0)
+          const effWin = win > 0 ? Math.min(effDefault, win) : effDefault
+          return Math.min(1, tok / Math.max(1, effWin))
+        }
+      }
+    }
+  } catch {}
+  return 0
+}
+
 /**
  * 纯函数计算当前上下文水位触发器（无 `evalCount >= 1` 限制）。
  * 默认水位来自模块级配置（`configureClockThresholds`），所有调用处显式透传 ref/handoff 配置。
@@ -196,6 +229,8 @@ export function installLiveClockObservers({
   reflectPct = clockThresholds.reflectPct,
   handoffPct = clockThresholds.handoffPct,
   onNativeThresholdHit,
+  isReadonlyPhase = null,
+  getReadonlyPhase = null,
 }) {
   if (role !== 'explorer' || !nodeId || !bridge) {
     return () => {}
@@ -234,6 +269,11 @@ export function installLiveClockObservers({
         onNativeThresholdHit?.({ trigger: 'NODE_TERMINATED', nodeStatus, sourceHook })
       }
       return
+    }
+    // v0.4.3-alpha.4 蚁穴 #2 根治：只读回合（37% 问诊应答 / 62% 夜科学 / 85% 只读遗嘱 / 归档）属于宿主持有的受控子状态，
+    // 仅允许同步最新压力水位与检测 NODE_TERMINATED，严禁再向当前只读回合发射时钟 cancel 中断！
+    if (typeof isReadonlyPhase === 'function' && isReadonlyPhase()) {
+      return rowData
     }
     const isReviseSlot = nodeStatus === 'ACTIVE_REVISING'
     const unlocked = isReviseSlot || Boolean(rowData.first_reflection_unlocked)
@@ -280,6 +320,10 @@ export function installLiveClockObservers({
   try {
     const dStep = agentCtx.on('agent/pre-step', async (_payload, next) => {
       const node = await checkAndSync('agent/pre-step', { force: true })
+      const roPhase = typeof getReadonlyPhase === 'function' ? String(getReadonlyPhase() || '') : ''
+      if (roPhase === 'HANDOFF_SEAL') {
+        return next()
+      }
       // B-07：温和退场四前缀一律放行，让探索者先完成只读亲笔总结再进入 HANDOFF_SEAL 封存；
       // 仅对真正的宿主暂停 / 缩编收尾态才拒绝新回合（DRAIN_AFTER_TURN 非温和退场）。
       if (node?.control_state === 'DRAIN_AFTER_TURN' && !isGentleExitReason(node.pending_handoff_reason)) {

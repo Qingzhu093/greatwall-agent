@@ -288,10 +288,8 @@ def tool_submit_stage2_verify_verdict(
             if len(item_txt) > _REVISION_ITEM_HARD_CHARS:
                 raise FailClosedError(
                     ERR_INVALID_INPUT,
-                    f"revision_requests[{idx - 1}] 长度 {len(item_txt)} 超出硬上限 {_REVISION_ITEM_HARD_CHARS} 字，请凝练直指核心硬伤",
+                    f"revision_requests[{idx - 1}] 内容过长（倡导 <= {_REVISION_ITEM_SOFT_CHARS} 字），请精简聚焦后重提交",
                 )
-            if len(item_txt) > _REVISION_ITEM_SOFT_CHARS:
-                soft_warnings.append(f"revision_requests[{idx - 1}] 为 {len(item_txt)} 字（略超倡导值 {_REVISION_ITEM_SOFT_CHARS} 字，已弹性放行）")
     elif vv == "REFUTED":
         if not (1 <= rigor_score <= 4):
             raise FailClosedError(ERR_INVALID_INPUT, f"REFUTED 要求 rigor_score ∈ [1, 4]（实收 {rigor_score}）")
@@ -317,11 +315,12 @@ def tool_submit_stage2_verify_verdict(
             "narrowed_scope_still_substantive": bool(narrowed_scope_still_substantive),
             "ledger_items": ledger_items,
             "salvage_assessment_md": clean_salvage,
+            "reviewer_comment_md": str(reviewer_comment_md or "").strip(),
         },
         ensure_ascii=False,
     )
 
-    return merge_stage1_and_stage2_verdict(
+    res = merge_stage1_and_stage2_verdict(
         conn,
         rev=rev,
         session_id=session_id,
@@ -352,33 +351,78 @@ def tool_submit_stage2_verify_verdict(
         soft_warnings=soft_warnings,
         now=now,
     )
+    # 审稿落盘后复查是否满足全树休耕自然开会条件（防止最后一张稿件审完后无节点永不开会）
+    from .control_plane.wave_engine import check_and_open_wave_conference
+
+    check_and_open_wave_conference(conn, question_id=str(rev["question_id"]))
+    return res
 
 
 def tool_propose_salvaged_lemma(
     conn: sqlite3.Connection,
     caller_role: str,
     session_id: str,
-    source_node_id: str,
     question_id: str,
     title: str,
     abstract_md: str,
     self_contained_proof_md: str,
+    source_node_id: str = "",
+    source_review_id: str = "",
     scope_notes_md: str = "",
     bound_obs_ids: list[str] | None = None,
     column_a_self_contained_proof_md: str | None = None,
     column_b_scope_notes_md: str | None = None,
 ) -> dict[str, Any]:
-    """沉船引理打捞：提取独立严密局部引理新建标准 STAGE1_TRIAGE 审稿单（零特例，走完整查重与异会话复验）。"""
+    """沉船引理打捞：提取独立严密局部引理新建标准 STAGE1_TRIAGE 审稿单（支持 Stage 2 凭 source_review_id 零破盲反查，走完整查重与异会话复验）。"""
     enforce_role_tool_permission(conn, caller_role, "propose_salvaged_lemma", session_id=session_id)
-    node = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (source_node_id,)).fetchone()
+    src_rid = str(source_review_id or "").strip()
+    src_nid = str(source_node_id or "").strip()
+    if not src_rid and not src_nid:
+        raise FailClosedError(
+            ERR_INVALID_INPUT,
+            "propose_salvaged_lemma 必须提供 source_review_id（Stage 2 双盲审稿官请直接传当前 review_id）或 source_node_id（归档节点离线打捞）之一",
+        )
+
+    parent_rev: sqlite3.Row | None = None
+    via_blind_review = False
+    if src_rid:
+        parent_rev = conn.execute("SELECT * FROM review_queue WHERE review_id = ?", (src_rid,)).fetchone()
+        if parent_rev is None:
+            raise FailClosedError(ERR_NOT_FOUND, f"母审稿单 {src_rid!r} 不存在")
+        if str(parent_rev["question_id"]) != str(question_id):
+            raise FailClosedError(ERR_INVALID_INPUT, f"question_id 与母审稿单不匹配 ({question_id!r} != {parent_rev['question_id']!r})")
+        if str(parent_rev["source_type"] or "") == "COMPOSITE_FULL_GOAL":
+            raise FailClosedError(
+                ERR_LOCKED,
+                f"AUDITOR_SALVAGE_FORBIDDEN: 终局组合核验单 {src_rid!r}（COMPOSITE_FULL_GOAL）无单一源节点，不支持沉船引理打捞！",
+            )
+        p_status = str(parent_rev["review_status"] or "")
+        if p_status not in ("STAGE2_BLIND_VERIFY", "CLOSED_REFUTED"):
+            raise FailClosedError(
+                ERR_LOCKED,
+                f"AUDITOR_SALVAGE_FORBIDDEN: 母审稿单 {src_rid!r} 当前状态为 {p_status!r}，仅允许对 STAGE2_BLIND_VERIFY 或 CLOSED_REFUTED 稿件发起沉船打捞！",
+            )
+        resolved_nid = str(parent_rev["source_node_id"] or "").strip()
+        if not resolved_nid:
+            raise FailClosedError(ERR_NOT_FOUND, f"母审稿单 {src_rid!r} 未绑定有效源节点")
+        _require_non_self_review(session_id, str(parent_rev["proposer_session_id"] or ""), conn=conn, source_node_id=resolved_nid)
+        if src_nid and src_nid != resolved_nid:
+            raise FailClosedError(ERR_INVALID_INPUT, "source_review_id 与 source_node_id 不一致（Stage 2 双盲审请只传 source_review_id）")
+        src_nid = resolved_nid
+        via_blind_review = True
+
+    node = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (src_nid,)).fetchone()
     if node is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"源节点 {source_node_id!r} 不存在")
+        raise FailClosedError(ERR_NOT_FOUND, f"源节点 {src_nid!r} 不存在")
     if str(node["question_id"]) != str(question_id):
         raise FailClosedError(ERR_INVALID_INPUT, f"question_id 与源节点不匹配 ({question_id!r} != {node['question_id']!r})")
-    if str(node["node_status"]) in ("ACTIVE_REVISING", "EXPLORING", "PENDING_REVIEW"):
+    if via_blind_review:
+        if str(node["node_status"]) == "ACTIVE_REVISING":
+            raise FailClosedError(ERR_LOCKED, "AUDITOR_SALVAGE_FORBIDDEN: 关联源节点正在退修返工中，严禁并发打捞！")
+    elif str(node["node_status"]) in ("ACTIVE_REVISING", "EXPLORING", "PENDING_REVIEW"):
         raise FailClosedError(
             ERR_LOCKED,
-            f"AUDITOR_SALVAGE_FORBIDDEN: 源节点 {source_node_id!r} 当前处于 {node['node_status']}，严禁打捞在研或返工中分支！",
+            f"AUDITOR_SALVAGE_FORBIDDEN: 源节点 {src_nid!r} 当前处于 {node['node_status']}，严禁打捞在研或返工中分支！",
         )
 
     proof = str(self_contained_proof_md or column_a_self_contained_proof_md or "").strip()
@@ -393,8 +437,12 @@ def tool_propose_salvaged_lemma(
     if len(clean_abs) < 40:
         raise FailClosedError(ERR_INVALID_INPUT, "打捞引理须提供 >=40 字独立摘要 abstract_md")
 
+    # 优先继承母审稿单送审时的冻结快照与入口，避免读取源节点后续可能变动的快照
+    eff_art_rel = (parent_rev["artifact_rel_path"] if (parent_rev is not None and parent_rev["artifact_rel_path"]) else node["candidate_rel_path"])
+    eff_snap_abs = (parent_rev["artifact_snapshot_abs_path"] if (parent_rev is not None and parent_rev["artifact_snapshot_abs_path"]) else node["retained_snapshot_abs_path"])
+    node_spec = int((parent_rev["spec_revision"] if parent_rev is not None else node["spec_revision"]) or 0)
+
     rev_id = next_prefixed_id(conn, "review_queue", "review_id", "rev_")
-    node_spec = int(node["spec_revision"] or 0)
     now = utc_now_iso()
     with rw_immediate_tx(conn):
         conn.execute(
@@ -409,25 +457,38 @@ def tool_propose_salvaged_lemma(
             (
                 rev_id,
                 question_id,
-                source_node_id,
+                src_nid,
                 str(session_id or f"auditor_{uuid.uuid4().hex[:6]}"),
                 title.strip(),
                 node_spec,
                 proof,
                 f"摘要：{clean_abs}\n\n适用范围：{scope_notes or '（见正文）'}",
                 json.dumps(clean_obs, ensure_ascii=False),
-                node["candidate_rel_path"],
-                node["retained_snapshot_abs_path"],
+                eff_art_rel,
+                eff_snap_abs,
                 rev_id,
                 now,
                 now,
             ),
         )
 
+    # 防破盲底线：走 source_review_id 双盲通道时，回执绝不回显 source_node_id！
+    receipt_data: dict[str, Any] = {
+        "created_review_id": rev_id,
+        "review_status": "STAGE1_TRIAGE",
+    }
+    if via_blind_review:
+        receipt_data["source_review_id"] = src_rid
+    else:
+        receipt_data["source_node_id"] = src_nid
+
     return build_tool_receipt(
         conn=conn,
         tool_name="propose_salvaged_lemma",
         question_id=question_id,
-        next_step_guidance=f"沉船遗产引理已建标准审稿单 {rev_id}（STAGE1_TRIAGE），将由独立异会话经编辑部查重与盲化红队复验后入馆。",
-        data={"created_review_id": rev_id, "source_node_id": source_node_id, "review_status": "STAGE1_TRIAGE"},
+        next_step_guidance=(
+            f"沉船遗产引理已建标准审稿单 {rev_id}（STAGE1_TRIAGE，双盲脱敏已保持），"
+            "将由独立异会话经编辑部查重与盲化红队复验后入馆；请继续提交本单的 submit_stage2_verify_verdict 终裁并在 salvage_assessment_md 中写明已打捞单号。"
+        ),
+        data=receipt_data,
     )

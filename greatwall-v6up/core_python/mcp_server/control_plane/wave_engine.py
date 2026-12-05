@@ -1,8 +1,10 @@
-"""脉冲研讨会引擎（v0.3.3）：硬账本三大件 -> 自由挂帖/跟帖 -> 主持人动态追辩 -> 三段式《研讨会公报》落地。
+"""双大区真自由脉冲研讨会引擎（v0.4.3-alpha.5）：极简三卡硬账本 -> 学术区 × 算力区自由交锋 -> 11 类正交动作《研讨会公报》落地。
 
-核心状态机（彻底取消旧 `SURVEY_REFRESHING` 中场综述拍）：
-- 参会最前线已封存末端 `>= 2`：`ROUND_1_OPEN_POSTS` -> `ROUND_2_PEER_REPLIES` -> `CHAIR_MODERATION`
-  -> (`FOLLOWUP_DEBATE` <-> `CHAIR_MODERATION`, 至多 3 轮定向追辩) -> `ADJUDICATING` -> (`PENDING_HUMAN_APPROVAL` ->) `COMPLETED`；
+核心状态机：
+- 参会最前线已封存末端 `>= 2`：
+  - 学术区（ACADEMIC）：`ROUND_1_OPEN_POSTS`（盲发）-> `FREE_DISCUSSION`（R2 强制全员；R3+ 免陪跑 + 反驳唤醒）-> `CHAIR_MODERATION` <-> `FOLLOWUP_DEBATE`（<=2 轮）-> `ADVANCE_TO_PORTFOLIO`；
+  - 算力区（PORTFOLIO）：`PORTFOLIO_DISCUSSION`（P1 盲发 + P2 强制全员；P3+ 同构免陪跑 + 反驳唤醒）-> `PORTFOLIO_MODERATION` <-> `PORTFOLIO_FOLLOWUP`（<=1 轮）-> `CONVERGE_TO_COMMUNIQUE`；
+  - 终局裁决：`ADJUDICATING` -> (`PENDING_HUMAN_APPROVAL` ->) `COMPLETED`（凡含 `CONVERGE_SUBPROBLEM` 无论是否 `AUTOPILOT` 一律挂起待人类 PI 审批）；
 - 参会最前线已封存末端 `< 2`（含 0 末端冷启动）：直接跳过自由讨论进入 `ADJUDICATING` 签发公报！
 - 会议 `COMPLETED` 解除开会锁后，立即调用 `reconcile_tree_frontier_spawns` 按最新 `slot_quota` 原子点火新树/合体树与空槽前沿！
 """
@@ -31,6 +33,15 @@ from .proposals import create_control_proposal
 from .snapshot_queries import fetch_streetlight_warning_questions
 from .subproblem_locks import evaluate_subproblem_locks
 from .tree_frontier import reconcile_tree_frontier_spawns
+from .wave_board_state import (
+    ACADEMIC_AGENDA_QUESTIONS,
+    PORTFOLIO_AGENDA_QUESTIONS,
+    advance_board_after_statement,
+    fallow_already_met_without_new_progress,
+    has_pending_review_or_revise_pipeline,
+    init_conference_board_state,
+    validate_statement_admission,
+)
 from .wave_verdict_actions import (
     PreparedBranch,
     _action_kind,
@@ -41,9 +52,9 @@ from .wave_verdict_actions import (
 
 
 _WORKSHOP_QUESTIONS = (
-    "底层科学机制与实质认知增量：各学派分支相比前代确立了哪些新定理、构造或因果事实，阻挡进展的核心理论/机制瓶颈与精确失效范围是什么？",
-    "反吸引子自省与群体共享盲点：哪些分支已滑入低价值局部吸引子（机械微调、换皮变体、元工作内卷）或陷入隐性同构与共享未证假设？",
-    "延迟交叉授粉与算力组合治理：哪些成熟路线具备互补嫁接或最小判别实验条件，哪些停滞/冗余分支应剪枝或休耕让槽，是否应开辟新正交学派或评估结题/饱和止盈？",
+    "核心推进与最大破局口：对照原始目标，各学派本波确立了哪些扎实机制推进或精确边界，当前卡住全局的最大瓶颈与最高杠杆破局方向在哪里？",
+    "共享盲点与路线多样性：各活跃路线是否守住立树正交基因，共同体是否共享未检验的隐含前提，或滑入“严谨却不推进原题”的局部微调与元审计内卷？",
+    "宏观排兵布阵与原题收敛评估：下一波应重押或开辟哪些正交方向、休耕/精简哪些低收益分支与池子，以及对照原题判据是否已具备提交人类 PI 终批的收敛条件？",
 )
 
 
@@ -94,13 +105,14 @@ def check_and_open_wave_conference(
     cfg = load_runtime_config()
     mult = int(cfg.get("wave_conference_branch_multiplier", 2))
     min_nodes = int(cfg.get("wave_conference_min_completed_nodes", 2))
-    raw_rounds = cfg.get("wave_conference_discussion_rounds", 3) if discussion_rounds is None else discussion_rounds
+    default_sec_rounds = int(cfg.get("wave_section_max_rounds", 10) or 10)
+    raw_rounds = default_sec_rounds if discussion_rounds is None else discussion_rounds
     try:
         max_rounds = int(raw_rounds)
     except (TypeError, ValueError) as exc:
-        raise FailClosedError(ERR_INVALID_INPUT, f"discussion_rounds 须为 2–5 的整数，实收 {raw_rounds!r}") from exc
-    if not 2 <= max_rounds <= 5:
-        raise FailClosedError(ERR_INVALID_INPUT, f"discussion_rounds 须在 2–5 轮之间，实收 {max_rounds}")
+        raise FailClosedError(ERR_INVALID_INPUT, f"discussion_rounds 须为 2–16 的整数，实收 {raw_rounds!r}") from exc
+    if not 2 <= max_rounds <= 16:
+        raise FailClosedError(ERR_INVALID_INPUT, f"discussion_rounds 须在 2–16 轮之间，实收 {max_rounds}")
 
     slot_sum = int(
         conn.execute(
@@ -114,10 +126,18 @@ def check_and_open_wave_conference(
     effective_slots = max(slot_sum, active_node_cnt)
     threshold = max(min_nodes, effective_slots * max(1, mult))
     completed_since = int(qrow["completed_nodes_since_last_conference"] or 0)
-    if not force and completed_since < threshold:
-        return None
-
     participants = _collect_sealed_conference_participants(conn, qid)
+    # 若该子题所有活跃树均已自然挖空休耕（sum(slot_quota)==0 且在跑主线==0）、在途审稿与退修短槽均已落盘且已有已封存前线代表，
+    # 视为本波探索自然交卷，直接按正常研讨会流程建会（归档/转进/结题全归共同体裁决）
+    all_fallow_natural_close = (
+        slot_sum == 0
+        and active_node_cnt == 0
+        and len(participants) >= 1
+        and not has_pending_review_or_revise_pipeline(conn, qid)
+        and not fallow_already_met_without_new_progress(conn, qid)
+    )
+    if not force and completed_since < threshold and not all_fallow_natural_close:
+        return None
     init_status = "ROUND_1_OPEN_POSTS" if len(participants) >= 2 else "ADJUDICATING"
     max_seq_row = conn.execute(
         "SELECT COALESCE(MAX(wave_no), 0) AS max_no FROM wave_conferences WHERE question_id = ?",
@@ -131,21 +151,19 @@ def check_and_open_wave_conference(
     hard_ledger = build_wave_hard_ledger(conn, qid)
     agenda = {
         "questions": list(_WORKSHOP_QUESTIONS),
+        "academic_agenda": list(ACADEMIC_AGENDA_QUESTIONS),
+        "portfolio_agenda": list(PORTFOLIO_AGENDA_QUESTIONS),
         "human_agenda_md": str(human_agenda_md or "").strip(),
         "discussion_rounds": max_rounds,
+        "section_max_rounds": max_rounds,
+        "triggered_by_all_fallow": bool(all_fallow_natural_close and not force and completed_since < threshold),
         "streetlight_warning": hard_ledger["streetlight_warning"],
         "saturation_signal": hard_ledger["increment_and_saturation_signals"]["saturation_signal"],
     }
-    board_state = {
-        "current_round_no": 1,
-        "max_discussion_rounds": max_rounds,
-        "followup_rounds_used": 0,
-        "posts": [],
-        "pending_followup_targets": [],
-        "responded_followup_targets": [],
-        "focus_topics": [],
-        "moderation_history": [],
-    }
+    board_state = init_conference_board_state(
+        participant_node_ids=[str(p.get("node_id") or "") for p in participants if isinstance(p, dict)],
+        section_max_rounds=max_rounds,
+    )
     init_minutes = (
         ""
         if init_status == "ROUND_1_OPEN_POSTS"
@@ -266,26 +284,17 @@ def append_conference_statement(
     unverified_ideas: list[str] | None = None,
     ready_to_converge: bool = False,
 ) -> dict[str, Any]:
-    """参会末端发言写入共享讨论看板（单帖 <=6000 字），支持 R1 盲发 + R2..Rk 多轮自由交流自然收口。"""
+    """参会末端发言写入双大区共享讨论看板：强制 2 轮全员开麦 -> 第 3 轮起免陪跑静坐与反驳唤醒。"""
     clean_stmt = str(statement_md or "").strip()
     ideas = [norm for raw in (unverified_ideas or []) if (norm := _normalize_unverified_idea(raw))]
     total_chars = len(clean_stmt) + sum(len(x) for x in ideas)
     cfg = load_runtime_config()
     post_soft = int(cfg.get("conference_post_soft_chars", 4000) or 4000)
     post_hard = max(6000, int(cfg.get("conference_post_hard_chars", 12000) or 12000))
-    if len(clean_stmt) < 20 or total_chars > post_hard:
-        raise FailClosedError(
-            ERR_INVALID_INPUT,
-            f"研讨会发言当前 {total_chars} 字，正文至少 20 字、硬上限 {post_hard} 字（倡导 <= {post_soft} 字）",
-        )
-    if type(round_no) is not int or not 1 <= round_no <= 8:
-        raise FailClosedError(ERR_INVALID_INPUT, "研讨会轮次 round_no 须为 1–8 的整数")
-    if speech_act not in ALLOWED_CONFERENCE_SPEECH_ACTS:
-        raise FailClosedError(ERR_INVALID_INPUT, f"非法 speech_act={speech_act!r}")
-    if round_no == 1 and speech_act != "PROPOSE_AND_SELF_AUDIT":
-        raise FailClosedError(ERR_INVALID_INPUT, "第 1 轮首帖须使用 speech_act='PROPOSE_AND_SELF_AUDIT'")
-    if round_no >= 2 and speech_act == "PROPOSE_AND_SELF_AUDIT":
-        raise FailClosedError(ERR_INVALID_INPUT, f"第 {round_no} 轮跟帖/追辩不可使用 PROPOSE_AND_SELF_AUDIT")
+    if len(clean_stmt) < 10:
+        raise FailClosedError(ERR_INVALID_INPUT, f"研讨会发言正文至少 10 字（实收 {len(clean_stmt)} 字）")
+    if total_chars > post_hard:
+        raise FailClosedError(ERR_INVALID_INPUT, f"研讨会发言内容过长（倡导 <= {post_soft} 字），请精简聚焦后重提交")
 
     targets = list(dict.fromkeys(str(x).strip() for x in (target_node_ids or []) if str(x).strip()))
     reply_nos: list[int] = []
@@ -302,8 +311,9 @@ def append_conference_statement(
             raise FailClosedError(ERR_NOT_FOUND, f"脉冲研讨会 {conference_id!r} 不存在")
         cur_status = str(conf["status"])
         participants = json.loads(conf["participant_nodes_json"] or "[]")
+        valid_order = [str(p["node_id"]) for p in participants if isinstance(p, dict) and p.get("node_id")]
         part_by_node = {str(p["node_id"]): p for p in participants if isinstance(p, dict) and p.get("node_id")}
-        valid = set(part_by_node.keys())
+        valid = set(valid_order)
         if node_id not in valid:
             raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 不在本次研讨会参会席中")
 
@@ -313,36 +323,21 @@ def append_conference_statement(
         posts = list(board_state.get("posts") or [])
         ledger = json.loads(conf["critiques_ledger_json"] or "[]")
 
-        # 状态机准入判定（真正消费 agenda.discussion_rounds，支持 FREE_DISCUSSION 多轮自由交流）
-        agenda_obj = json.loads(conf["agenda_json"] or "{}") if "agenda_json" in conf.keys() else {}
-        max_disc_rounds = int(
-            board_state.get("max_discussion_rounds")
-            or (agenda_obj.get("discussion_rounds") if isinstance(agenda_obj, dict) else 0)
-            or 3
+        section, section_round = validate_statement_admission(
+            cur_status=cur_status,
+            round_no=round_no,
+            node_id=node_id,
+            speech_act=speech_act,
+            valid=valid,
+            board_state=board_state,
         )
-        max_disc_rounds = max(2, min(5, max_disc_rounds))
         if cur_status in ("ROUND_1_OPEN_POSTS", "ROUND_1_CRITIQUE"):
-            if round_no != 1:
-                raise FailClosedError(ERR_LOCKED, f"会议当前处于 {cur_status}，仅接受第 1 轮首帖")
             _check_cross_tree_library_read_gate(
                 conn,
                 conf=conf,
                 node_id=node_id,
                 speaker_family_id=str(part_by_node[node_id].get("family_id") or ""),
             )
-        elif cur_status in ("FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
-            expected_free = int(board_state.get("current_round_no") or 2)
-            if round_no != expected_free:
-                raise FailClosedError(ERR_LOCKED, f"会议当前处于自由交流第 {expected_free} 轮（{cur_status}），实收 round_no={round_no}")
-        elif cur_status == "FOLLOWUP_DEBATE":
-            expected_round = int(board_state.get("current_round_no") or (max_disc_rounds + 1))
-            if round_no != expected_round:
-                raise FailClosedError(ERR_LOCKED, f"当前战略质询追辩轮次为 round_no={expected_round}，实收 {round_no}")
-            pending_targets = [str(x) for x in (board_state.get("pending_followup_targets") or [])]
-            if node_id not in pending_targets:
-                raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 未在本轮战略质询点名名单 {pending_targets} 中")
-        else:
-            raise FailClosedError(ERR_LOCKED, f"会议当前状态为 {cur_status}，不接受末端发言")
 
         if set(targets) - (valid - {node_id}):
             raise FailClosedError(ERR_INVALID_INPUT, "研讨会只能点名回应其他参会末端节点")
@@ -351,14 +346,13 @@ def append_conference_statement(
             missing_nos = [n for n in reply_nos if n not in existing_post_nos]
             if missing_nos:
                 raise FailClosedError(ERR_INVALID_INPUT, f"reply_to_post_nos 引用了不存在的帖号: {missing_nos}")
-            # 从引用的帖子自动补充 target_node_ids（仅纳入合法参会末端节点 valid，忽略系统议程帖或总控帖作者，防误拦 ERR_INVALID_INPUT）
             for p in posts:
                 if int(p.get("post_no") or 0) in reply_nos:
                     author = str(p.get("node_id") or "")
                     if author and author != node_id and author in valid and author not in targets:
                         targets.append(author)
-        if round_no == 2 and len(valid) >= 2 and not targets and not reply_nos:
-            raise FailClosedError(ERR_INVALID_INPUT, "第 2 轮同行跟帖须提供 reply_to_post_nos 或 target_node_ids")
+        if section_round == 2 and cur_status in ("FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL", "PORTFOLIO_DISCUSSION") and len(valid) >= 2 and not targets and not reply_nos:
+            raise FailClosedError(ERR_INVALID_INPUT, f"{section} 区第 2 轮同行回应须提供 reply_to_post_nos 或 target_node_ids")
 
         if any(int(item.get("round", 0)) == round_no and str(item.get("node_id")) == node_id for item in ledger):
             raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 在第 {round_no} 轮已提交过发言")
@@ -367,6 +361,8 @@ def append_conference_statement(
         entry = {
             "post_no": next_post_no,
             "round": round_no,
+            "section": section,
+            "section_round": section_round,
             "node_id": node_id,
             "family_id": str(part_by_node[node_id].get("family_id") or ""),
             "target_node_ids": targets,
@@ -374,39 +370,23 @@ def append_conference_statement(
             "speech_act": speech_act,
             "statement_md": clean_stmt,
             "unverified_ideas": ideas,
-            "ready_to_converge": bool(ready_to_converge),
+            "ready_to_converge": bool(ready_to_converge) if section_round >= 2 else False,
             "at": now,
         }
         posts.append(entry)
         ledger.append(entry)
         board_state["posts"] = posts
 
-        next_status = cur_status
-        if cur_status in ("ROUND_1_OPEN_POSTS", "ROUND_1_CRITIQUE"):
-            r1_speakers = {str(item["node_id"]) for item in ledger if int(item.get("round", 0)) == 1}
-            if valid <= r1_speakers:
-                next_status = "FREE_DISCUSSION"
-                board_state["current_round_no"] = 2
-                board_state["max_discussion_rounds"] = max_disc_rounds
-        elif cur_status in ("FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
-            cur_round_items = [item for item in ledger if int(item.get("round", 0)) == round_no]
-            cur_speakers = {str(item["node_id"]) for item in cur_round_items}
-            if valid <= cur_speakers:
-                ready_cnt = sum(1 for item in cur_round_items if bool(item.get("ready_to_converge", False)))
-                quorum_ready = len(cur_round_items) > 0 and (ready_cnt * 3 >= len(cur_round_items) * 2)
-                if round_no >= max_disc_rounds or quorum_ready:
-                    next_status = "CHAIR_MODERATION"
-                else:
-                    next_status = "FREE_DISCUSSION"
-                    board_state["current_round_no"] = round_no + 1
-        elif cur_status == "FOLLOWUP_DEBATE":
-            responded = list(board_state.get("responded_followup_targets") or [])
-            if node_id not in responded:
-                responded.append(node_id)
-            board_state["responded_followup_targets"] = responded
-            pending_set = set(str(x) for x in (board_state.get("pending_followup_targets") or []))
-            if pending_set <= set(responded):
-                next_status = "CHAIR_MODERATION"
+        next_status = advance_board_after_statement(
+            cur_status=cur_status,
+            round_no=round_no,
+            section=section,
+            section_round=section_round,
+            node_id=node_id,
+            valid_order=valid_order,
+            ledger=ledger,
+            board_state=board_state,
+        )
 
         conn.execute(
             """
@@ -425,7 +405,12 @@ def append_conference_statement(
         "conference_id": conference_id,
         "post_no": next_post_no,
         "round": round_no,
+        "section": section,
+        "section_round": section_round,
         "status": next_status,
+        "active_speakers": list(board_state.get("active_speakers") or []),
+        "ready_nodes": list(board_state.get("ready_nodes") or []),
+        "woken_targets": list(board_state.get("woken_targets") or []),
         "total_statements": len(ledger),
     }
 
@@ -453,6 +438,12 @@ def build_executive_diff_md(
             parts.append(f"[{idx}]跨树合体 {a.get('primary_node_id')}+{a.get('secondary_node_id')}")
         elif kind == "DISCRIMINATOR":
             parts.append(f"[{idx}]判别工单 {a.get('instrument_id') or 'NEW'}")
+        elif kind == "MANAGE_FRONTIER_POOL":
+            parts.append(f"[{idx}]前沿池 {a.get('op') or a.get('pool_op')} {a.get('family_id') or a.get('lead_id') or ''}".strip())
+        elif kind == "RESOLVE_HOLIDAY_BETS":
+            bet_items = a.get("items") or []
+            bet_label = a.get("node_id") or f"x{len(bet_items)}"
+            parts.append(f"[{idx}]夜科学清算 {bet_label}")
         elif kind == "MANAGE_LEMMA_GAP":
             parts.append(f"[{idx}]悬赏治理 {a.get('op') or a.get('gap_op')} {a.get('gap_id') or 'NEW'}")
         elif kind == "CONVERGE_SUBPROBLEM":
@@ -686,7 +677,7 @@ def execute_approved_wave_verdict(
                 "question_id": qid,
                 "conference_id": str(conference_id),
                 "wave_no": int(conf["wave_no"]),
-                "topic_slug": "wave_overview",
+                "topic_slug": "global_landscape",
                 "survey_kind": "POST_CONFERENCE_SYNTHESIS",
                 "trigger_reason": "WAVE_PERIODIC_SURVEY",
             },
@@ -759,9 +750,9 @@ def submit_wave_verdict_decision(
     rationale_md: str,
 ) -> dict[str, Any]:
     """签发三段式《研讨会公报》：
-    1. 过四道 Pre-flight 数据库干跑硬门禁；
+    1. 过五道 Pre-flight 数据库干跑硬门禁（含总槽守恒与有槽必有单）；
     2. 写入 communique_public_md / communique_json / verdict_json；
-    3. WAVE_CONFIRM 或含 PAUSE_FOR_HUMAN 挂 PENDING_HUMAN_APPROVAL（附 <=300 字 Executive Diff）；AUTOPILOT 自动落地。
+    3. WAVE_CONFIRM、含 PAUSE_FOR_HUMAN 或含 CONVERGE_SUBPROBLEM（方案 ② 人类收敛硬审批，哪怕 AUTOPILOT）一律挂 PENDING_HUMAN_APPROVAL（附 <=300 字 Executive Diff）；其余 AUTOPILOT 自动落地。
     """
     conf = conn.execute("SELECT * FROM wave_conferences WHERE conference_id = ?", (str(conference_id),)).fetchone()
     if conf is None:
@@ -801,7 +792,9 @@ def submit_wave_verdict_decision(
     baseline_autonomy = str(p0["autonomy_mode"] or "AUTOPILOT") if p0 else "AUTOPILOT"
     autonomy = effective_policy(active_arrangements(conn)).get("autonomy_mode", baseline_autonomy)
     has_high_risk_pause = any(_action_kind(a) == "PAUSE_FOR_HUMAN" for a in actions)
-    need_human = autonomy != "AUTOPILOT" or has_high_risk_pause
+    has_converge = any(_action_kind(a) == "CONVERGE_SUBPROBLEM" for a in actions)
+    # 方案 ② 人类收敛硬门禁：凡公报含 CONVERGE_SUBPROBLEM，哪怕处于 AUTOPILOT 也强制挂起 PENDING_HUMAN_APPROVAL 等人类 PI 最终拍板
+    need_human = autonomy != "AUTOPILOT" or has_high_risk_pause or has_converge
 
     with rw_immediate_tx(conn):
         conn.execute(
@@ -876,6 +869,7 @@ def submit_wave_verdict_decision(
                     "proposal_id": prop["proposal_id"],
                     "executive_diff_md": exec_diff_md,
                     "requires_human_approval": True,
+                    "convergence_requires_human_approval": bool(has_converge),
                 },
             )
             return {
@@ -885,6 +879,7 @@ def submit_wave_verdict_decision(
                 "proposal_id": prop["proposal_id"],
                 "executive_diff_md": exec_diff_md,
                 "autonomy_mode": autonomy,
+                "convergence_requires_human_approval": bool(has_converge),
             }
 
     return execute_approved_wave_verdict(conn, workspace_root=workspace_root, conference_id=str(conference_id))

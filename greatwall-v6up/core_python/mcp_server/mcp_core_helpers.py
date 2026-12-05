@@ -343,8 +343,22 @@ def compute_clock_signal(
     }
 
 
+def _resolve_clock_band(pct: float, *, reflect_pct: float, holiday_pct: float, handoff_pct: float, unlocked: int) -> str:
+    """将上下文压力映射为粗粒度节律相位，避免精确小数剩余量诱导探索者在 84.x% 空转。"""
+    if pct >= handoff_pct - 0.09:
+        return "NEAR_HANDOFF"
+    if pct >= holiday_pct and unlocked:
+        return "POST_HOLIDAY"
+    if unlocked:
+        return "PRE_HOLIDAY" if pct >= holiday_pct - 0.07 else "POST_REFLECT"
+    return "PRE_REFLECT" if pct >= reflect_pct - 0.07 else "EARLY"
+
+
 def build_state_snapshot(conn: sqlite3.Connection, *, node_id: str = "", question_id: str = "") -> dict[str, Any]:
     cfg = load_runtime_config()
+    reflect_pct = float(cfg.get("context_reflect_hint_pct", 0.37))
+    holiday_pct = float(cfg.get("context_holiday_pct", 0.62))
+    handoff_pct = float(cfg.get("context_handoff_pct", 0.85))
     if node_id:
         row = conn.execute(
             "SELECT question_id, branch_id, node_id, node_status, pressure_tokens, effective_context_window, first_reflection_unlocked FROM lineage_nodes WHERE node_id = ?",
@@ -353,6 +367,8 @@ def build_state_snapshot(conn: sqlite3.Connection, *, node_id: str = "", questio
         if row is not None:
             pt = int(row["pressure_tokens"] or 0)
             window = resolve_effective_context_window(conn, node_window=row["effective_context_window"], cfg=cfg)
+            pct = pt / float(max(1, window))
+            unlocked = int(row["first_reflection_unlocked"] or 0)
             return {
                 "question_id": str(row["question_id"]),
                 "branch_id": str(row["branch_id"]),
@@ -360,8 +376,16 @@ def build_state_snapshot(conn: sqlite3.Connection, *, node_id: str = "", questio
                 "node_status": str(row["node_status"]),
                 "pressure_tokens": pt,
                 "effective_context_window": window,
-                "pressure_pct": round(pt / float(max(1, window)), 4),
-                "first_reflection_unlocked": int(row["first_reflection_unlocked"] or 0),
+                "pressure_pct": round(pct, 2),
+                "handoff_pct": round(handoff_pct, 2),
+                "clock_band": _resolve_clock_band(
+                    pct,
+                    reflect_pct=reflect_pct,
+                    holiday_pct=holiday_pct,
+                    handoff_pct=handoff_pct,
+                    unlocked=unlocked,
+                ),
+                "first_reflection_unlocked": unlocked,
             }
     window = resolve_effective_context_window(conn, cfg=cfg)
     return {
@@ -372,6 +396,8 @@ def build_state_snapshot(conn: sqlite3.Connection, *, node_id: str = "", questio
         "pressure_tokens": 0,
         "effective_context_window": window,
         "pressure_pct": 0.0,
+        "handoff_pct": round(handoff_pct, 2),
+        "clock_band": "EARLY",
         "first_reflection_unlocked": 0,
     }
 

@@ -54,6 +54,8 @@ export function buildDispatchRuntimePort(orch) {
     disposeCompanion: (nodeId, status) => orch.disposeCompanion(nodeId, status),
     settleSessionJobs: (sessionId, opts) => orch.humanTakeover.settleSessionJobs(sessionId, opts),
     getContextHolidayPct: () => orch.getContextHolidayPct(),
+    getWaveCompanionContextGuardPct: () => orch.getWaveCompanionContextGuardPct?.() ?? 0.78,
+    getSessionContextPct: (sid) => orch.getSessionContextPct?.(sid) ?? Promise.resolve(0),
     setSessionReadonly: (sid, flag, phase) => orch.setSessionReadonly(sid, flag, phase),
     archiveSession: (sid, sess) => orch.archiveSession(sid, sess),
     spawnAndRunAgent: (opts) => orch.spawnAndRunAgent(opts),

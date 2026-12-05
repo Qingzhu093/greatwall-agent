@@ -30,6 +30,7 @@ from .lifecycle_ops import (
     submit_works_ticket,
     sync_session_pressure,
 )
+from .lineage_repo_view import stage_conference_sandbox
 from .node_interventions import (
     authorize_early_handoff,
     mark_node_yielded,
@@ -61,6 +62,7 @@ from .subproblem_locks import (
     set_subproblem_state,
 )
 from .ui_projection import get_ui_full_inspector_payload
+from .wave_board_state import force_conference_section_to_moderation
 from .wave_engine import (
     append_conference_statement,
     build_wave_hard_ledger,
@@ -114,6 +116,7 @@ __all__ = [
     "extract_sanitized_code_diff_md",
     "finalize_stage3_closure_on_verifier_accept",
     "find_latest_spec_full_goal_l3",
+    "force_conference_section_to_moderation",
     "get_question_order_status",
     "get_subproblem_active_spec_revision",
     "get_ui_full_inspector_payload",
@@ -137,6 +140,7 @@ __all__ = [
     "set_autonomy_mode",
     "set_subproblem_state",
     "stage_blind_review_sandbox",
+    "stage_conference_sandbox",
     "submit_wave_verdict_decision",
     "submit_works_ticket",
     "sync_approved_public_inputs",

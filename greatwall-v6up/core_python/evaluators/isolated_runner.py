@@ -27,8 +27,35 @@ _OBS_CODE_SNAPSHOT_LIMIT = 10 * 1024 * 1024
 _OBS_CODE_SNAPSHOT_IGNORE = shutil.ignore_patterns(".git", "__pycache__", "*.pyc", ".pytest_cache")
 
 
+def _resolve_custom_cand_dir(artifact: Path, worktree: Path) -> tuple[Path, Path] | None:
+    """若候选脚本位于工作树内自由组织的源码子目录（非根目录/tools/inputs/.greatwall_*），返回 (包根目录绝对路径, 相对路径)。"""
+    try:
+        wt_real = worktree.resolve()
+        art_real = artifact.resolve()
+        cand_dir = art_real.parent if art_real.is_file() else art_real
+        if cand_dir == wt_real:
+            return None
+        rel_dir = cand_dir.relative_to(wt_real)
+    except Exception:
+        return None
+    if not rel_dir.parts:
+        return None
+    top = rel_dir.parts[0]
+    if top in ("tools", "inputs", ".git", "__pycache__") or top.startswith(".greatwall_"):
+        return None
+    # 论文目录 papers/<slug>/... 仅冻结该篇论文子目录；普通自由包目录如 my_solver/sub/kernel.py 冻结顶层包目录 my_solver/ 保留包内相对导入
+    if top == "papers" and len(rel_dir.parts) >= 2:
+        pkg_rel = Path(top) / rel_dir.parts[1]
+    else:
+        pkg_rel = Path(top)
+    pkg_dir = wt_real / pkg_rel
+    if pkg_dir.is_dir() and not pkg_dir.is_symlink():
+        return pkg_dir, pkg_rel
+    return None
+
+
 def _freeze_obs_code_snapshot(artifact: Path, worktree: Path, destination: Path) -> None:
-    """冻结待运行的入口与工具，观测持久化只需重命名暂存目录。"""
+    """冻结待运行的入口、所属本地源码子目录与 tools/，观测持久化只需重命名暂存目录。"""
     from ..mcp_server.db.enums import ERR_INVALID_INPUT, FailClosedError
 
     total_bytes = 0
@@ -42,7 +69,14 @@ def _freeze_obs_code_snapshot(artifact: Path, worktree: Path, destination: Path)
             contents = src.read(_OBS_CODE_SNAPSHOT_LIMIT - total_bytes + 1)
         total_bytes += len(contents)
         if total_bytes > _OBS_CODE_SNAPSHOT_LIMIT:
-            raise FailClosedError(ERR_INVALID_INPUT, "观测入口与 tools/ 代码快照超过 10 MB，请精简后重试")
+            try:
+                rel_offender = file.resolve().relative_to(worktree.resolve()).as_posix()
+            except Exception:
+                rel_offender = file.name
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                f"观测入口与相关源码快照超过 10 MB（触线文件：{rel_offender}，当前累计 > {_OBS_CODE_SNAPSHOT_LIMIT // (1024 * 1024)} MB）；请清理源码子目录/tools 内的大体积数据文件后重试",
+            )
         Path(target).write_bytes(contents)
         return str(target)
 
@@ -50,9 +84,13 @@ def _freeze_obs_code_snapshot(artifact: Path, worktree: Path, destination: Path)
         ignored = _OBS_CODE_SNAPSHOT_IGNORE(directory, names)
         return ignored | {name for name in names if (Path(directory) / name).is_symlink()}
 
-    destination.mkdir(parents=True)
+    destination.mkdir(parents=True, exist_ok=True)
     if artifact.is_file():
         copy_code(artifact, destination / artifact.name)
+    custom_pkg = _resolve_custom_cand_dir(artifact, worktree)
+    if custom_pkg is not None:
+        src_pkg, rel_pkg = custom_pkg
+        shutil.copytree(src_pkg, destination / rel_pkg, ignore=ignore_links, copy_function=copy_code, dirs_exist_ok=True)
     tools = worktree / "tools"
     if tools.is_dir() and not tools.is_symlink():
         shutil.copytree(tools, destination / "tools", ignore=ignore_links, copy_function=copy_code)
@@ -313,9 +351,12 @@ cand_path = sys.argv[1]
 public_input_path = sys.argv[2]
 out_path = sys.argv[3]
 err_path = sys.argv[4]
+extra_paths = sys.argv[5:]
 
 try:
-    sys.path.insert(0, str(pathlib.Path(cand_path).parent))
+    for _p in reversed([str(pathlib.Path(cand_path).parent), *extra_paths]):
+        if _p and _p not in sys.path:
+            sys.path.insert(0, _p)
     pub_in = json.loads(pathlib.Path(public_input_path).read_text(encoding="utf-8"))
     ns = runpy.run_path(cand_path, run_name="_gw_candidate")
     run_fn = ns.get("run")
@@ -455,26 +496,49 @@ def _run_stage_a_python(
     persist_stage_a_path: str | None = None,
     cancel_event: Any = None,
     code_snapshot_path: Path | None = None,
+    orig_cand_file: Path | None = None,
 ) -> tuple[bool, dict[str, Any], str]:
     """在独立临时沙箱子进程运行 Python 候选 `run(public_input)` 并可选持久化产物。"""
     with tempfile.TemporaryDirectory(prefix="gw_stage_a_") as tmp:
         sandbox = Path(tmp)
-        cand_dst = sandbox / cand_file.name
-        shutil.copy2(cand_file, cand_dst)
         _copy_branch_tools_into_sandbox(
             cand_file, sandbox, worktree_root=str(code_snapshot_path) if code_snapshot_path else worktree_root,
         )
         _copy_branch_inputs_into_sandbox(cand_file, sandbox, worktree_root=worktree_root)
+
+        extra_pp = [str(sandbox)]
+        cand_dst = sandbox / cand_file.name
+        ref_art = orig_cand_file if orig_cand_file is not None else cand_file
+        if worktree_root:
+            custom_pkg = _resolve_custom_cand_dir(ref_art, Path(worktree_root))
+            if custom_pkg is not None:
+                src_pkg, rel_pkg = custom_pkg
+                snap_pkg = (code_snapshot_path / rel_pkg) if code_snapshot_path else None
+                pkg_src = snap_pkg if (snap_pkg is not None and snap_pkg.is_dir()) else src_pkg
+                dst_pkg = sandbox / rel_pkg
+                shutil.copytree(
+                    pkg_src,
+                    dst_pkg,
+                    ignore=_OBS_CODE_SNAPSHOT_IGNORE,
+                    dirs_exist_ok=True,
+                )
+                cand_dst = dst_pkg / cand_file.name
+                extra_pp.append(str(dst_pkg))
+                if dst_pkg.parent != sandbox:
+                    extra_pp.append(str(dst_pkg.parent))
+        if not cand_dst.is_file():
+            cand_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cand_file, cand_dst)
 
         pub_in_file = sandbox / "_public_input.json"
         out_file = sandbox / "_stage_a_output.json"
         err_file = sandbox / "_stage_a_error.json"
         pub_in_file.write_text(json.dumps(public_input, ensure_ascii=False), encoding="utf-8")
 
-        env = _build_clean_env([str(sandbox)])
+        env = _build_clean_env(extra_pp)
         try:
             proc = _run_subprocess_cancellable(
-                [sys.executable, "-I", "-c", _STAGE_A_CHILD_SCRIPT, str(cand_dst), str(pub_in_file), str(out_file), str(err_file)],
+                [sys.executable, "-I", "-c", _STAGE_A_CHILD_SCRIPT, str(cand_dst), str(pub_in_file), str(out_file), str(err_file), *extra_pp],
                 cwd=str(sandbox),
                 env=env,
                 timeout_sec=timeout_sec,
@@ -642,6 +706,7 @@ def run_isolated_instrument(
             "obs_status": "CANDIDATE_ERROR",
         }
 
+    orig_art_file = art_file
     if code_snapshot_path is not None:
         _freeze_obs_code_snapshot(art_file, Path(worktree_root), code_snapshot_path)
         if art_file.is_file():
@@ -650,15 +715,15 @@ def run_isolated_instrument(
     eff_spec = dict(spec) if isinstance(spec, dict) else {}
     timeout_sec = max(1.0, min(600.0, float(eff_spec.get("timeout_sec", 60.0))))
 
-    # Stage A：对 Python `run(public_input)` 类型产物隔离执行并持久化；
-    # 若候选脚本导出的是自定义函数（如 solve/q1_answer）或仪器本身不依赖 get_public_input 且未配置 public_input，则自动直通 Stage B！
+    # Stage A：对任何显式导出 `run(public_input)` 的 Python 模块隔离执行并持久化；
+    # 若仪器未显式依赖 `get_public_input` 且未配置 `spec['public_input']`，自动透传 `eff_spec` 作为 `public_input`，避免绕过 Stage A 直把源码文本传进 Stage B。
     has_pub_dict = "public_input" in eff_spec and isinstance(eff_spec["public_input"], dict)
     is_py_cand = art_file.is_file() and _is_python_run_artifact(art_file, artifact_schema)
     cand_has_run = _candidate_py_exports_run(art_file) if is_py_cand else False
     inst_needs_pub = _instrument_calls_get_public_input(inst_file) if is_py_cand else False
 
-    if is_py_cand and ((has_pub_dict and cand_has_run) or (not has_pub_dict and cand_has_run and inst_needs_pub)):
-        if not has_pub_dict:
+    if is_py_cand and cand_has_run:
+        if not has_pub_dict and inst_needs_pub:
             # 平台缺失 public_input 归属仪器/规格配置错误，绝不判候选失败！
             return {
                 "status": "INSTRUMENT_ERROR",
@@ -667,14 +732,16 @@ def run_isolated_instrument(
                 "details": "evaluator_spec 缺少合法字典键 'public_input'（无法驱动 Python 候选 run(public_input)）",
                 "obs_status": "INSTRUMENT_ERROR",
             }
+        stage_a_pub = eff_spec["public_input"] if has_pub_dict else eff_spec
         ok_a, stage_a_data, err_a = _run_stage_a_python(
             cand_file=art_file,
-            public_input=eff_spec["public_input"],
+            public_input=stage_a_pub,
             worktree_root=worktree_root,
             timeout_sec=timeout_sec,
             persist_stage_a_path=persist_stage_a_path,
             cancel_event=cancel_event,
             code_snapshot_path=code_snapshot_path,
+            orig_cand_file=orig_art_file,
         )
         if not ok_a:
             is_infra = bool(stage_a_data.get("_infra_error"))

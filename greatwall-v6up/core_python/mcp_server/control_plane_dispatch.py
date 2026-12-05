@@ -21,6 +21,7 @@ from .control_plane_service import (
     complete_runtime_effect,
     create_control_proposal,
     evaluate_subproblem_locks,
+    force_conference_section_to_moderation,
     get_subproblem_active_spec_revision,
     get_ui_full_inspector_payload,
     init_parse0_contract,
@@ -40,6 +41,7 @@ from .control_plane_service import (
     set_autonomy_mode,
     set_subproblem_state,
     stage_blind_review_sandbox,
+    stage_conference_sandbox,
     submit_works_ticket,
     sync_approved_public_inputs,
     sync_public_inputs_to_worktree,
@@ -119,7 +121,7 @@ def dispatch_control_call(
                     return {
                         "ok": True,
                         "data": {
-                            "snapshot": uninitialized_schedule_snapshot(),
+                            "snapshot": uninitialized_schedule_snapshot(max_concurrent_workers=p.get("max_concurrent_workers")),
                             "topology_health": {},
                             "subproblem_runtime_state": [],
                             "pending_proposals": [],
@@ -182,6 +184,9 @@ def dispatch_control_call(
                 epoch_id=requested_epoch,
                 human_signed_at=p.get("human_signed_at"),
                 autonomy_mode=p.get("autonomy_mode"),
+                question_goals_by_id=p.get("question_goals_by_id"),
+                max_revise_per_family=p.get("max_revise_per_family"),
+                human_reserve_slots=p.get("human_reserve_slots"),
             )
             return {"ok": True, "data": res}
 
@@ -192,7 +197,7 @@ def dispatch_control_call(
                 return {"ok": True, "data": operator_ops.operator_command(
                     conn, operation=str(p.get("operation") or ""), actor_source="human_ui",
                     arrangement=p.get("arrangement"), arrangements=p.get("arrangements"), node_action=p.get("node_action"),
-                    details=p.get("details"), workspace_root=eff_ws,
+                    handback_id=p.get("handback_id"), details=p.get("details"), workspace_root=eff_ws,
                 )}
             if operation in ("notes", "ack_note", "queue_note"):
                 return {"ok": True, "data": operator_ops.branch_notes(conn, str(p["node_id"]), operation, p.get("note"))}
@@ -286,6 +291,8 @@ def dispatch_control_call(
                     instrument_id=p.get("instrument_id"),
                     description=str(p.get("description", p.get("reason", ""))),
                     source=str(p.get("source", "main_controller")),
+                    target_node_ids=p.get("target_node_ids") if isinstance(p.get("target_node_ids"), list) else None,
+                    reporter_session_id=str(p.get("reporter_session_id") or ""),
                 ),
             }
 
@@ -308,18 +315,35 @@ def dispatch_control_call(
         if method == "control_plane/stage_blind_sandbox":
             return {"ok": True, "data": stage_blind_review_sandbox(conn, workspace_root=eff_ws, review_id=str(p["review_id"]))}
 
+        if method == "control_plane/stage_conference_sandbox":
+            return {"ok": True, "data": stage_conference_sandbox(conn, workspace_root=eff_ws, conference_id=str(p["conference_id"]))}
+
+        if method == "control_plane/force_conference_moderation":
+            return {
+                "ok": True,
+                "data": force_conference_section_to_moderation(
+                    conn,
+                    conference_id=str(p["conference_id"]),
+                    reason=str(p.get("reason") or "COMPANION_CONTEXT_GUARD_78PCT"),
+                    triggered_nodes=p.get("triggered_nodes") if isinstance(p.get("triggered_nodes"), list) else None,
+                ),
+            }
+
         if method == "control_plane/cleanup_blind_sandbox":
             return {"ok": True, "data": cleanup_blind_review_sandbox(eff_ws, str(p["review_id"]))}
 
         if method == "control_plane/recover_heavy_jobs":
-            return {"ok": True, "data": {"recovered_jobs": recover_pending_heavy_jobs(conn, workspace_root=eff_ws, cancel_event=cancel_event)}}
+            return {"ok": True, "data": {"recovered_jobs": recover_pending_heavy_jobs(conn, workspace_root=eff_ws, node_id=p.get("node_id"), cancel_event=cancel_event)}}
 
         # === v0.3 新增控制面原语 ===
         if method == "control_plane/pause_node":
             return {"ok": True, "data": pause_node(conn, node_id=str(p["node_id"]), actor_source=str(p.get("actor_source", "human_ui")), reason=str(p.get("reason", "HUMAN_PAUSE")))}
 
         if method == "control_plane/mark_node_yielded":
-            return {"ok": True, "data": mark_node_yielded(conn, node_id=str(p["node_id"]), details=p.get("details") if isinstance(p.get("details"), dict) else None, expected_generation=p.get("expected_generation"))}
+            yield_details = p.get("details") if isinstance(p.get("details"), dict) else None
+            if yield_details is None and (p.get("yield_reason") or p.get("reason")):
+                yield_details = {"reason": str(p.get("yield_reason") or p.get("reason"))}
+            return {"ok": True, "data": mark_node_yielded(conn, node_id=str(p["node_id"]), details=yield_details, expected_generation=p.get("expected_generation"))}
 
         if method == "control_plane/record_human_chat_detected":
             return {"ok": True, "data": record_human_chat_detected(conn, node_id=str(p["node_id"]), session_id=str(p.get("session_id", "")), message_preview=str(p.get("message_preview", "")))}
@@ -383,6 +407,7 @@ def dispatch_control_call(
             return {"ok": True, "data": check_and_open_wave_conference(
                 conn, question_id=str(p["question_id"]), force=bool(p.get("force", False)),
                 human_agenda_md=p.get("human_agenda_md", ""),
+                discussion_rounds=p.get("discussion_rounds"),
             )}
 
         if method == "control_plane/fail_wave_conference":

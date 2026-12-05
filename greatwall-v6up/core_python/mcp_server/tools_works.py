@@ -59,9 +59,55 @@ def tool_get_works_engineering_queue(
     question_id: str = "ALL",
     include_resolved: bool = False,
     limit: int = 20,
+    ticket_id: str = "",
 ) -> dict[str, Any]:
-    """纯查 SQLite (<50ms) 返回活跃仪器精简清单（含观测计数与手册摘要）、熔断仪器、OPEN 工单与待重评队列（L0 <=4KB）。"""
+    """类 GitHub 索引/详情分离视图：不传 ticket_id 返回纯轻索引（永不 Spill）；传 ticket_id 返回单张工单完整无截断详情。"""
     enforce_role_tool_permission(conn, caller_role, "get_works_engineering_queue", session_id=session_id)
+    tid_clean = str(ticket_id or "").strip()
+    if tid_clean:
+        trow = conn.execute(
+            "SELECT * FROM works_engineering_queue WHERE ticket_id = ?",
+            (tid_clean,),
+        ).fetchone()
+        if trow is None:
+            raise FailClosedError(ERR_NOT_FOUND, f"工程工单 {tid_clean!r} 不存在")
+        td = dict(trow)
+        try:
+            pl = json.loads(td.pop("payload_json", "") or "{}")
+        except Exception:
+            pl = {}
+        try:
+            t_nodes = json.loads(td.pop("target_node_ids_json", "") or "[]")
+        except Exception:
+            t_nodes = []
+        try:
+            disc_rpt = json.loads(td.pop("discriminator_eval_report_json", "") or "{}")
+        except Exception:
+            disc_rpt = {}
+        target_snapshots: list[dict[str, Any]] = []
+        for nid in t_nodes:
+            nr = conn.execute(
+                "SELECT node_id, family_id, retained_snapshot_abs_path, worktree_abs_path, candidate_rel_path FROM lineage_nodes WHERE node_id = ?",
+                (str(nid),),
+            ).fetchone()
+            if nr:
+                target_snapshots.append(dict(nr))
+        td["description"] = str(pl.get("description") or "").strip()
+        td["report_count"] = int(pl.get("report_count") or 1)
+        td["payload"] = {k: v for k, v in pl.items() if k != "description"}
+        td["target_node_ids"] = t_nodes
+        if target_snapshots:
+            td["target_node_snapshots"] = target_snapshots
+        if disc_rpt:
+            td["discriminator_eval_report"] = disc_rpt
+        return build_tool_receipt(
+            conn=conn,
+            tool_name="get_works_engineering_queue",
+            question_id=str(td.get("question_id") or "ALL"),
+            next_step_guidance=f"已返回工单 {tid_clean} ({td.get('ticket_type')} · {td.get('status')}) 的完整无截断详情。",
+            data={"view_mode": "TICKET_DETAIL", "ticket": td},
+        )
+
     qf = str(question_id or "ALL").strip()
     eff_limit = max(1, min(50, int(limit or 20)))
     ticket_status_sql = "" if include_resolved else " AND status IN ('OPEN', 'IN_PROGRESS')"
@@ -137,11 +183,14 @@ def tool_get_works_engineering_queue(
                 {k: v for k, v in pl.items() if k not in ("reporter_session_id", "report_count", "submitted_at")},
                 ensure_ascii=False,
             )
-        d["description"] = raw_desc[:600]
+        is_open_tkt = str(d.get("status") or "").upper() in ("OPEN", "IN_PROGRESS")
+        first_line = " ".join(raw_desc.split())
+        preview_cap = 140 if is_open_tkt else 80
+        d["description"] = first_line[:preview_cap] + ("…" if len(first_line) > preview_cap else "")
+        if d.get("resolution_note"):
+            rn = " ".join(str(d["resolution_note"]).split())
+            d["resolution_note"] = rn[:80] + ("…" if len(rn) > 80 else "")
         d["report_count"] = int(pl.get("report_count") or 1)
-        extra_payload = {k: v for k, v in pl.items() if k not in ("reporter_session_id", "report_count", "submitted_at")}
-        if extra_payload:
-            d["payload"] = extra_payload
         if t_nodes:
             d["target_node_ids"] = t_nodes
         tickets.append(d)
@@ -152,10 +201,12 @@ def tool_get_works_engineering_queue(
         tool_name="get_works_engineering_queue",
         question_id=qf,
         next_step_guidance=(
-            f"现有 {len(insts)} 台活跃仪器（熔断 {len(unhealthy)} 台）、{len(tickets)} 张{'全部' if include_resolved else '待办'}工单、{len(revals)} 条待重评观测。"
-            + (" 存在待重评队列，请逐条调 recompute_stage_b_only 重算（缺字段将诚实标 INCOMPATIBLE）。" if revals else "")
+            f"已返回轻索引：现有 {len(insts)} 台活跃仪器（熔断 {len(unhealthy)} 台）、{len(tickets)} 张{'全部' if include_resolved else '待办'}工单、{len(revals)} 条待重评观测。"
+            "查阅任一工单完整正文与关联快照请传 ticket_id='<tkt_...>'；"
+            + ("存在待重评队列，请逐条调 recompute_stage_b_only 重算。" if revals else "处置完每单后请调 resolve_works_ticket 结案。")
         ),
         data={
+            "view_mode": "INDEX",
             "instruments": insts,
             "unhealthy_instruments": unhealthy,
             "engineering_tickets": tickets,
@@ -359,11 +410,13 @@ def tool_upgrade_instrument_with_calibration(
     role_u = str(cur["instrument_role"]).upper()
     ticket_ids = list(dict.fromkeys(str(t).strip() for t in (resolved_ticket_ids or []) if str(t).strip()))
 
-    # v0.4 运行期稳定性门禁：STAGE2_EVOLVE 下对健康主判据仪器（VERDICT / ENV）升版，必须绑定真实故障或漏洞工单
+    # v0.4.3-alpha.2 对齐 ARCH_PAPER_02：仅对 STAGE2_EVOLVE 下健康 BENCHMARK_GATE 官方基准尺锁死无故障升版，
+    # 普通 RESEARCH_TOOL 可响应 PAIN_POINT 正常升版，不再误杀研究辅助仪器。
     p0_row = conn.execute("SELECT stage FROM parse0_contract WHERE contract_id = 'active'").fetchone()
     cur_stage = str(p0_row["stage"] or "") if p0_row is not None else ""
     cur_health = str(cur["health_status"] or "HEALTHY").upper()
-    if cur_stage == "STAGE2_EVOLVE" and role_u in ("VERDICT", "ENV") and cur_health == "HEALTHY":
+    cur_authority = str(cur["authority_level"] or "RESEARCH_TOOL").upper() if "authority_level" in cur.keys() else "RESEARCH_TOOL"
+    if cur_stage == "STAGE2_EVOLVE" and cur_authority == "BENCHMARK_GATE" and cur_health == "HEALTHY":
         has_valid_trigger_ticket = False
         for tid in ticket_ids:
             trow = conn.execute(
@@ -383,8 +436,8 @@ def tool_upgrade_instrument_with_calibration(
         if not has_valid_trigger_ticket:
             raise FailClosedError(
                 ERR_LOCKED,
-                f"STAGE2_EVOLVE 仪器运行期稳定性门禁：健康 {role_u} 仪器 {instrument_id!r} 禁止无故升版重评；"
-                "必须绑定至少 1 张 OPEN 状态的 INSTRUMENT_ERROR 或 EXPLOIT 真实工单（需要新增诊断功能请注册独立 PROBE 仪器）。",
+                f"STAGE2_EVOLVE 仪器运行期稳定性门禁：健康官方基准尺 BENCHMARK_GATE 仪器 {instrument_id!r} 禁止无故升版重评；"
+                "必须绑定至少 1 张 OPEN 状态的 INSTRUMENT_ERROR 或 EXPLOIT 真实工单（普通 RESEARCH_TOOL 可正常响应 PAIN_POINT 升版，新增诊断亦可注册独立 RESEARCH_TOOL）。",
             )
 
     art_schema = str(artifact_schema).strip() if (artifact_schema and str(artifact_schema).strip()) else str(cur["artifact_schema"])

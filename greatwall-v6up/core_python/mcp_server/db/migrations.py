@@ -485,6 +485,12 @@ def _migrate_v03x_to_v04_cleanroom(conn: sqlite3.Connection) -> None:
         _run_without_fk(conn, _rebuild_effects)
 
     if "linked_survey_id" in _table_cols(conn, "wave_conferences") or "linked_archive_map_id" not in _table_cols(conn, "wave_conferences"):
+        if "convergence_mode" in _table_cols(conn, "wave_conferences"):
+            conn.execute(
+                "UPDATE wave_conferences SET convergence_mode = 'NONE' "
+                "WHERE COALESCE(convergence_mode, '') NOT IN ('NONE', 'CONVERGE_FULL_COMPOSITE', 'CONVERGE_SATURATED')"
+            )
+            conn.commit()
         _rebuild_clean_table(conn, "wave_conferences", V04_WAVE_CONFERENCES_DDL)
 
     if "tree_frontier_leads" in tables and ("clean_slate" not in _table_cols(conn, "tree_frontier_leads") or "'SUPERSEDED'" not in _table_sql(conn, "tree_frontier_leads")):

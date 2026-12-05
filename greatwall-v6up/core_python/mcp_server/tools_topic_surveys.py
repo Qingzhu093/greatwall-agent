@@ -35,13 +35,13 @@ from .mcp_core_helpers import (
     next_prefixed_id,
 )
 
-_MIN_SURVEY_CHARS = 80
+_MIN_SURVEY_CHARS = 10
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_\u4e00-\u9fff-]+")
 
 
 def _normalize_topic_slug(raw: str) -> str:
     cleaned = _SLUG_RE.sub("_", str(raw or "").strip().lower()).strip("_-")
-    return (cleaned or "wave_overview")[:48]
+    return (cleaned or "global_landscape")[:48]
 
 
 def _verify_cited_entry_ids(conn: sqlite3.Connection, question_id: str, cited_ids: list[str]) -> list[str]:
@@ -249,11 +249,10 @@ def tool_publish_topic_survey(
     hard_chars = max(2000, min(32000, int(cfg.get("max_topic_survey_chars", cfg.get("max_archive_map_chars", 24000)) or 24000)))
 
     text = str(body_md or "").strip()
-    if not _MIN_SURVEY_CHARS <= len(text) <= hard_chars:
-        raise FailClosedError(
-            ERR_INVALID_INPUT,
-            f"专题综述正文须为 {_MIN_SURVEY_CHARS}–{hard_chars} 字（倡导 <= {soft_chars} 字，实收 {len(text)} 字）",
-        )
+    if len(text) < _MIN_SURVEY_CHARS:
+        raise FailClosedError(ERR_INVALID_INPUT, f"专题综述正文至少 {_MIN_SURVEY_CHARS} 字（实收 {len(text)} 字）")
+    if len(text) > hard_chars:
+        raise FailClosedError(ERR_INVALID_INPUT, f"专题综述正文内容过长（倡导 <= {soft_chars} 字），请精简聚焦后重提交")
     slug = _normalize_topic_slug(topic_slug)
     clean_title = str(title or "").strip()[:120]
     if len(clean_title) < 4:
@@ -352,15 +351,12 @@ def tool_publish_topic_survey(
                 (now, now, qid),
             )
 
-    soft_tip = (
-        f"（提示：当前 {len(text)} 字略超倡导值 {soft_chars} 字，已弹性放行）" if len(text) > soft_chars else ""
-    )
     return build_tool_receipt(
         conn=conn,
         tool_name="publish_topic_survey",
         question_id=qid,
         next_step_guidance=(
-            f"专题综述 `{survey_id}`（专题 `{slug}` v{new_rev} · {kind_u} · {len(text)} 字 · 引用 {len(cited)} 条）已发布并自动同步至图书馆轻索引{soft_tip}。"
+            f"专题综述 `{survey_id}`（专题 `{slug}` v{new_rev} · {kind_u} · {len(text)} 字 · 引用 {len(cited)} 条）已发布并自动同步至图书馆轻索引。"
         ),
         data={
             "survey_id": survey_id,

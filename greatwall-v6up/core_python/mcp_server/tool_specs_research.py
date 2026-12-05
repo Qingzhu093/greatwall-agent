@@ -71,16 +71,15 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles=("explorer", "lineage_companion", "conference_chair", "library_verifier"),
         access="read",
         needs_workspace_root=True,
-        description="[馆藏单点精读/挂载] 按编号精读 L3-### / L2-### / R### / SURVEY-### 或 'INST:<instrument_id>'，原生附带 1-hop related_entries（cites/cited_by/supersedes/superseded_by）；Stage 2 审稿调用时物理剥离作者/学派血统；支持 detail_level='summary_and_api'|'full'。",
+        description="[馆藏单点 Pull / 全院统一工作区 Clone 视图] 按编号拉取 L3-### / L2-### / R### / SURVEY-### 或 'INST:<instrument_id>'，原生附带 1-hop related_entries：探索者与配对伴随独立拷贝至 .greatwall_library/<ID>/（本地可写，远端不可变）；研讨会主席与参会伴随统一落盘只读副本至各自只读工作区 .greatwall_library/<ID>/ 用原生 read/glob/grep 检阅；Stage 2 盲审落盘双盲脱敏只读副本；仅无沙箱角色（如 Stage 1 初筛）返无损分页纯文本视图。",
         input_schema=_schema(
             {
                 "entry_id": {"type": "string"},
                 "node_id": {"type": "string", "default": ""},
                 "review_id": {"type": "string", "default": ""},
                 "conference_id": {"type": "string", "default": ""},
-                "detail_level": {"type": "string", "default": ""},
-                "attachment_rel_path": {"type": "string", "default": ""},
-                "mount_to_worktree": {"type": "boolean", "default": False},
+                "body_offset": {"type": "integer", "default": 0},
+                "body_limit": {"type": "integer", "default": 24000},
             },
             ["entry_id"],
         ),
@@ -119,22 +118,22 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     ),
     _spec(
         name="pull_lineage",
-        roles=("explorer", "lineage_companion"),
+        roles=("explorer", "lineage_companion", "conference_chair"),
         access="read",
         needs_workspace_root=True,
-        description="[explorer/lineage_companion] 两层干净学派演化树 Pull：mode='tree'（<4KB 多叉演化树图+置顶公理+硬徽章+Packages）| 'readme'（单节点微仓库干净主页）| 'filter'（按机制 topic 跨分叉筛选）| 'checkout'（检出旁系或 SYNTHESIS 双亲历史干净资产）。",
+        description="[explorer/lineage_companion/conference_chair] 两层干净学派演化树 Pull：mode='tree'（<10KB 多叉演化树图+硬徽章+Packages+完整 OPEN 工单池<=20条+本树待决夜科学假说）| 'readme'（单节点微仓库干净主页）| 'filter'（按机制 topic 跨分叉筛选）| 'checkout'（探索者与配对伴随拷贝至本工作树 .greatwall_donors/<nid>/ 可写；参会伴随与研讨会主席享全院跨树只读视野，checkout 落盘只读副本至各自工作区 .greatwall_donors/<nid>/ 并用原生 read/glob/grep 核真，远端原件物理不可变）。",
         input_schema=_schema(
             {
-                "node_id": {"type": "string"},
+                "node_id": {"type": "string", "default": ""},
+                "conference_id": {"type": "string", "default": ""},
                 "mode": {"type": "string", "default": "tree"},
                 "family_id": {"type": "string", "default": ""},
                 "target_node_id": {"type": ["string", "null"], "default": None},
                 "topic": {"type": "string", "default": ""},
                 "rel_paths": {"type": "array", "items": {"type": "string"}, "default": []},
-                "copy_to_local_tools": {"type": "boolean", "default": False},
                 "limit": {"type": "integer", "default": 20},
             },
-            ["node_id"],
+            [],
         ),
     ),
     _spec(
@@ -159,7 +158,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_companion_context",
         roles="lineage_companion",
         access="read",
-        description="[lineage_companion] 按阶段获取紧凑隔离视图（PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL / CRASH_RECOVERY / CONFERENCE_PARTICIPANT）。",
+        description="[lineage_companion] 按阶段获取紧凑隔离视图（PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL 含类 git status 分层工作台清单 worktree_inventory / CRASH_RECOVERY / CONFERENCE_PARTICIPANT）。",
         input_schema=_schema(
             {
                 "branch_id": {"type": "string"},
@@ -174,7 +173,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="lineage_companion",
         access="write",
         concludes_turn=True,
-        description="[lineage_companion] 开局战略聚焦寄语（focus_guidance_md <=600 字：聚焦核心科学问题与学派思想边界，绝不堆砌流水账），公示在途探索声明并可选更新本树 <=5 条置顶公理。",
+        description="[lineage_companion] 开局战略聚焦寄语（focus_guidance_md <=600 字：聚焦核心科学问题、立树机制基因与正交思想边界，绝不堆砌流水账），公示在途探索声明。",
         input_schema=_schema(
             {
                 "branch_id": {"type": "string"},
@@ -182,7 +181,6 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "focus_guidance_md": {"type": "string"},
                 "active_claim_md": {"type": "string", "default": ""},
                 "claimed_lead_id": {"type": ["string", "null"], "default": None},
-                "pinned_axioms": {"type": ["array", "null"], "items": {"type": "string"}, "default": None},
             },
             ["branch_id", "node_id", "focus_guidance_md"],
         ),
@@ -192,7 +190,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="lineage_companion",
         access="write",
         concludes_turn=True,
-        description="[lineage_companion] 在完成真实外部专家视角苏格拉底问答后记录反思结论与馆藏推荐编号，解锁 37%+ 跨树馆藏。",
+        description="[lineage_companion] 在完成真实外部专家视角苏格拉底问答后记录反思诊断结论，解锁 37%+ 跨树馆藏。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -200,7 +198,6 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "turns": {"type": "array", "items": {"type": "object"}},
                 "verdict_3state": {"type": "string"},
                 "diagnosis_summary_md": {"type": "string", "default": ""},
-                "recommended_entry_ids": {"type": "array", "items": {"type": "string"}, "default": []},
             },
             ["node_id", "selected_categories", "turns", "verdict_3state"],
         ),
@@ -211,7 +208,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[lineage_companion] 85% HANDOFF_SEAL 节点微仓库封存：写入一句话 About、2–4 个具体机制 topics（禁填 'general'）、自然学术散文 README、结构化死胡同、本树待挖前沿，并异步送审达到决策改变标准的论文胶囊。",
+        description="[lineage_companion] 85% HANDOFF_SEAL 节点微仓库自主 Push 封存：先审阅内置类 git status 清单 worktree_inventory（按需定向 glob/read，禁根目录 glob('**/*')），通过 curated_packages 自主核定入库清单，落盘唯一 README.md、登记死胡同、按实填报 0..2 条 proposed_frontier_leads（无高价值方向直接传 [] 绝不硬凑；本树自然挖空仅降槽休耕 slot_quota=0，归档权归研讨会/人类）并按需异步送审。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -237,7 +234,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                         ["category", "scope_condition_md", "failure_mechanism_md"],
                     ),
                 },
-                "pinned_axioms": {"type": ["array", "null"], "items": {"type": "string"}, "default": None},
+                "curated_packages": {"type": ["array", "null"], "items": {"type": "string"}, "default": None},
                 "candidate_rel_path": {"type": ["string", "null"], "default": None},
                 "is_empty_crash": {"type": "boolean", "default": False},
                 "tool_pain_point": {"type": ["string", "null"], "default": None},
@@ -307,7 +304,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="lineage_companion",
         access="write",
         concludes_turn=True,
-        description="[lineage_companion(参会态)] 在科学共同体研讨会提交独立学派立论、横向盲点交锋或焦点追辩发言（倡导 <=6000 字，硬上限 8000 字）。",
+        description="[lineage_companion(参会态)] 在双大区科学共同体研讨会（ACADEMIC 学术区 / PORTFOLIO 算力区）提交发言（前 2 轮全员强制开麦；第 3 轮起真自由讨论，免陪跑静坐与被点名反驳唤醒；ready_to_converge 默认 false，仅在确无新论据且无未答质询时标 true；倡导 <=4000 字）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -425,10 +422,11 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="propose_salvaged_lemma",
         roles="library_verifier",
         access="write",
-        description="[library_verifier] 沉船引理打捞：从废稿或已归档节点中提取独立严密的局部引理创建新盲审单（强异会话复验）。",
+        description="[library_verifier] 沉船引理打捞：从废稿或已归档节点中提取独立严密的局部引理创建新盲审单（强异会话复验）。Stage 2 双盲审稿官请直接传当前盲审单号 source_review_id（服务端安全反查绑定节点与冻结快照，回执绝不回显 source_node_id）；source_node_id 仅用于归档节点离线打捞兼容。",
         input_schema=_schema(
             {
-                "source_node_id": {"type": "string"},
+                "source_review_id": {"type": "string", "default": ""},
+                "source_node_id": {"type": "string", "default": ""},
                 "question_id": {"type": "string"},
                 "title": {"type": "string"},
                 "abstract_md": {"type": "string"},
@@ -436,7 +434,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "scope_notes_md": {"type": "string", "default": ""},
                 "bound_obs_ids": {"type": "array", "items": {"type": "string"}, "default": []},
             },
-            ["source_node_id", "question_id", "title", "abstract_md", "self_contained_proof_md", "bound_obs_ids"],
+            ["question_id", "title", "abstract_md", "self_contained_proof_md"],
         ),
     ),
 )

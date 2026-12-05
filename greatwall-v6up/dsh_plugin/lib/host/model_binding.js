@@ -60,6 +60,33 @@ export function extractLastAssistantText(surfaceSnap) {
   return ''
 }
 
+/** 仅从本轮新增消息切片中提取 assistant 文本与工具调用数，彻底杜绝把上一轮文本冒充本轮遗嘱。 */
+export function extractDeltaTurnMetrics(messages, beforeCount) {
+  if (!Array.isArray(messages) || beforeCount === null) {
+    return { lastAssistantText: '', hasNewAssistantReply: false, turnToolCallCount: null }
+  }
+  const delta = messages.slice(Math.max(0, beforeCount))
+  const lastAssistantText = extractLastAssistantText({ messages: delta })
+  let toolResultMsgs = 0
+  let toolCallBlocks = 0
+  for (const m of delta) {
+    if (!m || typeof m !== 'object') continue
+    if (m.role === 'tool' || m.role === 'toolResult') {
+      toolResultMsgs += 1
+    } else if (m.role === 'assistant' && Array.isArray(m.content)) {
+      for (const b of m.content) {
+        const bt = String(b?.type || '')
+        if (bt === 'tool_use' || bt === 'toolCall' || bt === 'tool-call') toolCallBlocks += 1
+      }
+    }
+  }
+  return {
+    lastAssistantText,
+    hasNewAssistantReply: Boolean(lastAssistantText),
+    turnToolCallCount: Math.max(toolResultMsgs, toolCallBlocks),
+  }
+}
+
 /**
  * 平台感知原生工具挂载强断言（纯函数，兼供单测校验）。
  * @param {string} role

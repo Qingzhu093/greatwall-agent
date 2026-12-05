@@ -16,6 +16,8 @@ DEFAULT_POLICY = {
     "priority_weight": 100,
     "max_active_branches": 3,
     "dispatch_policy": "NORMAL",
+    "max_revise_per_family": 1,
+    "human_reserve_slots": 1,
 }
 DRAIN_BY_POLICY = {"NO_NEW_DISPATCH": "FINISH_CURRENT_TURN", "PAUSED_ALL": "IMMEDIATE_YIELD"}
 OCCUPIED_BRANCHES = """
@@ -23,6 +25,7 @@ OCCUPIED_BRANCHES = """
     LEFT JOIN operator_runtime_slots s ON s.node_id = n.node_id
     WHERE n.question_id = ?
       AND COALESCE(n.is_pruned, 0) = 0
+      AND COALESCE(n.is_revise_leaf, 0) = 0
       AND (
         s.node_id IS NOT NULL OR (
             n.node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE','PENDING_REVIEW')
@@ -47,7 +50,9 @@ def scoped_to(row: dict[str, Any], question_id: str = "", node_id: str = "") -> 
 
 def runtime_slots(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [dict(row) for row in conn.execute(
-        """SELECT s.*, n.question_id, n.branch_id, n.node_status, n.control_state
+        """SELECT s.*, n.question_id, n.family_id, n.branch_id, n.node_status, n.control_state,
+                  COALESCE(n.is_revise_leaf, 0) AS is_revise_leaf,
+                  COALESCE(n.is_human_reserve, 0) AS is_human_reserve
            FROM operator_runtime_slots s JOIN lineage_nodes n ON n.node_id = s.node_id
            ORDER BY s.started_at, s.node_id"""
     )]
@@ -90,7 +95,10 @@ def effective_policy(
     arrangements: list[dict[str, Any]], question_id: str = "", node_id: str = "",
     *, base: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    result = {key: (base or {}).get(key, default) for key, default in DEFAULT_POLICY.items()}
+    result = {
+        key: (base[key] if (base is not None and key in base and base[key] is not None) else default)
+        for key, default in DEFAULT_POLICY.items()
+    }
     for row in arrangements:
         if scoped_to(row, question_id, node_id):
             result.update(row["patch"])
@@ -133,8 +141,13 @@ def validate_arrangement(arrangement: dict[str, Any]) -> tuple[str, str, dict[st
         target = "ALL"
     if scope not in ("PROJECT", "QUESTION", "NODE") or not target or (scope == "PROJECT" and target != "ALL"):
         raise FailClosedError(ERR_INVALID_INPUT, "运行安排需要有效的 scope_type 与 target_id（PROJECT 作用域请传 target_id='ALL'）")
-    limits = {"priority_weight": (-10000, 10000), "max_active_branches": (1, 100),
-              "max_concurrent_workers": (1, load_runtime_config()["max_concurrent_workers_hard_cap"])}
+    limits = {
+        "priority_weight": (-10000, 10000),
+        "max_active_branches": (1, 100),
+        "max_concurrent_workers": (1, load_runtime_config()["max_concurrent_workers_hard_cap"]),
+        "max_revise_per_family": (0, 5),
+        "human_reserve_slots": (0, 5),
+    }
     choices = {
         "dispatch_policy": ALLOWED_DISPATCH_POLICIES,
         "inflight_drain_mode": ALLOWED_DRAIN_MODES,
@@ -148,10 +161,10 @@ def validate_arrangement(arrangement: dict[str, Any]) -> tuple[str, str, dict[st
             raise FailClosedError(ERR_INVALID_INPUT, f"{key} 超出范围 {limits[key]}")
         if key in choices and value not in choices[key]:
             raise FailClosedError(ERR_INVALID_INPUT, f"{key} 不支持 {value!r}")
-    if scope != "PROJECT" and patch.keys() & {"max_concurrent_workers", "autonomy_mode"}:
-        raise FailClosedError(ERR_INVALID_INPUT, "全局并发与自动化模式需要 PROJECT 范围")
-    if scope == "NODE" and patch.keys() & {"priority_weight", "max_active_branches"}:
-        raise FailClosedError(ERR_INVALID_INPUT, "子题优先级与分支上限需要 PROJECT 或 QUESTION 范围")
+    if scope != "PROJECT" and patch.keys() & {"max_concurrent_workers", "autonomy_mode", "human_reserve_slots"}:
+        raise FailClosedError(ERR_INVALID_INPUT, "全局并发、总预备队槽位与自动化模式需要 PROJECT 范围")
+    if scope == "NODE" and patch.keys() & {"priority_weight", "max_active_branches", "max_revise_per_family"}:
+        raise FailClosedError(ERR_INVALID_INPUT, "子题优先级、分支上限与单树退修上限需要 PROJECT 或 QUESTION 范围")
     ends = str(arrangement.get("ends_on_kind") or "MANUAL").upper()
     if ends not in ("MANUAL", "AT_TIME", "AFTER_INFLIGHT_BATCH"):
         raise FailClosedError(ERR_INVALID_INPUT, "不支持的安排到期类型")

@@ -134,11 +134,23 @@ def _build_compact_triage_peers(conn: sqlite3.Connection, qid: str, review_id: s
             (qid, review_id),
         ).fetchall()
     ]
+    from .tools_topic_surveys import list_active_surveys_for_question
+
+    peer_surveys = [
+        {
+            "survey_id": str(r.get("survey_id") or ""),
+            "topic_slug": str(r.get("topic_slug") or ""),
+            "title": _compact_str(r.get("title"), 90),
+            "summary": _compact_str(r.get("one_line_summary"), 140),
+        }
+        for r in list_active_surveys_for_question(conn, qid, limit=8)
+    ]
     return {
         "question_goal_md": question_goal_md[:4000],
         "latest_ruling_summary_md": latest_ruling_summary_md[:1200],
         "peer_core_l3_catalog": peer_l3,
         "peer_l2_catalog": peer_l2,
+        "peer_surveys": peer_surveys,
         "open_lemma_gaps": open_gaps,
         "peer_in_review": peer_in_review,
     }
@@ -219,8 +231,8 @@ def tool_get_triage_manuscript_and_peers(
     guidance = (
         f"当前仅返回第 {eff_offset}–{next_offset}/{total_chars} 字符，请继续调用 get_triage_manuscript_and_peers(review_id='{review_id}', paper_offset={next_offset}) 翻阅正文续页。"
         if has_more
-        else "已完整拉取正文与同题全馆索引（如需翻阅完整/历史 L3、L2、外藏或综述轻索引，可调用 get_library_overview；精读单条请调 get_library_entry）。"
-        "请严守 Assume-True 价值假设与原题因果相关性准绳，调 submit_stage1_triage_decision 锁定初筛裁决并结束本回合。"
+        else "已完整拉取正文与同题全馆索引（含 CORE L3、L2 反例与已发布专题综述 peer_surveys；如需展开被取代旧版或精读条目请调 get_library_overview / get_library_entry）。"
+        "请基于 Assume-True（只假定技术成立，绝不禁止按实质科学增量拒稿！）做独立编辑部横评：若稿件属自我套娃审计、复述已知/综述既定事实或边角微调，应果断 REJECT_LOW_VALUE / REJECT_DUPLICATE，勿将 TREE_VERIFIED 当免拒通道；调 submit_stage1_triage_decision 锁定初筛裁决并结束本回合。"
     )
     return build_tool_receipt(
         conn=conn,
@@ -277,11 +289,11 @@ def tool_submit_stage1_triage_decision(
         if not dup_id:
             raise FailClosedError(ERR_INVALID_INPUT, "REJECT_DUPLICATE 必填在役撞车条目编号 duplicate_of_entry_id")
         dup_row = conn.execute(
-            "SELECT entry_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1",
+            "SELECT entry_id FROM internal_research_ledger WHERE entry_id = ? AND ledger_type IN ('L3_VERIFIED', 'L2_FAILURE_RECORD') AND is_active = 1",
             (dup_id,),
         ).fetchone()
         if dup_row is None:
-            raise FailClosedError(ERR_NOT_FOUND, f"duplicate_of_entry_id={dup_id!r} 不是有效的在役 L3 条目")
+            raise FailClosedError(ERR_NOT_FOUND, f"duplicate_of_entry_id={dup_id!r} 不是有效的在役 L3 或 L2 条目")
         s1_json = json.dumps(
             {"triage_verdict": tv, "duplicate_of_entry_id": dup_id, "triage_rationale_md": rationale},
             ensure_ascii=False,
@@ -306,6 +318,9 @@ def tool_submit_stage1_triage_decision(
             ambig_aid = _maybe_record_verifier_ambiguous_alert(
                 conn, question_id=question_id, review_id=review_id, alert_md=ambiguous_spec_alert_md, now=now
             )
+        from .control_plane.wave_engine import check_and_open_wave_conference
+
+        check_and_open_wave_conference(conn, question_id=question_id)
         return build_tool_receipt(
             conn=conn,
             tool_name="submit_stage1_triage_decision",
@@ -342,6 +357,9 @@ def tool_submit_stage1_triage_decision(
             ambig_aid = _maybe_record_verifier_ambiguous_alert(
                 conn, question_id=question_id, review_id=review_id, alert_md=ambiguous_spec_alert_md, now=now
             )
+        from .control_plane.wave_engine import check_and_open_wave_conference
+
+        check_and_open_wave_conference(conn, question_id=question_id)
         return build_tool_receipt(
             conn=conn,
             tool_name="submit_stage1_triage_decision",

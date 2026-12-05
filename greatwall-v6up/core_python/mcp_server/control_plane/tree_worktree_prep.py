@@ -1,4 +1,4 @@
-"""控制面子域（v0.4）：5+1 类分支独占工作树检出规则、`.parent_archive/` 同卷硬链接只读抽屉与退修任务单装配。"""
+"""控制面子域（v0.4.3-alpha.3）：统一极简空白工作台装配与退修纯叶子原稿还原。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .subproblem_locks import get_subproblem_active_spec_revision
 from .workspace_sync import (
-    hardlink_or_copy_readonly_tree,
+    copy_tree_clean,
     sync_approved_public_inputs,
     sync_public_instruments_and_skills_to_worktree,
 )
@@ -25,14 +25,10 @@ _SKIP_MOUNT_NAMES = frozenset(
         "venv",
         "node_modules",
         "inputs",
-        ".parent_archive",
         ".greatwall_donors",
-        ".greatwall_intra_donors",
         ".greatwall_library",
     }
 )
-_CLEAN_TOP_EXTS = frozenset({".py", ".json", ".csv", ".tsv", ".md", ".txt", ".yaml", ".yml", ".tex", ".lean"})
-_MAX_CLEAN_TOP_BYTES = 512 * 1024
 
 
 def _set_tree_readonly(root: Path) -> None:
@@ -69,74 +65,6 @@ def _copy_dir_clean(src: Path, dst: Path, *, skip_names: frozenset[str] = frozen
                 os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
             except OSError:
                 pass
-
-
-def _copy_curated_clean_desktop(src_base: Path, wt_dir: Path, candidate_rel_path: str | None = None) -> None:
-    """顺延/回溯时的桌面自动保洁：仅继承干净 `tools/*.py`、`papers/` 与轻量顶层入口工件，杜绝千文件雪球。"""
-    tools_src = src_base / "tools"
-    if tools_src.is_dir():
-        for py_fp in sorted(tools_src.rglob("*.py")):
-            if "__pycache__" in py_fp.parts or "shared_probes" in py_fp.parts:
-                continue
-            rel = py_fp.relative_to(src_base)
-            dst_fp = wt_dir / rel
-            dst_fp.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(py_fp, dst_fp)
-            try:
-                os.chmod(dst_fp, stat.S_IWRITE | stat.S_IREAD)
-            except OSError:
-                pass
-
-    papers_src = src_base / "papers"
-    if papers_src.is_dir():
-        _copy_dir_clean(papers_src, wt_dir / "papers")
-
-    if candidate_rel_path:
-        c_rel = str(candidate_rel_path).strip().replace("\\", "/").strip("/")
-        if c_rel and ".." not in Path(c_rel).parts:
-            c_fp = src_base / c_rel
-            if c_fp.is_file():
-                dst_c = wt_dir / c_rel
-                dst_c.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(c_fp, dst_c)
-                try:
-                    os.chmod(dst_c, stat.S_IWRITE | stat.S_IREAD)
-                except OSError:
-                    pass
-
-    _EPHEMERAL_TASK_FILES = frozenset({"REVISION_TASK.md", "MERGE_BRIEF.md"})
-    for child in sorted(src_base.iterdir()):
-        if not child.is_file() or child.name.startswith("."):
-            continue
-        if child.name in _EPHEMERAL_TASK_FILES:
-            continue
-        if child.suffix.lower() not in _CLEAN_TOP_EXTS:
-            continue
-        try:
-            if child.stat().st_size > _MAX_CLEAN_TOP_BYTES:
-                continue
-        except OSError:
-            continue
-        dst_top = wt_dir / child.name
-        if not dst_top.exists():
-            shutil.copy2(child, dst_top)
-            try:
-                os.chmod(dst_top, stat.S_IWRITE | stat.S_IREAD)
-            except OSError:
-                pass
-
-
-def _list_compact_file_tree(root: Path, max_files: int = 24) -> list[str]:
-    if not root.is_dir():
-        return []
-    rels: list[str] = []
-    for fp in sorted(root.rglob("*")):
-        if not fp.is_file() or "__pycache__" in fp.parts or fp.suffix.lower() == ".pyc":
-            continue
-        rels.append(fp.relative_to(root).as_posix())
-        if len(rels) >= max_files:
-            break
-    return rels
 
 
 def write_published_markers_to_worktree(
@@ -218,12 +146,12 @@ def _prepare_revision_task_bundle(
         anc_wt = str(anchor_node["worktree_abs_path"] or "").strip()
         src_cand = Path(anc_snap) if (anc_snap and Path(anc_snap).is_dir()) else (Path(anc_wt) if (anc_wt and Path(anc_wt).is_dir()) else None)
         if src_cand is not None:
-            _copy_curated_clean_desktop(src_cand, wt_dir, anchor_node["candidate_rel_path"] or rrow["artifact_rel_path"])
+            copy_tree_clean(src_cand, wt_dir, readonly=False, skip_names=_SKIP_MOUNT_NAMES)
             copied_source = True
     if not copied_source:
         snap_p = str(rrow["artifact_snapshot_abs_path"] or "").strip()
         if snap_p and Path(snap_p).is_dir():
-            _copy_curated_clean_desktop(Path(snap_p), wt_dir, rrow["artifact_rel_path"])
+            copy_tree_clean(Path(snap_p), wt_dir, readonly=False, skip_names=_SKIP_MOUNT_NAMES)
 
     rev_reqs = []
     try:
@@ -245,10 +173,12 @@ def _prepare_revision_task_bundle(
         claims_md = ""
 
     ledger_md = ""
+    reviewer_comment_md = ""
     try:
         raw_s2 = (rrow["stage2_ledger_json"] if "stage2_ledger_json" in rrow.keys() else None) or rrow["stage1_ledger_json"] or "{}"
         l_obj = json.loads(raw_s2)
         if isinstance(l_obj, dict):
+            reviewer_comment_md = str(l_obj.get("reviewer_comment_md") or "").strip()
             items = l_obj.get("ledger_items") or []
             lines = []
             for it in items[:10]:
@@ -258,6 +188,8 @@ def _prepare_revision_task_bundle(
             ledger_md = "\n".join(lines)
     except Exception:
         ledger_md = ""
+    if not reviewer_comment_md and "delivery_notes_md" in rrow.keys():
+        reviewer_comment_md = str(rrow["delivery_notes_md"] or "").strip()
 
     req_bullets = "\n".join(f"{i}. {req}" for i, req in enumerate(rev_reqs, 1)) or "（请对照下方红队验真账本消除核心硬伤）"
     dir_hint = str(rrow["manuscript_dir_rel_path"] or "").strip() or "papers/<slug>"
@@ -274,7 +206,8 @@ def _prepare_revision_task_bundle(
         f"- **重投契约**：请严格围绕原锁定待验主张补齐下方 1–3 条核心硬伤（严禁偷换为无关新命题），自测通过后直接总结修改清单并结束回合，由伴随通过 `manuscript_submissions` 传入 `revises_review_id='{target_review_id}'` 直通 Stage 2 重投。\n\n"
         + (f"## 原锁定核心待验主张 (claims_to_verify)\n{claims_md}\n\n" if claims_md else "")
         + f"## 红队硬伤修改要求 (1–3 条)\n{req_bullets}\n\n"
-        f"## Stage 2 红队验真账本摘要\n{ledger_md or '（无附加账本明细）'}\n"
+        + (f"## Stage 2 审稿人总评与详细批注\n{reviewer_comment_md}\n\n" if reviewer_comment_md else "")
+        + f"## Stage 2 红队验真账本摘要\n{ledger_md or '（无附加账本明细）'}\n"
     )
     (wt_dir / "REVISION_TASK.md").write_text(task_md, encoding="utf-8")
 
@@ -294,128 +227,21 @@ def prepare_node_worktree(
     clean_slate: bool = False,
     target_review_id: str | None = None,
 ) -> Path:
-    """按 v0.4 5+1 类分支工作树规则装配独占节点工作树 `worktrees/<node_id>/`。"""
+    """v0.4.3-alpha.3 极简工作树装配：
+    1. 常规 5 类探索节点（初代 / 顺延 / 回溯 / 同树交融 / 跨树合体）一律从干净空白工作台起步（仅同步只读 inputs/ 与仪器手册），
+       由新一代全新伴随在 0% PRE_SPAWN 按需自主 pull_lineage(checkout) 预备桌面，探索者随后完全自由读写；
+    2. 唯一例外为盲审退修纯叶子（REVISE_MANUSCRIPT，跳过 PRE_SPAWN），由内核直接完整恢复原送审冻结快照并写入 REVISION_TASK.md。
+    """
+    _ = (secondary_intra_ids, cross_donor_ids, clean_slate)
     ws = Path(os.path.realpath(workspace_root or os.getcwd()))
     wt_dir = ws / "worktrees" / node_id
     wt_dir.mkdir(parents=True, exist_ok=True)
-    (wt_dir / "tools").mkdir(parents=True, exist_ok=True)
-    (wt_dir / "papers").mkdir(parents=True, exist_ok=True)
-    (wt_dir / "runs").mkdir(parents=True, exist_ok=True)
 
     kind_u = str(lead_kind or "EXTEND").strip().upper()
-    is_symmetric_merge = kind_u in ("INTRA_MERGE", "SYNTHESIS_MERGE") or bool(cross_donor_ids) or bool(secondary_intra_ids)
-
-    # 1. 异步退修短槽（REVISE_MANUSCRIPT）优先恢复送审快照（或接盘续修继承前任杂务修改）并生成 REVISION_TASK.md
     if kind_u == "REVISE_MANUSCRIPT" and target_review_id:
         _prepare_revision_task_bundle(conn, target_review_id=str(target_review_id), wt_dir=wt_dir, anchor_node=anchor_node)
-    elif anchor_node is not None and not is_symmetric_merge:
-        # 2. 单亲顺延深挖（EXTEND）/ 单亲回溯分叉（BACKTRACK_BRANCH）
-        snap_p = str(anchor_node["retained_snapshot_abs_path"] or "").strip()
-        parent_wt = str(anchor_node["worktree_abs_path"] or "").strip()
-        src_base = (
-            Path(os.path.realpath(snap_p))
-            if (snap_p and Path(snap_p).is_dir())
-            else (Path(os.path.realpath(parent_wt)) if (parent_wt and Path(parent_wt).is_dir()) else None)
-        )
-        if src_base is not None:
-            # 无论是否 clean_slate，均将父快照全量历史文件通过同卷硬链接 + 0o444 只读收纳进 .parent_archive/
-            parent_archive_dir = wt_dir / ".parent_archive"
-            hardlink_or_copy_readonly_tree(src_base, parent_archive_dir, skip_names=_SKIP_MOUNT_NAMES)
-            if not (kind_u == "BACKTRACK_BRANCH" and clean_slate):
-                _copy_curated_clean_desktop(src_base, wt_dir, anchor_node["candidate_rel_path"])
+        write_published_markers_to_worktree(conn, str(family_row["family_id"]), wt_dir)
 
-    # 3. 为本树已过审 L3 的旧论文目录写只读防重投标记
-    write_published_markers_to_worktree(conn, str(family_row["family_id"]), wt_dir)
-
-    # 4. 统一多亲对称交融工作台（树内 INTRA_MERGE 与跨树 SYNTHESIS_MERGE 100% 同构）：
-    #    主桌面 tools/ 与 papers/ 保持中立空白（绝不偏袒任一亲本），全部供体平等只读挂载至 .greatwall_donors/<nid>/
-    merge_donor_ids: list[str] = []
-    if is_symmetric_merge:
-        raw_donors: list[str] = []
-        if cross_donor_ids:
-            raw_donors.extend(str(x).strip() for x in cross_donor_ids if str(x).strip())
-        else:
-            if anchor_node is not None:
-                raw_donors.append(str(anchor_node["node_id"]))
-            raw_donors.extend(str(x).strip() for x in secondary_intra_ids if str(x).strip())
-        merge_donor_ids = list(dict.fromkeys(raw_donors))
-
-    if merge_donor_ids:
-        is_cross_merge = bool(cross_donor_ids) or kind_u == "SYNTHESIS_MERGE"
-        donors_root = wt_dir / ".greatwall_donors"
-        donors_root.mkdir(parents=True, exist_ok=True)
-        merge_title = "跨树合体双亲交融导览" if is_cross_merge else "同树多枝对称交融导览"
-        index_lines = [
-            f"# {merge_title} (`MERGE_BRIEF.md`)\n",
-            "- 主工作目录 `tools/` 与 `papers/` 已保持中立空白（防止先入为主偏袒任一供体）；全部供体快照平等挂载于 `.greatwall_donors/<node_id>/`：",
-            "  1. 浏览供体完整演化树图：`pull_lineage(node_id=..., mode='tree', family_id='<donor_family_id>')`；",
-            "  2. 按需检出任意历史节点模块：`pull_lineage(node_id=..., mode='checkout', target_node_id='<nid>', copy_to_local_tools=True)`；",
-            "  3. 如需复用公开馆藏定理胶囊：`get_library_entry(entry_id='<L3-ID>', node_id=..., mount_to_worktree=True)`。\n",
-        ]
-        for did in merge_donor_ids:
-            drow = conn.execute(
-                """
-                SELECT node_id, family_id, retained_snapshot_abs_path, worktree_abs_path,
-                       about_md, topics_json, packages_json, readme_md
-                FROM lineage_nodes WHERE node_id = ?
-                """,
-                (did,),
-            ).fetchone()
-            if drow is None:
-                continue
-            dfam = str(drow["family_id"] or "")
-            src_d = str(drow["retained_snapshot_abs_path"] or "").strip()
-            if not src_d or not Path(src_d).is_dir():
-                src_d = str(drow["worktree_abs_path"] or "").strip()
-            dst_d = donors_root / did
-            dst_d.mkdir(parents=True, exist_ok=True)
-            if src_d and Path(src_d).is_dir():
-                hardlink_or_copy_readonly_tree(Path(src_d), dst_d, skip_names=_SKIP_MOUNT_NAMES)
-            files_preview = _list_compact_file_tree(dst_d, max_files=20)
-            topics_str = ", ".join(str(x) for x in json.loads(drow["topics_json"] or "[]"))
-            pkgs_str = ", ".join(str(x) for x in json.loads(drow["packages_json"] or "[]"))
-            donor_l3s = conn.execute(
-                """
-                SELECT entry_id, title
-                FROM internal_research_ledger
-                WHERE ledger_type = 'L3_VERIFIED' AND is_active = 1 AND author_family_id = ?
-                  AND COALESCE(entry_tier, 'CORE') = 'CORE' AND superseded_by_entry_id IS NULL
-                ORDER BY created_at DESC LIMIT 4
-                """,
-                (dfam,),
-            ).fetchall()
-            donor_des = conn.execute(
-                """
-                SELECT category, scope_condition_md, failure_mechanism_md
-                FROM lineage_dead_ends WHERE node_id = ? ORDER BY created_at DESC LIMIT 3
-                """,
-                (did,),
-            ).fetchall()
-            index_lines.append(f"## 供体节点 `{did}`（隶属学派树 `{dfam}`）")
-            index_lines.append(f"- **About**：{drow['about_md'] or '（详见节点 README）'}")
-            if topics_str:
-                index_lines.append(f"- **Topics**：{topics_str}")
-            if pkgs_str:
-                index_lines.append(f"- **Packages**：`{pkgs_str}`")
-            if files_preview:
-                index_lines.append(f"- **只读快照路径**（`.greatwall_donors/{did}/`）：`{', '.join(files_preview)}`")
-            if donor_l3s:
-                l3_briefs = [f"`{r['entry_id']}` ({r['title'][:50]})" for r in donor_l3s]
-                index_lines.append(f"- **所属家族在役 CORE L3**：{'; '.join(l3_briefs)}")
-            if donor_des:
-                de_briefs = [f"[{d['category']}] {str(d['scope_condition_md'])[:60]} -> {str(d['failure_mechanism_md'])[:80]}" for d in donor_des]
-                index_lines.append(f"- **已知死胡同**：{' | '.join(de_briefs)}")
-            readme_excerpt = str(drow["readme_md"] or "").strip()[:900]
-            if readme_excerpt:
-                index_lines.append(f"\n### 供体 `{did}` README 摘录\n{readme_excerpt}")
-            index_lines.append("")
-            _set_tree_readonly(dst_d)
-        index_text = "\n".join(index_lines)
-        (donors_root / "MERGE_BRIEF.md").write_text(index_text, encoding="utf-8")
-        (donors_root / "DONOR_INDEX.md").write_text(index_text, encoding="utf-8")
-        _set_tree_readonly(donors_root)
-
-    # 6. 同步公开题面/生效裁决与活跃科研仪器
     p0 = conn.execute("SELECT shared_inputs_json FROM parse0_contract WHERE contract_id = 'active'").fetchone()
     shared_rels = json.loads(p0["shared_inputs_json"] or "[]") if p0 else []
     q_rev = get_subproblem_active_spec_revision(conn, question_id)

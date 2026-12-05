@@ -1,14 +1,17 @@
-"""脉冲研讨会《研讨会公报》8 类标准动作、四道 Pre-flight 干跑门禁与原子落地（v0.3.3）。
+"""脉冲研讨会《研讨会公报》11 类正交动作、Pre-flight 干跑门禁（含「有槽必有单」守恒）与原子落地（v0.4.3-alpha.5）。
 
-8 类标准动作：
-1. `SET_TREE_SLOTS`：动态调树并发铲子配额（缩编不强杀，多余在途铲子下发温和 `DRAIN_AFTER_TURN`）；
-2. `PRUNE_BRANCH_TIP`：标记某枝末端 `is_pruned=1`，清理孤立前沿与可选缺口，在途慢铲子温和收尾；
-3. `ARCHIVE_FAMILY`：归档停产学派树（严守保护期与开会后新 L3 防误杀），可选自动捞取最多 2 末端走抢救性盲审；
+11 类正交动作：
+1. `SET_TREE_SLOTS`：动态调树并发铲子配额（缩编不强杀，物理豁免退修纯叶子与人类总预备队）；
+2. `PRUNE_BRANCH_TIP`：标记某枝末端 `is_pruned=1`，精准清理 `anchor_node_id=nid` 孤立前沿（零株连），在途慢铲子温和收尾；
+3. `ARCHIVE_FAMILY`：归档停产学派树（严守保护期与开会后新 CORE L3 防误杀），可选捞取最多 2 末端走抢救性盲审；
 4. `OPEN_NEW_TREE`：开辟正交新学派树（严禁复活死树），写入 `protection_waves_left=1` 与种子前沿；
-5. `SPAWN_SYNTHESIS`：跨树双供体合体建新树（双亲须不同学派），写 `CROSS_TREE_SYNTHESIS` 种子前沿；
-6. `DISCRIMINATOR`：向工造司签发判别实验工单；
-7. `CONVERGE_SUBPROBLEM`：组合完备核验（`CONVERGE_FULL_COMPOSITE`）或饱和止盈（`CONVERGE_SATURATED`）；
-8. `PAUSE_FOR_HUMAN`：挂起子题等待人类拍板。
+5. `SPAWN_SYNTHESIS`：跨树双供体合体建新树（双亲须不同学派），写 `SYNTHESIS_MERGE` 种子前沿；
+6. `MANAGE_FRONTIER_POOL`：前沿工单池治理（`DROP / REPRIORITIZE / SEED`）；
+7. `RESOLVE_HOLIDAY_BETS`：待决夜科学假说池清算（`PROMOTE_TO_LEAD / DISMISSED`）；
+8. `DISCRIMINATOR`：向工造司签发判别实验工单；
+9. `MANAGE_LEMMA_GAP`：悬赏池治理（`CREATE / PROMOTE_LOAD_BEARING / DEMOTE_NON_BLOCKING / CANCEL`）；
+10. `CONVERGE_SUBPROBLEM`：组合完备核验（`CONVERGE_FULL_COMPOSITE`，兼容单篇 `FULL_GOAL` 与多篇拼接）或饱和止盈（`CONVERGE_SATURATED`），一律触发方案 ② 人类硬审批；
+11. `PAUSE_FOR_HUMAN`：挂起子题等待人类拍板（`AUTOPILOT` 物理禁用）。
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from typing import Any, Iterator
 from ..db.enums import ALLOWED_CONVERGENCE_MODES, ALLOWED_WAVE_VERDICT_ACTIONS
 from ..db_schema import ERR_INVALID_INPUT, ERR_LOCKED, ERR_NOT_FOUND, FailClosedError, utc_now_iso
 from ..mcp_core_helpers import load_runtime_config, next_prefixed_id
-from .effects_outbox import cancel_stale_effects_for_target
+from .effects_outbox import cancel_stale_effects_for_target, enqueue_runtime_effect
 from .lifecycle_ops import submit_works_ticket
 from .subproblem_locks import evaluate_subproblem_locks, get_subproblem_active_spec_revision, set_subproblem_state
 from .tree_frontier import add_frontier_lead
@@ -32,11 +35,23 @@ from .wave_verdict_gap_actions import (
     exec_spawn_synthesis_action,
     validate_manage_lemma_gap_action,
 )
+from .wave_verdict_pool_actions import (
+    check_slot_supply_conservation,
+    drain_live_nodes as _drain_live_nodes,
+    enqueue_salvage_review,
+    exec_converge_subproblem_action as _exec_converge,
+    exec_manage_frontier_pool_action,
+    exec_resolve_holiday_bets_action,
+    preflight_validate_pool_and_bet_action,
+    validate_manage_frontier_pool_static,
+    validate_resolve_holiday_bets_static,
+)
 
 
 _PHASES = (
     ("ARCHIVE_FAMILY", "PRUNE_BRANCH_TIP", "SET_TREE_SLOTS"),
     ("OPEN_NEW_TREE", "SPAWN_SYNTHESIS"),
+    ("MANAGE_FRONTIER_POOL", "RESOLVE_HOLIDAY_BETS"),
     ("DISCRIMINATOR", "MANAGE_LEMMA_GAP", "CONVERGE_SUBPROBLEM", "PAUSE_FOR_HUMAN"),
 )
 _PHASE_BY_ACTION = {action: phase for phase, actions in enumerate(_PHASES) for action in actions}
@@ -86,7 +101,7 @@ def validate_wave_actions(actions: list[dict[str, Any]]) -> None:
         if kind not in ALLOWED_WAVE_VERDICT_ACTIONS:
             raise FailClosedError(
                 ERR_INVALID_INPUT,
-                f"actions[{idx}] 非法动作类型 {kind!r}，v0.3.3 仅允许 {sorted(ALLOWED_WAVE_VERDICT_ACTIONS)}",
+                f"actions[{idx}] 非法动作类型 {kind!r}，仅允许 11 类正交动作 {sorted(ALLOWED_WAVE_VERDICT_ACTIONS)}",
             )
 
         if kind == "SET_TREE_SLOTS":
@@ -150,6 +165,12 @@ def validate_wave_actions(actions: list[dict[str, Any]]) -> None:
         elif kind == "MANAGE_LEMMA_GAP":
             pass
 
+        elif kind == "MANAGE_FRONTIER_POOL":
+            validate_manage_frontier_pool_static(action, idx)
+
+        elif kind == "RESOLVE_HOLIDAY_BETS":
+            validate_resolve_holiday_bets_static(action, idx)
+
         elif kind == "CONVERGE_SUBPROBLEM":
             mode = str(action.get("mode") or action.get("convergence_mode") or "").strip().upper()
             if mode not in ALLOWED_CONVERGENCE_MODES:
@@ -160,8 +181,8 @@ def validate_wave_actions(actions: list[dict[str, Any]]) -> None:
             ids = action.get("composite_entry_ids") or []
             if not isinstance(ids, list) or any(not isinstance(e, str) or not e.strip() for e in ids):
                 raise FailClosedError(ERR_INVALID_INPUT, f"actions[{idx}] composite_entry_ids 必须为馆藏编号数组")
-            if mode == "CONVERGE_FULL_COMPOSITE" and (len(ids) < 2 or len(set(ids)) != len(ids)):
-                raise FailClosedError(ERR_INVALID_INPUT, "CONVERGE_FULL_COMPOSITE 须点名至少两篇不同的核心 L3")
+            if mode == "CONVERGE_FULL_COMPOSITE" and (len(ids) < 1 or len(set(ids)) != len(ids)):
+                raise FailClosedError(ERR_INVALID_INPUT, "CONVERGE_FULL_COMPOSITE 须点名至少 1 篇不同的核心 L3（单篇须为 FULL_GOAL，多篇须组合覆盖完整目标）")
             converge_modes.append(mode)
 
         elif kind == "PAUSE_FOR_HUMAN":
@@ -191,11 +212,12 @@ def preflight_validate_wave_actions(
     conf: sqlite3.Row,
     actions: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """四道 Pre-flight 数据库干跑硬门禁（提交公报与带补丁批复前均执行，任一违例立刻 Fail-Closed）：
+    """五道 Pre-flight 数据库干跑硬门禁（提交公报与带补丁批复前均执行，任一违例立刻 Fail-Closed）：
     1. 总铲子守恒：推演执行所有调槽/归档/开树/合体后，活跃树 sum(slot_quota) <= M；
     2. 保护期与防误杀：禁止归档 protection_waves_left > 0 或开会后新出核心 L3 的树，禁止复用 ARCHIVED 死树名；
     3. 真跨树合体与正交签名：SPAWN_SYNTHESIS 双亲必须属于不同学派树；
-    4. 收敛排他与实证门槛：CONVERGE_FULL_COMPOSITE 须至少 2 篇当前口径有效核心 L3（rigor>=7）；CONVERGE_SATURATED 须无 OPEN 承重缺口。
+    4. 收敛排他与实证门槛：CONVERGE_FULL_COMPOSITE 须至少 1 篇当前口径有效核心 L3（rigor>=7；单篇须为 FULL_GOAL）；CONVERGE_SATURATED 须无 OPEN 承重缺口；
+    5. 有槽必有单守恒：每棵预演后 slot_quota > 0 的已有活跃树必须有在跑主线节点或 >=1 条可用 OPEN 主线工单（结题/挂起豁免）。
     """
     validate_wave_actions(actions)
     qid = str(conf["question_id"])
@@ -223,7 +245,33 @@ def preflight_validate_wave_actions(
     }
     archived_in_plan: set[str] = set()
     created_fids: set[str] = set()
+    pruned_node_ids: set[str] = set()
+    dropped_lead_ids: set[str] = set()
+    seeded_leads_by_family: dict[str, int] = {}
     violations: list[str] = []
+
+    # 预先登记本公报计划归档、剪枝与新建的学派树，供同公报 MANAGE_FRONTIER_POOL / RESOLVE_HOLIDAY_BETS 精确引用
+    pruned_in_plan: set[str] = set()
+    for a in actions:
+        ak = _action_kind(a)
+        if ak == "ARCHIVE_FAMILY":
+            afid = str(a.get("family_id") or "").strip()
+            if afid:
+                archived_in_plan.add(afid)
+        elif ak == "PRUNE_BRANCH_TIP":
+            pnid = str(a.get("node_id") or a.get("target_node_id") or "").strip()
+            if pnid:
+                pruned_in_plan.add(pnid)
+        elif ak == "OPEN_NEW_TREE":
+            nfid = str(a.get("family_id") or "").strip()
+            if nfid:
+                created_fids.add(nfid)
+        elif ak == "SPAWN_SYNTHESIS":
+            tfid = str(a.get("target_family_id") or "").strip()
+            if tfid:
+                created_fids.add(tfid)
+    archived_in_plan_seen: set[str] = set()
+    created_fids_seen: set[str] = set()
 
     for idx, action in enumerate(actions):
         kind = _action_kind(action)
@@ -257,7 +305,7 @@ def preflight_validate_wave_actions(
                 violations.append(
                     f"actions[{idx}] 防误杀拦截：学派树 {fid!r} 在开会后已产出新主干 CORE L3（{new_l3['entry_id']}），禁止永久归档（如需腾槽请使用 SET_TREE_SLOTS 将 slot_quota 置为 0 可逆休耕）"
                 )
-            archived_in_plan.add(fid)
+            archived_in_plan_seen.add(fid)
             sim_slots.pop(fid, None)
 
         elif kind == "SET_TREE_SLOTS":
@@ -276,12 +324,30 @@ def preflight_validate_wave_actions(
             ).fetchone()
             if row is None:
                 violations.append(f"actions[{idx}] PRUNE_BRANCH_TIP：子题 {qid} 无节点 {nid!r}")
+            else:
+                pruned_node_ids.add(nid)
 
         elif kind == "MANAGE_LEMMA_GAP":
             try:
                 validate_manage_lemma_gap_action(conn, qid, action, idx)
             except FailClosedError as exc:
                 violations.append(exc.message)
+
+        elif kind in ("MANAGE_FRONTIER_POOL", "RESOLVE_HOLIDAY_BETS"):
+            preflight_validate_pool_and_bet_action(
+                conn,
+                qid=qid,
+                kind=kind,
+                action=action,
+                idx=idx,
+                families=families,
+                created_fids=created_fids,
+                archived_in_plan=archived_in_plan,
+                pruned_in_plan=pruned_in_plan,
+                violations=violations,
+                dropped_lead_ids=dropped_lead_ids,
+                seeded_leads_by_family=seeded_leads_by_family,
+            )
 
         elif kind == "OPEN_NEW_TREE":
             fid = str(action.get("family_id") or "").strip()
@@ -294,9 +360,9 @@ def preflight_validate_wave_actions(
                         )
                     else:
                         violations.append(f"actions[{idx}] OPEN_NEW_TREE：学派树 {fid!r} 已存在，请用 SET_TREE_SLOTS")
-                if fid in created_fids:
+                if fid in created_fids_seen:
                     violations.append(f"actions[{idx}] OPEN_NEW_TREE：同一公报中 family_id={fid!r} 重复")
-                created_fids.add(fid)
+                created_fids_seen.add(fid)
             key = fid or f"__new_tree_{idx}"
             sim_slots[key] = int(action.get("slot_quota", 1))
 
@@ -322,7 +388,9 @@ def preflight_validate_wave_actions(
                 existing = families.get(tfid)
                 if existing is not None and str(existing.get("family_status")) == "ARCHIVED":
                     violations.append(f"actions[{idx}] SPAWN_SYNTHESIS：不可复用已归档学派名 {tfid!r}")
-                created_fids.add(tfid)
+                elif tfid in created_fids_seen:
+                    violations.append(f"actions[{idx}] SPAWN_SYNTHESIS：同一公报中 target_family_id={tfid!r} 与其他新建树重名")
+                created_fids_seen.add(tfid)
             key = tfid or f"__syn_tree_{idx}"
             sim_slots[key] = int(action.get("slot_quota", 1))
 
@@ -341,7 +409,7 @@ def preflight_validate_wave_actions(
                 entry_ids = [str(e).strip() for e in (action.get("composite_entry_ids") or [])]
                 rows = conn.execute(
                     """
-                    SELECT entry_id FROM internal_research_ledger
+                    SELECT entry_id, goal_coverage FROM internal_research_ledger
                     WHERE question_id = ?
                       AND entry_id IN (SELECT value FROM json_each(?))
                       AND ledger_type = 'L3_VERIFIED' AND is_active = 1
@@ -353,7 +421,11 @@ def preflight_validate_wave_actions(
                 ).fetchall()
                 if len(rows) != len(entry_ids):
                     violations.append(
-                        f"actions[{idx}] 组合完备拦截：composite_entry_ids 须全部为当前口径 v{active_rev}、有效且 rigor>=7 的主干 CORE L3"
+                        f"actions[{idx}] 收敛核验拦截：composite_entry_ids 须全部为当前口径 v{active_rev}、有效且 rigor>=7 的主干 CORE L3"
+                    )
+                elif len(rows) == 1 and str(rows[0]["goal_coverage"] or "") != "FULL_GOAL":
+                    violations.append(
+                        f"actions[{idx}] 单篇收敛拦截：仅点名 1 篇 {rows[0]['entry_id']} 时，该篇必须经盲审标为 goal_coverage='FULL_GOAL'（部分引理须至少 2 篇组合拼接）"
                     )
 
         elif kind == "PAUSE_FOR_HUMAN":
@@ -363,7 +435,7 @@ def preflight_validate_wave_actions(
                     "请在当前保守默认口径下给出确定性调度动作，并将需人类事后审阅的口径疑问写入 human_review_notes_md。"
                 )
 
-    for fid in archived_in_plan:
+    for fid in archived_in_plan_seen:
         if any(_action_kind(a) == "SET_TREE_SLOTS" and str(a.get("family_id") or "").strip() == fid and int(a.get("slot_quota", 0)) > 0 for a in actions):
             violations.append(f"冲突动作：不能在同一公报中对学派树 {fid!r} 既 ARCHIVE_FAMILY 又分配正 slot_quota")
         sim_slots.pop(fid, None)
@@ -373,6 +445,18 @@ def preflight_validate_wave_actions(
         violations.append(
             f"总铲子守恒拦截：拟调整后子题 {qid} 活跃树总槽位 sum(slot_quota)={total_after} 超过子题上限 M={max_slots}（请先通过 SET_TREE_SLOTS 缩编或 ARCHIVE_FAMILY 腾槽）"
         )
+
+    check_slot_supply_conservation(
+        conn,
+        qid=qid,
+        actions=actions,
+        sim_slots=sim_slots,
+        created_fids=created_fids,
+        pruned_node_ids=pruned_node_ids,
+        dropped_lead_ids=dropped_lead_ids,
+        seeded_leads_by_family=seeded_leads_by_family,
+        violations=violations,
+    )
 
     if violations:
         raise FailClosedError(ERR_LOCKED, "Pre-flight 公报干跑门禁拦截：\n- " + "\n- ".join(violations))
@@ -400,80 +484,6 @@ def prepare_wave_growth(
     yield {}
 
 
-def enqueue_salvage_review(conn: sqlite3.Connection, node: sqlite3.Row, now: str) -> str | None:
-    """将具备实证记录的停产/剪枝末端推入非阻塞抢救性盲审（不重复入队）。"""
-    readme_text = str(node["readme_md"] or "").strip()
-    about_text = str(node["about_md"] or "").strip()
-    if (not readme_text and not about_text) or str(node["evidence_grade"] or "NONE") not in ("MEASURED", "ARTIFACT_ONLY"):
-        return None
-    if conn.execute(
-        "SELECT 1 FROM review_queue WHERE source_node_id = ? AND review_status NOT IN ('CLOSED_REFUTED', 'CLOSED_REVISE', 'CLOSED_LOW_VALUE', 'CLOSED_DUPLICATE')",
-        (node["node_id"],),
-    ).fetchone() is not None:
-        return None
-    if conn.execute(
-        "SELECT 1 FROM internal_research_ledger WHERE author_node_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1",
-        (node["node_id"],),
-    ).fetchone() is not None:
-        return None
-    review_id = next_prefixed_id(conn, "review_queue", "review_id", "rev_")
-    title = (about_text or f"抢救性引理 {node['node_id']}")[:160]
-    snapshot_body = f"## About\n{about_text}\n\n## README\n{readme_text}".strip()
-    conn.execute(
-        """
-        INSERT INTO review_queue(
-            review_id, question_id, source_node_id, source_type, proposer_session_id,
-            non_blocking, manuscript_title, spec_revision, column_a_snapshot_md,
-            bound_obs_ids_json, artifact_rel_path, artifact_snapshot_abs_path,
-            manuscript_lineage_key, created_at, updated_at
-        ) VALUES (?, ?, ?, 'AUDITOR_SALVAGED_LEMMA', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            review_id, node["question_id"], node["node_id"], node["companion_session_id"],
-            title, int(node["spec_revision"] or 0), snapshot_body,
-            node["bound_obs_ids_json"] or "[]", node["candidate_rel_path"],
-            node["retained_snapshot_abs_path"], f"mlk_salvage_{node['node_id']}", now, now,
-        ),
-    )
-    return review_id
-
-
-def _drain_live_nodes(
-    conn: sqlite3.Connection,
-    nodes: list[sqlite3.Row],
-    *,
-    reason: str,
-    now: str,
-    mark_pruned: bool = False,
-) -> list[str]:
-    """对在途慢铲子下发温和 DRAIN_AFTER_TURN 收尾（绝不强杀，留档封存）。"""
-    drained: list[str] = []
-    for node in nodes:
-        nid = str(node["node_id"])
-        generation = int(node["control_generation"] or 1) + 1
-        conn.execute(
-            """
-            UPDATE lineage_nodes
-            SET control_state = 'DRAIN_AFTER_TURN',
-                control_generation = ?,
-                pending_handoff_reason = ?,
-                is_pruned = CASE WHEN ? = 1 THEN 1 ELSE is_pruned END,
-                updated_at = ?
-            WHERE node_id = ?
-            """,
-            (generation, reason, 1 if mark_pruned else 0, now, nid),
-        )
-        cancel_stale_effects_for_target(
-            conn,
-            target_type="NODE",
-            target_id=nid,
-            below_generation=generation,
-            kinds=("SPAWN_PAIR", "DRAIN_AND_STOP_NODE", "CANCEL_NODE_SESSION"),
-        )
-        drained.append(nid)
-    return drained
-
-
 def _exec_set_tree_slots(conn: sqlite3.Connection, conf: sqlite3.Row, action: dict[str, Any], now: str) -> dict[str, Any]:
     qid = str(conf["question_id"])
     fid = str(action["family_id"]).strip()
@@ -489,13 +499,15 @@ def _exec_set_tree_slots(conn: sqlite3.Connection, conf: sqlite3.Row, action: di
         "UPDATE method_families SET slot_quota = ? WHERE question_id = ? AND family_id = ?",
         (new_quota, qid, fid),
     )
-    # 若缩编后配额小于在途铲子数，按创建时间倒序温和 DRAIN 多余铲子，绝不强杀
+    # 若缩编后配额小于在途主线铲子数，按创建时间倒序温和 DRAIN 多余主线铲子；物理豁免退修纯叶子与人类总预备队
     live_nodes = conn.execute(
         """
         SELECT * FROM lineage_nodes
         WHERE question_id = ? AND family_id = ?
           AND node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
           AND control_state NOT IN ('HIBERNATED', 'DRAIN_AFTER_TURN')
+          AND COALESCE(is_revise_leaf, 0) = 0
+          AND COALESCE(is_human_reserve, 0) = 0
         ORDER BY created_at DESC, generation DESC
         """,
         (qid, fid),
@@ -518,20 +530,17 @@ def _exec_prune_branch_tip(conn: sqlite3.Connection, conf: sqlite3.Row, action: 
     reason = _action_reason(action, "PRUNED_BY_WAVE_CONFERENCE")
     target = _node(conn, qid, nid)
     conn.execute("UPDATE lineage_nodes SET is_pruned = 1, updated_at = ? WHERE node_id = ?", (now, nid))
-    target_bid = str(target["branch_id"] or "")
+    # 精准零株连：清理以被剪末端为直接锚点或 INTRA_MERGE 副供体的未认领 OPEN 工单，绝不株连整棵树或兄弟支线
     cur_ab = conn.execute(
         """
         UPDATE tree_frontier_leads SET status = 'DROPPED', updated_at = ?
         WHERE question_id = ? AND status = 'OPEN'
           AND (
-              anchor_node_id = ? OR source_node_id = ?
-              OR (? != '' AND (
-                  anchor_node_id IN (SELECT node_id FROM lineage_nodes WHERE question_id = ? AND branch_id = ?)
-                  OR source_node_id IN (SELECT node_id FROM lineage_nodes WHERE question_id = ? AND branch_id = ?)
-              ))
+              anchor_node_id = ?
+              OR EXISTS (SELECT 1 FROM json_each(COALESCE(secondary_node_ids_json, '[]')) WHERE value = ?)
           )
         """,
-        (now, qid, nid, nid, target_bid, qid, target_bid, qid, target_bid),
+        (now, qid, nid, nid),
     )
     cancelled_gaps: list[str] = []
     for gid in action.get("cancel_gap_ids") or []:
@@ -544,16 +553,16 @@ def _exec_prune_branch_tip(conn: sqlite3.Connection, conf: sqlite3.Row, action: 
         )
         if cur_g.rowcount > 0:
             cancelled_gaps.append(g_clean)
-    live_children = conn.execute(
+    live_target = conn.execute(
         """
         SELECT * FROM lineage_nodes
-        WHERE question_id = ? AND (node_id = ? OR parent_node_id = ?)
+        WHERE question_id = ? AND node_id = ?
           AND node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
           AND control_state NOT IN ('HIBERNATED', 'DRAIN_AFTER_TURN')
         """,
-        (qid, nid, nid),
+        (qid, nid),
     ).fetchall()
-    drained_ids = _drain_live_nodes(conn, live_children, reason="PRUNED_BY_WAVE_CONFERENCE", now=now, mark_pruned=True)
+    drained_ids = _drain_live_nodes(conn, live_target, reason="PRUNED_BY_WAVE_CONFERENCE", now=now, mark_pruned=True)
     conn.execute(
         """
         INSERT INTO node_interventions(
@@ -720,82 +729,6 @@ def _exec_spawn_synthesis(
     )
 
 
-def _exec_converge(conn: sqlite3.Connection, conf: sqlite3.Row, action: dict[str, Any], now: str) -> dict[str, Any]:
-    qid = str(conf["question_id"])
-    mode = str(action.get("mode") or action.get("convergence_mode") or "").strip().upper()
-    summary = str(action.get("summary_md") or action.get("rationale_md") or "").strip()
-    if mode == "CONVERGE_SATURATED":
-        open_gap = conn.execute(
-            "SELECT 1 FROM open_lemma_gaps WHERE question_id = ? AND status = 'OPEN' AND gap_tier = 'LOAD_BEARING'",
-            (qid,),
-        ).fetchone()
-        if open_gap is not None:
-            raise FailClosedError(ERR_LOCKED, "仍存在未解决的承重缺口")
-        res = evaluate_subproblem_locks(
-            conn,
-            question_id=qid,
-            semantic_saturation_requested=True,
-            saturation_reason_md=summary,
-        )["evaluated"][0]
-        if res["dispatch_state"] != "PAUSED_SATURATED":
-            raise FailClosedError(ERR_LOCKED, "尚未满足最低投入窗或子题当前不可饱和收敛")
-        data: dict[str, Any] = {"dispatch_state": "PAUSED_SATURATED"}
-    else:
-        entry_ids = [str(e).strip() for e in (action.get("composite_entry_ids") or [])]
-        ids_json = json.dumps(entry_ids, ensure_ascii=False)
-        active_rev = get_subproblem_active_spec_revision(conn, qid)
-        rows = conn.execute(
-            """
-            SELECT entry_id, bound_obs_ids_json FROM internal_research_ledger
-            WHERE question_id = ?
-              AND entry_id IN (SELECT value FROM json_each(?))
-              AND ledger_type = 'L3_VERIFIED' AND is_active = 1
-              AND verified_spec_revision >= ? AND rigor_score >= 6
-              AND COALESCE(entry_tier, 'CORE') = 'CORE'
-            """,
-            (qid, ids_json, active_rev),
-        ).fetchall()
-        if len(rows) != len(entry_ids):
-            raise FailClosedError(ERR_LOCKED, "组合子篇须为当前口径、有效且 rigor_score >= 6 的核心 L3")
-        obs_ids = sorted({obs for row in rows for obs in json.loads(row["bound_obs_ids_json"] or "[]")})
-        review_id = next_prefixed_id(conn, "review_queue", "review_id", "rev_")
-        mlk = f"mlk_comp_{qid.lower()}_{uuid.uuid4().hex[:8]}"
-        pre_s1 = json.dumps(
-            {
-                "triage_verdict": "PRE_APPROVED_COMPOSITE",
-                "candidate_tier": "CORE_L3",
-                "claims_to_verify": [
-                    {
-                        "claim_id": "C1",
-                        "statement_md": f"组合子篇 {entry_ids} 拼接后覆盖子题 {qid} 完整目标且无胶水缺口",
-                        "falsification_check_md": "核查子篇边界前提衔接与完整目标覆盖",
-                    }
-                ],
-            },
-            ensure_ascii=False,
-        )
-        conn.execute(
-            """
-            INSERT INTO review_queue(
-                review_id, question_id, source_node_id, source_type, proposer_session_id,
-                review_status, candidate_tier, novelty_score, significance_score,
-                stage1_ledger_json, stage1_locked_at,
-                manuscript_title, spec_revision, column_a_snapshot_md, composite_entry_ids_json,
-                declared_citations_json, bound_obs_ids_json, manuscript_lineage_key,
-                non_blocking, created_at, updated_at
-            ) VALUES (?, ?, '', 'COMPOSITE_FULL_GOAL', ?, 'STAGE2_BLIND_VERIFY', 'CORE_L3', 8, 9, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-            """,
-            (
-                review_id, qid, conf["chair_session_id"], pre_s1, now,
-                f"{qid} 组合完备核验", active_rev, summary, ids_json, ids_json,
-                json.dumps(obs_ids, ensure_ascii=False), mlk, now, now,
-            ),
-        )
-        data = {"review_id": review_id, "composite_entry_ids": entry_ids, "manuscript_lineage_key": mlk}
-    conn.execute("UPDATE wave_conferences SET convergence_mode = ? WHERE conference_id = ?", (mode, conf["conference_id"]))
-    return {"convergence_mode": mode, **data}
-
-
 def execute_wave_phases(
     conn: sqlite3.Connection,
     conf: sqlite3.Row,
@@ -803,7 +736,7 @@ def execute_wave_phases(
     prepared: dict[int, PreparedBranch] | None = None,
     now: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
-    """按三阶段顺序原子执行 8 类标准动作；返回 (executed, skipped, newly_created_family_ids)。"""
+    """按三阶段拓扑序原子执行 11 类正交动作；返回 (executed, skipped, newly_created_family_ids)。"""
     ts = now or utc_now_iso()
     executed: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -825,6 +758,12 @@ def execute_wave_phases(
             elif kind == "SPAWN_SYNTHESIS":
                 result = _exec_spawn_synthesis(conn, conf, action, ts, all_actions=actions)
                 newly_created_fids.add(str(result["family_id"]))
+            elif kind == "MANAGE_FRONTIER_POOL":
+                result = exec_manage_frontier_pool_action(
+                    conn, conf, action, ts, validate_requires_fn=_validate_wave_requires
+                )
+            elif kind == "RESOLVE_HOLIDAY_BETS":
+                result = exec_resolve_holiday_bets_action(conn, conf, action, ts)
             elif kind == "MANAGE_LEMMA_GAP":
                 result = exec_manage_lemma_gap_action(conn, conf, action, ts)
             elif kind == "DISCRIMINATOR":

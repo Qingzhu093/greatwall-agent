@@ -146,8 +146,8 @@ def set_subproblem_state(
     elif ds == "PAUSED":
         new_dispatch = "PAUSED_HUMAN"
     else:
-        solved = find_latest_spec_full_goal_l3(conn, qid, required_spec_revision=int(row["active_spec_revision"] or 0))
-        new_dispatch = "STOPPED_SOLVED" if solved is not None else "DISPATCHING"
+        # 恢复 ACTIVE 时统一重回 DISPATCHING；收敛为 STOPPED_SOLVED 唯一经由研讨会 CONVERGE_SUBPROBLEM + 人类审批
+        new_dispatch = "DISPATCHING"
 
     with rw_immediate_tx(conn):
         conn.execute(
@@ -246,23 +246,33 @@ def evaluate_subproblem_locks(
             elif desired == "PAUSED":
                 new_dispatch = "PAUSED_HUMAN"
             else:
-                # 锁一：硬证据通关（最新生效口径 FULL_GOAL 解或原题全局不可能 BARRIER_PROOF）随时立刻停派
-                solved = find_latest_spec_full_goal_l3(conn, qid, required_spec_revision=active_rev)
-                if solved is not None:
-                    new_dispatch = "STOPPED_SOLVED"
-                    solved_id = str(solved["entry_id"])
-                    solved_rev = int(solved["verified_spec_revision"])
-                    block_code = ""
-                    block_detail = ""
-                    if prev_dispatch != "STOPPED_SOLVED":
-                        notify_reason = f"SUBPROBLEM_SOLVED:{solved_id}"
-                else:
-                    # 若因改题升版导致原本 STOPPED_SOLVED 不再匹配最新口径，切回 DISPATCHING
-                    if prev_dispatch == "STOPPED_SOLVED":
-                        new_dispatch = "DISPATCHING"
-                        solved_id = None
-                        solved_rev = None
+                # v0.4.3-alpha.5：拔除盲审单篇 FULL_GOAL 自动绕过研讨会秒切 STOPPED_SOLVED 的暗门；
+                # 仅在子题已由研讨会 + 人类 PI 合法核准为 STOPPED_SOLVED 时，复核是否因改题升版而失效回退 DISPATCHING。
+                if prev_dispatch == "STOPPED_SOLVED":
+                    prev_solved_rev = int(solved_rev if solved_rev is not None else -1)
+                    still_valid = prev_solved_rev >= active_rev
+                    if still_valid and solved_id:
+                        chk = conn.execute(
+                            """
+                            SELECT 1 FROM internal_research_ledger
+                            WHERE entry_id = ? AND question_id = ? AND ledger_type = 'L3_VERIFIED'
+                              AND is_active = 1 AND verified_spec_revision >= ?
+                              AND COALESCE(entry_tier, 'CORE') = 'CORE'
+                            """,
+                            (str(solved_id), qid, active_rev),
+                        ).fetchone()
+                        still_valid = chk is not None
+                    if not still_valid:
+                        solved_latest = find_latest_spec_full_goal_l3(conn, qid, required_spec_revision=active_rev)
+                        if solved_latest is not None:
+                            solved_id = str(solved_latest["entry_id"])
+                            solved_rev = int(solved_latest["verified_spec_revision"])
+                        else:
+                            new_dispatch = "DISPATCHING"
+                            solved_id = None
+                            solved_rev = None
 
+                if new_dispatch != "STOPPED_SOLVED":
                     # 锁三 A：硬 Token / 硬波次天花板保险丝
                     tok_budget = int(r["question_token_budget"] or 0)
                     spent_tok = int(r["spent_tokens"] or 0)

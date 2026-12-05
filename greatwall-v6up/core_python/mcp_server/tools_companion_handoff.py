@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import uuid
+from pathlib import Path
 from typing import Any
 
 from ..evaluators.isolated_runner import sha256_file
@@ -48,7 +49,6 @@ from .mcp_core_helpers import (
 from .tools_companion_handoff_helpers import (  # noqa: F401
     _GENTLE_EXIT_PREFIXES,
     _VALID_FORMAL_OBSERVATIONS,
-    _clean_pinned_axioms,
     _clean_topics,
     _enqueue_pain_point,
     _finalize_revise_leaf_without_resubmit,
@@ -63,14 +63,14 @@ from .tools_companion_handoff_helpers import (  # noqa: F401
     _resolve_mounted_capsule_ids,
 )
 
-_ABOUT_MIN_CHARS = 15
+_ABOUT_MIN_CHARS = 10
 _ABOUT_SOFT_CHARS = 160
-_ABOUT_MAX_CHARS = 240
+_ABOUT_MAX_CHARS = 600
 _HEADLINE_SOFT_CHARS = 80
-_HEADLINE_MAX_CHARS = 140
+_HEADLINE_MAX_CHARS = 240
 _README_SOFT_CHARS = 3000
-_README_MAX_CHARS = 4500
-_README_MIN_CHARS = 80
+_README_MAX_CHARS = 12000
+_README_MIN_CHARS = 20
 _README_MIN_CHARS_GENTLE = 20
 _TERMINAL_NODE_STATUSES = ("AWAITING_TRIAGE", "PENDING_REVIEW", "BLOCKED_L4B", "SEALED", "CLOSED")
 
@@ -101,6 +101,7 @@ def tool_submit_node_handoff(
     manuscript_submissions: list[dict[str, Any]] | None = None,
     acknowledged_review_ids: list[str] | None = None,
     ambiguous_spec_alert_md: str = "",
+    curated_packages: list[str] | None = None,
 ) -> dict[str, Any]:
     """封存节点微仓库（About / Topics / README / 死胡同 / 前沿）并按需异步送审论文胶囊。"""
     enforce_role_tool_permission(conn, caller_role, "submit_node_handoff", session_id=session_id, node_id=node_id)
@@ -144,7 +145,8 @@ def tool_submit_node_handoff(
         (node_id,),
     ).fetchone()
     is_revise_leaf = (
-        cur_status == "ACTIVE_REVISING"
+        int(node["is_revise_leaf"] or 0) == 1
+        or cur_status == "ACTIVE_REVISING"
         or (claimed_lead_row is not None and str(claimed_lead_row["lead_kind"] or "") == "REVISE_MANUSCRIPT")
     )
     target_revise_rid = str(claimed_lead_row["target_review_id"] or "").strip() if claimed_lead_row else ""
@@ -206,16 +208,12 @@ def tool_submit_node_handoff(
     headline_hard = int(cfg.get("max_headline_chars", _HEADLINE_MAX_CHARS))
     readme_soft = int(cfg.get("max_readme_soft_chars", _README_SOFT_CHARS))
     readme_hard = int(cfg.get("max_readme_chars", _README_MAX_CHARS))
-    soft_warnings: list[str] = []
 
     about = str(about_md or "").strip()
-    if not _ABOUT_MIN_CHARS <= len(about) <= about_hard:
-        raise FailClosedError(
-            ERR_INVALID_INPUT,
-            f"about_md 须为 {_ABOUT_MIN_CHARS}–{about_hard} 字（倡导 <= {about_soft} 字，实收 {len(about)} 字）",
-        )
-    if len(about) > about_soft:
-        soft_warnings.append(f"about_md={len(about)}字略超倡导值{about_soft}字（已弹性放行）")
+    if len(about) < _ABOUT_MIN_CHARS:
+        raise FailClosedError(ERR_INVALID_INPUT, f"about_md 至少 {_ABOUT_MIN_CHARS} 字（倡导 <= {about_soft} 字，实收 {len(about)} 字）")
+    if len(about) > about_hard:
+        raise FailClosedError(ERR_INVALID_INPUT, f"about_md 内容过长（倡导 <= {about_soft} 字），请精简聚焦后重提交")
     clean_topics = _clean_topics(topics, where="about_md")
 
     readme = str(readme_md or "").strip()
@@ -223,16 +221,9 @@ def tool_submit_node_handoff(
     if not readme:
         raise FailClosedError(ERR_INVALID_INPUT, "readme_md 不可为空：请写自然学术散文体节点主页")
     if len(readme) > readme_hard:
-        raise FailClosedError(
-            ERR_INVALID_INPUT, f"readme_md 超过 {readme_hard} 字硬上限（倡导 <= {readme_soft} 字，实收 {len(readme)} 字），请精简后重交"
-        )
-    if len(readme) > readme_soft:
-        soft_warnings.append(f"readme_md={len(readme)}字略超倡导值{readme_soft}字（已弹性放行）")
+        raise FailClosedError(ERR_INVALID_INPUT, f"readme_md 内容过长（倡导 <= {readme_soft} 字），请精简聚焦后重提交")
     if len(readme) < min_readme:
-        raise FailClosedError(
-            ERR_INVALID_INPUT,
-            f"readme_md 当前 {len(readme)} 字，常规交班至少 {_README_MIN_CHARS} 字（温和退场/杂务收尾放宽至 {_README_MIN_CHARS_GENTLE} 字）",
-        )
+        raise FailClosedError(ERR_INVALID_INPUT, f"readme_md 至少 {min_readme} 字（实收 {len(readme)} 字）")
     # 自动用 about_md 回填数据库 headline_summary 列，确保下游谱系/UI/研讨会徽章零破坏
     headline = " ".join(about.split())[:headline_hard]
 
@@ -323,16 +314,55 @@ def tool_submit_node_handoff(
     omitted_large_data_files: list[dict[str, Any]] = []
     for lm in clean_lemmas:
         omitted_large_data_files.extend(lm.get("omitted_large_data_files") or [])
-    axioms = _clean_pinned_axioms(pinned_axioms)
-    packages = scan_node_packages(str(node["worktree_abs_path"]), candidate_rel_path)
+    _ = pinned_axioms  # v0.4.3-alpha.5 已彻底下线置顶公理，静默忽略旧调用入参
 
-    # 根治 B-05：写事务锁外仅对本节点做 1 次保真快照，全部投稿项复用同一快照根
+    submitted_pdirs = [
+        str(lm.get("manuscript_dir_rel_path") or "").strip()
+        for lm in clean_lemmas
+        if str(lm.get("manuscript_dir_rel_path") or "").strip()
+    ]
+
+    # v0.4.3-alpha.3：写事务锁外按伴随自主核定的 curated_packages（+ 送审论文 + candidate_rel_path）铸造不可变微仓库快照
     node_snap_path = backup_retained_candidate_snapshot(
         workspace_root=workspace_root,
         branch_id=node_id,
         worktree_abs_path=str(node["worktree_abs_path"]),
-        candidate_rel_path=None,
+        candidate_rel_path=candidate_rel_path,
+        curated_packages=curated_packages,
+        submitted_paper_dirs=submitted_pdirs,
+        repo_readme_md=None,
     )
+    # 树图 Packages 与微仓库 README.md 均直接源自真实入库文件清单，做到 100% 严丝合缝一致
+    packages = scan_node_packages(node_snap_path, max_items=32)
+    repo_omitted_md = (Path(node_snap_path) / "OMITTED_LARGE_DATA.md").is_file()
+
+    obs_lines = [
+        f"- `{r['obs_id']}` ({r['instrument_id']} v{r['instrument_version']}, `{r['obs_status']}`)"
+        for r in bound_obs_rows
+    ]
+    de_lines = [
+        f"- [{de['category']}] {de['scope_condition_md']} — {de['failure_mechanism_md']}"
+        for de in clean_dead_ends
+    ]
+    repo_readme_parts = [
+        f"# 节点微仓库 `{node_id}`（{question_id} · 学派 `{fid}` · Gen {int(node['generation'] or 1)}）",
+        "",
+        f"- **About**：{about}",
+        f"- **Topics**：{', '.join(f'`#{t}`' for t in clean_topics)}",
+        f"- **证据等级**：`{grade}`",
+        f"- **Packages**：{', '.join(f'`{p}`' for p in packages) if packages else '(无)'}",
+        "",
+        "## 研究笔记（伴随整理）",
+        readme,
+    ]
+    if obs_lines:
+        repo_readme_parts.extend(["", "## 正式观测收据", *obs_lines])
+    if de_lines:
+        repo_readme_parts.extend(["", "## 已证实死胡同与精确边界", *de_lines])
+    if repo_omitted_md:
+        repo_readme_parts.extend(["", "> 注：部分超量/超大纯数据或日志文件已按物理防爆上限优雅省略，详见本仓库 `OMITTED_LARGE_DATA.md`。"])
+    (Path(node_snap_path) / "README.md").write_text("\n".join(repo_readme_parts).rstrip() + "\n", encoding="utf-8")
+
     for lm in clean_lemmas:
         lm["snapshot_abs_path"] = node_snap_path
 
@@ -419,11 +449,6 @@ def tool_submit_node_handoff(
             conn.execute(
                 "UPDATE lineage_nodes SET scratch_log_json = ? WHERE node_id = ?",
                 (json.dumps(cur_sc, ensure_ascii=False), node_id),
-            )
-        if axioms and fid:
-            conn.execute(
-                "UPDATE method_families SET pinned_axioms_json = ? WHERE family_id = ?",
-                (json.dumps(axioms, ensure_ascii=False), fid),
             )
         for de in clean_dead_ends:
             de_id = f"de_{uuid.uuid4().hex[:10]}"
@@ -570,16 +595,31 @@ def tool_submit_node_handoff(
                     now=now,
                 )
 
+        auto_fallowed_family = False
         if (not is_revise_leaf) and (not gentle_exit) and fid:
             if next_act == "CONTINUE":
-                raw_leads = list(proposed_frontier_leads or [])[:3]
-                if not raw_leads:
+                # v0.4.3-alpha.5：proposed_frontier_leads 改为 0..2 条按实填报；
+                # 显式传 [] 绝不硬塞兜底工单（仅兼容未传 None 时自动延续 1 条）
+                if proposed_frontier_leads is None:
                     raw_leads = [{"lead_kind": "EXTEND", "anchor_node_id": node_id, "goal_md": readme[:600], "priority": 75}]
+                else:
+                    raw_leads = list(proposed_frontier_leads)[:2]
                 for ld in raw_leads:
                     if not isinstance(ld, dict):
                         continue
                     lkind = str(ld.get("lead_kind") or "EXTEND").strip().upper()
-                    anchor = str(ld.get("anchor_node_id") or "").strip() or (node_id if lkind == "EXTEND" else None)
+                    raw_donors = [str(x).strip() for x in (ld.get("donor_node_ids") or []) if str(x).strip()]
+                    raw_secs = [str(x).strip() for x in (ld.get("secondary_node_ids") or []) if str(x).strip()]
+                    anchor = str(ld.get("anchor_node_id") or "").strip() or None
+                    if raw_donors:
+                        if not anchor:
+                            anchor = raw_donors[0]
+                            raw_secs = list(dict.fromkeys([*raw_secs, *raw_donors[1:]]))
+                        else:
+                            raw_secs = list(dict.fromkeys([*raw_secs, *[d for d in raw_donors if d != anchor]]))
+                    if not anchor and lkind in ("EXTEND", "INTRA_MERGE"):
+                        anchor = node_id
+                    sec_ids = [s for s in dict.fromkeys(raw_secs) if s != anchor]
                     created_leads.append(
                         add_frontier_lead(
                             conn,
@@ -589,13 +629,20 @@ def tool_submit_node_handoff(
                             created_by_source="companion",
                             lead_kind=lkind,
                             anchor_node_id=anchor,
-                            secondary_node_ids=ld.get("secondary_node_ids") or [],
+                            secondary_node_ids=sec_ids,
                             target_review_id=ld.get("target_review_id"),
                             goal_md=str(ld.get("goal_md") or readme[:600]).strip(),
                             priority=int(ld.get("priority", 75) or 75),
                             clean_slate=bool(ld.get("clean_slate", False)),
                         )
                     )
+                if not created_leads and _no_other_active_or_open(conn, fid):
+                    # 本树前沿自然挖空：仅降槽休耕 slot_quota=0，严禁伴随越权 ARCHIVED
+                    cur_f = conn.execute(
+                        "UPDATE method_families SET slot_quota = 0 WHERE family_id = ? AND family_status = 'ACTIVE' AND slot_quota > 0",
+                        (fid,),
+                    )
+                    auto_fallowed_family = cur_f.rowcount > 0
             elif next_act == "WAIT_FOR_LEMMA":
                 created_gap_id = next_prefixed_id(conn, "open_lemma_gaps", "gap_id", "gap_")
                 gap_stmt_text = str(blocking_gap_formal_statement or readme)[:2000]
@@ -645,11 +692,13 @@ def tool_submit_node_handoff(
                         ),
                     )
                     created_review_ids.append(brev_id)
-                if _no_other_active_or_open(conn, fid) and not created_review_ids and not _has_pending_family_reviews(conn, fid):
-                    conn.execute(
-                        "UPDATE method_families SET family_status = 'ARCHIVED', slot_quota = 0 WHERE family_id = ?",
+                # v0.4.3-alpha.5：归档权严守归研讨会/人类；伴随 CONCLUDE 仅自动降槽休耕 slot_quota=0（保留 ACTIVE 待研讨会裁决）
+                if _no_other_active_or_open(conn, fid):
+                    cur_f = conn.execute(
+                        "UPDATE method_families SET slot_quota = 0 WHERE family_id = ? AND family_status = 'ACTIVE' AND slot_quota > 0",
                         (fid,),
                     )
+                    auto_fallowed_family = cur_f.rowcount > 0
 
         if gentle_exit and str(node["pending_handoff_reason"] or "").endswith(":SALVAGE"):
             sealed = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()
@@ -695,7 +744,12 @@ def tool_submit_node_handoff(
             metadata={"role": caller_role, "evidence_grade": grade, "tree_next_action": next_act},
         )
 
-    opened_conf = check_and_open_wave_conference(conn, question_id=question_id)
+    # 退修纯叶子不递增波次计数；若其放弃重投结案（未生成新审稿单），复查一次全树休耕自然开会条件以防死锁
+    opened_conf = (
+        check_and_open_wave_conference(conn, question_id=question_id)
+        if ((not is_revise_leaf) or (not created_review_ids))
+        else None
+    )
     evaluate_subproblem_locks(conn, question_id=question_id)
 
     from .control_plane.tree_frontier import reconcile_tree_frontier_spawns
@@ -705,13 +759,17 @@ def tool_submit_node_handoff(
         spawned_next = reconcile_tree_frontier_spawns(conn, workspace_root=workspace_root, question_id=question_id)
 
     parts = [
-        f"节点 {node_id} 微仓库已封存（状态 {target_status}，去向 {next_act}，"
-        f"追加 {len(inserted_dead_end_ids)} 条 dead_ends，Packages={len(packages)} 个）"
+        f"节点 {node_id} 微仓库已 Push 封存（状态 {target_status}，去向 {next_act}，"
+        f"追加 {len(inserted_dead_end_ids)} 条 dead_ends，真实入库文件 Packages={len(packages)} 个"
+        + ("，含物理防爆省略说明 OMITTED_LARGE_DATA.md" if repo_omitted_md else "")
+        + "）"
     ]
     if created_review_ids:
         parts.append(f"已异步提交 {len(created_review_ids)} 份盲审稿 {created_review_ids}")
     if created_leads:
         parts.append(f"向学派树 {fid} 前沿池写入 {len(created_leads)} 条待挖方向")
+    if auto_fallowed_family:
+        parts.append(f"本树 {fid} 已无剩余 OPEN 前沿，已自动降槽休耕 slot_quota=0（是否归档或转进交由研讨会/人类 PI 裁决）")
     if spawned_next:
         parts.append(f"原子预认领并拉起 {len(spawned_next)} 把后继铲子 {[s['node_id'] for s in spawned_next]}")
     if created_gap_id:
@@ -724,8 +782,6 @@ def tool_submit_node_handoff(
         )
     if revise_leaf_outcome:
         parts.append(f"杂务退修收尾结果：{revise_leaf_outcome.get('outcome')}")
-    if soft_warnings:
-        parts.append("字数缓冲提示：" + "，".join(soft_warnings))
 
     return build_tool_receipt(
         conn=conn,
@@ -755,7 +811,6 @@ def tool_submit_node_handoff(
             "opened_wave_conference": opened_conf,
             "has_sanitized_diff": bool(sanitized_diff),
             "retained_snapshot_abs_path": node_snap_path,
-            "pinned_axioms": axioms,
         },
     )
 

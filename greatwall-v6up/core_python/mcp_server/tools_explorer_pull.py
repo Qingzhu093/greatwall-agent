@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import uuid
+from pathlib import Path
 from typing import Any
 
 from .control_plane.effects_outbox import enqueue_runtime_effect
 from .control_plane.lineage_repo_view import execute_pull_lineage
 from .control_plane.paper_capsule import (
     build_library_overview,
+    materialize_library_entry_to_sandbox,
     mount_capsule_to_worktree,
     read_capsule_attachment,
     render_library_overview_md,
@@ -25,6 +28,7 @@ from .db_schema import (
     ERR_LOCKED,
     ERR_NOT_FOUND,
     FailClosedError,
+    resolve_storage_paths,
     rw_immediate_tx,
     utc_now_iso,
 )
@@ -40,6 +44,22 @@ _INTERNAL_LEAK_RE = re.compile(
 )
 _SUMMARY_MAX_BYTES = 3600
 _OVERVIEW_MAX_BYTES = 22000
+_FULL_ENTRY_MAX_BYTES = 38000
+
+
+def _clip_utf8_head_tail(text: str, max_bytes: int, *, notice: str) -> tuple[str, bool]:
+    """按 UTF-8 字节预算做头尾保真裁剪（75% 开头 + 25% 结尾），防止超大条目触发宿主 50 KB Spill。"""
+    raw = str(text or "")
+    enc = raw.encode("utf-8")
+    if len(enc) <= max_bytes:
+        return raw, False
+    notice_bytes = notice.encode("utf-8")
+    avail = max(512, max_bytes - len(notice_bytes))
+    head_budget = int(avail * 0.75)
+    tail_budget = max(128, avail - head_budget)
+    head_str = enc[:head_budget].decode("utf-8", errors="ignore").rstrip()
+    tail_str = enc[-tail_budget:].decode("utf-8", errors="ignore").lstrip()
+    return f"{head_str}{notice}{tail_str}", True
 
 
 def _fetch_node_if_needed(conn: sqlite3.Connection, caller_role: str, node_id: str) -> sqlite3.Row | None:
@@ -171,356 +191,17 @@ def tool_get_library_overview(
     )
 
 
-def _is_library_entry_token(eid: str) -> bool:
-    u = str(eid or "").strip().upper()
-    return u.startswith(("L3-", "L2-", "R", "SURVEY-")) and not u.startswith("REV_")
+from .tools_library_entry_pull import (  # noqa: F401
+    _capsule_file_list,
+    _is_library_entry_token,
+    _render_external_card_markdown,
+    _render_ledger_entry_markdown,
+    _resolve_entry_relations,
+    _resolve_pull_sandbox_dir,
+    _slice_lossless_text,
+    tool_get_library_entry,
+)
 
-
-def _resolve_entry_relations(
-    conn: sqlite3.Connection,
-    entry_id: str,
-    *,
-    blind_sanitized: bool = False,
-) -> dict[str, list[str]]:
-    """类 GitHub 1-hop 反向引用与取代关系摘要（供 get_library_entry 原生附带，零额外查询工具）。"""
-    aid = str(entry_id or "").strip()
-    if not aid:
-        return {"cites": [], "cited_by": [], "supersedes": [], "superseded_by": []}
-    cites: set[str] = set()
-    cited_by: set[str] = set()
-    supersedes: set[str] = set()
-    superseded_by: set[str] = set()
-
-    for r in conn.execute(
-        "SELECT source_id, target_id, edge_type FROM epistemic_edges WHERE edge_track = 'CLAIM_DECLARED' AND (source_id = ? OR target_id = ?)",
-        (aid, aid),
-    ).fetchall():
-        src = str(r["source_id"] or "").strip()
-        dst = str(r["target_id"] or "").strip()
-        et = str(r["edge_type"] or "").upper()
-        if src == aid and dst and dst != aid:
-            if blind_sanitized and not _is_library_entry_token(dst):
-                continue
-            if et == "SUPERSEDES":
-                supersedes.add(dst)
-            else:
-                cites.add(dst)
-        elif dst == aid and src and src != aid:
-            if blind_sanitized and not _is_library_entry_token(src):
-                continue
-            if et == "SUPERSEDES":
-                superseded_by.add(src)
-            else:
-                cited_by.add(src)
-
-    for cr in conn.execute(
-        "SELECT entry_id, superseded_by_entry_id, supersedes_ids_json, cited_entries_json FROM internal_research_ledger WHERE entry_id = ? OR superseded_by_entry_id = ?",
-        (aid, aid),
-    ).fetchall():
-        eid = str(cr["entry_id"] or "").strip()
-        sup_by = str(cr["superseded_by_entry_id"] or "").strip()
-        if eid == aid:
-            if sup_by and sup_by != aid:
-                superseded_by.add(sup_by)
-            for raw_json, bucket in ((cr["supersedes_ids_json"], supersedes), (cr["cited_entries_json"], cites)):
-                try:
-                    for x in json.loads(raw_json or "[]"):
-                        xs = str(x or "").strip()
-                        if xs and xs != aid and (not blind_sanitized or _is_library_entry_token(xs)):
-                            bucket.add(xs)
-                except Exception:
-                    pass
-        elif sup_by == aid and eid:
-            supersedes.add(eid)
-
-    return {
-        "cites": sorted(cites)[:20],
-        "cited_by": sorted(cited_by)[:20],
-        "supersedes": sorted(supersedes)[:12],
-        "superseded_by": sorted(superseded_by)[:12],
-    }
-
-
-def _capsule_file_list(capsule_manifest: dict[str, Any], limit: int = 24) -> list[str]:
-    files = capsule_manifest.get("files") if isinstance(capsule_manifest, dict) else None
-    if not isinstance(files, list):
-        return []
-    return [str(f.get("rel_path") or "") for f in files if isinstance(f, dict)][:limit]
-
-
-def tool_get_library_entry(
-    conn: sqlite3.Connection,
-    caller_role: str,
-    session_id: str,
-    entry_id: str,
-    node_id: str = "",
-    review_id: str = "",
-    conference_id: str = "",
-    detail_level: str = "",
-    attachment_rel_path: str = "",
-    mount_to_worktree: bool = False,
-    workspace_root: str = "",
-) -> dict[str, Any]:
-    """馆藏单点精读/挂载：支持 INST:<id> 仪器手册、[R###] 外藏卡与 L3/L2 条目，detail_level 控制轻量或全文。"""
-    _ = workspace_root
-    enforce_role_tool_permission(
-        conn, caller_role, "get_library_entry", session_id=session_id, node_id=node_id or None
-    )
-    eid_clean = str(entry_id or "").strip()
-    detail = str(detail_level or "").strip().lower()
-    if detail and detail not in ALLOWED_LIBRARY_DETAIL_LEVELS:
-        raise FailClosedError(
-            ERR_INVALID_INPUT,
-            f"非法 detail_level={detail_level!r}，仅允许 {sorted(ALLOWED_LIBRARY_DETAIL_LEVELS)} 或空字符串",
-        )
-
-    if eid_clean.upper().startswith("INST:"):
-        inst_id = eid_clean.split(":", 1)[1].strip()
-        inst = conn.execute(
-            "SELECT * FROM instruments WHERE instrument_id = ? ORDER BY is_active DESC, version DESC LIMIT 1",
-            (inst_id,),
-        ).fetchone()
-        if inst is None:
-            raise FailClosedError(ERR_NOT_FOUND, f"科研仪器 {inst_id!r} 不存在")
-        try:
-            def_spec = json.loads(inst["default_spec_json"] or "{}")
-        except Exception:
-            def_spec = {}
-        active_flag = bool(int(inst["is_active"] or 0))
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="get_library_entry",
-            question_id=str(inst["question_id"]),
-            node_id=node_id or None,
-            next_step_guidance=(
-                f"已拉取仪器 {inst_id} v{inst['version']} ({inst['instrument_role']}"
-                + ("" if active_flag else " · 已退役归档")
-                + ") 的《仪器使用手册》与默认规格。"
-            ),
-            data={
-                "wing": "INSTRUMENT_MANUAL",
-                "entry": {
-                    "entry_id": f"INST:{inst_id}",
-                    "instrument_id": str(inst["instrument_id"]),
-                    "version": int(inst["version"]),
-                    "question_id": str(inst["question_id"]),
-                    "instrument_role": str(inst["instrument_role"]),
-                    "artifact_schema": str(inst["artifact_schema"] or "python_run"),
-                    "health_status": str(inst["health_status"]),
-                    "is_active": active_flag,
-                    "purpose_one_liner": str(inst["purpose_one_liner"] or ""),
-                    "usage_manual_md": str(inst["usage_manual_md"] or ""),
-                    "default_spec": def_spec,
-                },
-            },
-        )
-
-    node = _fetch_node_if_needed(conn, caller_role, node_id)
-    access = resolve_library_access_tier(
-        conn, caller_role=caller_role, node_row=node, conference_id=conference_id, review_id=review_id
-    )
-    tier = str(access["tier"])
-    fact_source = str(node_id or review_id or conference_id or session_id or caller_role)
-
-    if eid_clean.upper().startswith("SURVEY-"):
-        if tier == "TIER_0":
-            raise FailClosedError(ERR_LOCKED, f"0–37% 独思期（TIER_0）物理锁定专题综述 {eid_clean!r}，完成 37% 反思后开放")
-        from .tools_topic_surveys import fetch_library_survey_entry
-
-        sv = fetch_library_survey_entry(conn, eid_clean.upper())
-        if sv is None:
-            raise FailClosedError(ERR_NOT_FOUND, f"专题综述 {eid_clean!r} 不存在")
-        with rw_immediate_tx(conn):
-            record_fact_edge(
-                conn,
-                source_id=fact_source,
-                target_id=str(sv["survey_id"]),
-                edge_type="READ",
-                session_id=session_id,
-                metadata={"role": caller_role, "conference_id": conference_id, "review_id": review_id},
-            )
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="get_library_entry",
-            question_id=str(sv["question_id"]),
-            node_id=node_id or None,
-            next_step_guidance=f"已拉取专题综述 {sv['survey_id']}（专题 `{sv['topic_slug']}` v{sv['revision']} · {sv['survey_kind']}）。",
-            data={"wing": "TOPIC_SURVEY", "access_tier": tier, "entry": sv},
-        )
-
-    ext = conn.execute("SELECT * FROM external_literature_cards WHERE ref_id = ?", (eid_clean,)).fetchone()
-    if ext is not None:
-        with rw_immediate_tx(conn):
-            record_fact_edge(
-                conn,
-                source_id=fact_source,
-                target_id=eid_clean,
-                edge_type="READ",
-                session_id=session_id,
-                metadata={"role": caller_role, "conference_id": conference_id, "review_id": review_id},
-            )
-        blind_mode = tier == "TIER_VERIFIER_BLIND_VERIFY"
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="get_library_entry",
-            question_id=str(ext["question_id"]),
-            node_id=node_id or None,
-            next_step_guidance=(
-                f"已拉取外藏参考卡 {eid_clean}（若 read_depth='abstract_only' 需要全文公式，"
-                f"可调 request_literature_survey 传 deepen_ref_id={eid_clean!r} 定向深化）。"
-            ),
-            data={
-                "wing": "EXTERNAL_R",
-                "access_tier": tier,
-                "entry": dict(ext),
-                "related_entries": _resolve_entry_relations(conn, eid_clean, blind_sanitized=blind_mode),
-            },
-        )
-
-    led = conn.execute("SELECT * FROM internal_research_ledger WHERE entry_id = ?", (eid_clean,)).fetchone()
-    if led is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"图书馆条目 {eid_clean!r} 不存在")
-    if tier == "TIER_0":
-        raise FailClosedError(ERR_LOCKED, f"0–37% 独思期（TIER_0）物理锁定内藏条目 {eid_clean!r}，完成 37% 反思后开放")
-    if str(led["ledger_type"]) == "L3_VERIFIED" and not access["allow_all_l3"]:
-        is_pos = str(led["l3_entry_kind"] or "POS_THEOREM") == "POS_THEOREM"
-        allowed_fams = access["allowed_l3_family_ids"] or set()
-        if is_pos and str(led["author_family_id"] or "") not in allowed_fams:
-            raise FailClosedError(
-                ERR_LOCKED,
-                f"查馆隔离拦截（{tier}）：条目 {eid_clean!r} 隶属他树 {led['author_family_id']!r}，"
-                f"当前仅允许读取 {sorted(allowed_fams)} 的正向 L3 胶囊与全院 L2 避坑记录！",
-            )
-
-    capsule_dir = str(led["capsule_dir_abs_path"] or "").strip()
-    capsule_manifest: dict[str, Any] = {}
-    if led["capsule_manifest_json"]:
-        try:
-            capsule_manifest = json.loads(led["capsule_manifest_json"] or "{}")
-        except Exception:
-            capsule_manifest = {}
-
-    attachment_data: dict[str, Any] | None = None
-    if str(attachment_rel_path or "").strip():
-        attachment_data = read_capsule_attachment(capsule_dir, attachment_rel_path)
-
-    mount_data: dict[str, Any] | None = None
-    if bool(mount_to_worktree):
-        if caller_role != "explorer" or node is None:
-            raise FailClosedError(ERR_AUTH, "仅 explorer 可使用 mount_to_worktree=True 将胶囊只读挂载至自身工作树")
-        mount_data = mount_capsule_to_worktree(capsule_dir, str(node["worktree_abs_path"]), eid_clean)
-
-    with rw_immediate_tx(conn):
-        record_fact_edge(
-            conn,
-            source_id=fact_source,
-            target_id=eid_clean,
-            edge_type="READ",
-            session_id=session_id,
-            metadata={
-                "role": caller_role,
-                "conference_id": conference_id,
-                "review_id": review_id,
-                "attachment_rel_path": str(attachment_rel_path or ""),
-                "detail_level": detail,
-            },
-        )
-        if mount_data is not None and node is not None:
-            record_fact_edge(
-                conn,
-                source_id=str(node["node_id"]),
-                target_id=eid_clean,
-                edge_type="MOUNTED_CAPSULE",
-                session_id=session_id,
-                metadata={"mounted_rel_dir": mount_data["mounted_rel_dir"]},
-            )
-
-    # 轻量摘要通道（修 B-08）：挂载或显式 summary_and_api 时只给摘要、成立域、API 卡与胶囊文件清单，严控 < 3 KB
-    light_mode = detail == "summary_and_api" or (detail == "" and bool(mount_to_worktree))
-    if light_mode:
-        summary = {
-            "entry_id": eid_clean,
-            "ledger_type": str(led["ledger_type"]),
-            "entry_tier": str(led["entry_tier"] or "CORE"),
-            "l3_entry_kind": led["l3_entry_kind"],
-            "l2_category": led["l2_category"],
-            "goal_coverage": led["goal_coverage"],
-            "title": str(led["title"])[:160],
-            "abstract_md": str(led["abstract_md"] or "")[:600],
-            "exact_verified_scope_md": str(led["exact_verified_scope_md"] or "")[:400],
-            "exact_refuted_scope_md": str(led["exact_refuted_scope_md"] or "")[:400],
-            "capsule_api_md": str(led["capsule_api_md"] or ""),
-            "capsule_files": _capsule_file_list(capsule_manifest),
-            "body_omitted": True,
-            "body_full_chars": len(str(led["body_proof_or_code_md"] or "")),
-        }
-        summary, size = _trim_to_bytes(summary, _SUMMARY_MAX_BYTES, shrink_key="capsule_api_md")
-        guidance = (
-            f"已返回内藏 {led['ledger_type']} 条目 {eid_clean} 的轻量摘要与精确成立域（{size} 字节 < 3 KB，未倾倒正文）"
-            + (f"，并只读挂载整颗胶囊至 `{mount_data['mounted_rel_dir']}`（已写 MOUNTED_CAPSULE 边）" if mount_data else "")
-            + "。需要完整证明正文请传 detail_level='full' 单读。"
-        )
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="get_library_entry",
-            question_id=str(led["question_id"]),
-            node_id=node_id or None,
-            next_step_guidance=guidance,
-            data={
-                "wing": str(led["ledger_type"]),
-                "access_tier": tier,
-                "detail_level": "summary_and_api",
-                "summary": summary,
-                "summary_bytes": size,
-                "related_entries": _resolve_entry_relations(
-                    conn, eid_clean, blind_sanitized=(tier == "TIER_VERIFIER_BLIND_VERIFY")
-                ),
-                "capsule_manifest_files": _capsule_file_list(capsule_manifest, limit=64),
-                "attachment": attachment_data,
-                "mounted_capsule": mount_data,
-            },
-        )
-
-    observations = [
-        dict(row)
-        for row in conn.execute(
-            "SELECT obs_id, instrument_id, instrument_version, tier, obs_status, tracks_json, details_text FROM observations WHERE obs_id IN (SELECT value FROM json_each(?)) ORDER BY obs_id",
-            (led["bound_obs_ids_json"],),
-        )
-    ]
-    guidance = f"已拉取内藏 {led['ledger_type']} 条目 {eid_clean}（entry_tier={led['entry_tier'] or 'CORE'}, 层级 {tier}）"
-    if led["superseded_by_entry_id"]:
-        guidance += f"【注意：本条目已被新版 {led['superseded_by_entry_id']} 取代】"
-    if attachment_data is not None:
-        guidance += f" 及附件 `{attachment_data['attachment_rel_path']}`"
-    if mount_data is not None:
-        guidance += f"，并只读挂载整颗胶囊至 `{mount_data['mounted_rel_dir']}`（已写 MOUNTED_CAPSULE 边）"
-    entry_dict = dict(led)
-    if tier == "TIER_VERIFIER_BLIND_VERIFY":
-        # v0.4.3 真双盲脱敏：放行已发表馆藏科学正文与精确成立域，物理剥离作者节点/分支/学派血统字段
-        for _blind_col in ("author_node_id", "author_branch_id", "author_family_id"):
-            entry_dict.pop(_blind_col, None)
-    return build_tool_receipt(
-        conn=conn,
-        tool_name="get_library_entry",
-        question_id=str(led["question_id"]),
-        node_id=node_id or None,
-        next_step_guidance=guidance + "。",
-        data={
-            "wing": str(led["ledger_type"]),
-            "access_tier": tier,
-            "detail_level": "full",
-            "entry": entry_dict,
-            "capsule_api_md": str(led["capsule_api_md"] or ""),
-            "related_entries": _resolve_entry_relations(
-                conn, eid_clean, blind_sanitized=(tier == "TIER_VERIFIER_BLIND_VERIFY")
-            ),
-            "observations": observations,
-            "capsule_manifest": capsule_manifest,
-            "attachment": attachment_data,
-            "mounted_capsule": mount_data,
-        },
-    )
 
 def tool_request_literature_survey(
     conn: sqlite3.Connection,
@@ -591,58 +272,72 @@ def tool_pull_lineage(
     workspace_root: str,
     caller_role: str,
     session_id: str,
-    node_id: str,
+    node_id: str = "",
+    conference_id: str = "",
     mode: str = "tree",
     family_id: str = "",
     target_node_id: str | None = None,
     topic: str = "",
     rel_paths: list[str] | None = None,
-    copy_to_local_tools: bool = False,
     limit: int = 20,
 ) -> dict[str, Any]:
-    """两层干净学派演化树 Pull：tree / readme / filter / checkout（检出干净资产并记 FACT_LOG 事实边）。"""
-    enforce_role_tool_permission(conn, caller_role, "pull_lineage", session_id=session_id, node_id=node_id)
+    """两层干净学派演化树 Pull：tree / readme / filter / checkout（全院统一 View + 本地 Clone，记 FACT_LOG 事实边）。"""
+    nid_clean = str(node_id or "").strip()
+    cid_clean = str(conference_id or "").strip()
+    enforce_role_tool_permission(conn, caller_role, "pull_lineage", session_id=session_id, node_id=nid_clean or None)
     res = execute_pull_lineage(
         conn,
         workspace_root=workspace_root,
         caller_role=caller_role,
-        node_id=node_id,
+        node_id=nid_clean,
+        conference_id=cid_clean,
         mode=mode,
         family_id=family_id,
         target_node_id=target_node_id,
         topic=topic,
         rel_paths=rel_paths,
-        copy_to_local_tools=copy_to_local_tools,
         limit=limit,
     )
     mode_l = str(mode or "tree").strip().lower()
+    fact_source = nid_clean or cid_clean or session_id or caller_role
     if mode_l == "checkout":
         checked = list(res.get("checked_out_files") or [])
         with rw_immediate_tx(conn):
             for rel in checked[:64]:
                 record_fact_edge(
                     conn,
-                    source_id=node_id,
+                    source_id=fact_source,
                     target_id=str(res.get("target_node_id") or ""),
                     edge_type="MOUNTED_CAPSULE",
                     session_id=session_id,
-                    metadata={"mode": "checkout", "rel_path": rel, "is_cross_donor": bool(res.get("is_cross_donor"))},
+                    metadata={
+                        "mode": "checkout",
+                        "rel_path": rel,
+                        "is_cross_donor": bool(res.get("is_cross_donor")),
+                        "conference_readonly": bool(res.get("conference_readonly")),
+                    },
                 )
-        guidance = (
-            f"已从节点 {res.get('target_node_id')} 检出 {len(checked)} 个干净资产至 `{res.get('mount_dir_rel')}`"
-            "（已写 FACT_LOG 事实边，只读 0o444；如需在本地 tools/ 直接复用请传 copy_to_local_tools=True）。"
-        )
+        if res.get("local_writable", True):
+            guidance = (
+                f"已将节点 {res.get('target_node_id')} 微仓库的 {len(checked)} 个文件（含原装 README.md）独立拷贝至 `{res.get('mount_dir_rel')}/`——"
+                "本地副本完全可写、可自由运行与修改，绝不影响远端不可变快照原件。"
+            )
+        else:
+            guidance = (
+                f"已将节点 {res.get('target_node_id')} 微仓库的 {len(checked)} 个文件（含原装 README.md）只读检出至 `{res.get('mount_dir_rel')}/`——"
+                "请直接使用原生 read / glob / grep 核阅代码、实证与文书，远端快照物理不可变。"
+            )
     elif mode_l == "tree":
         guidance = (
-            f"已读取学派树 {res.get('family_id')} 的 <4KB 多叉演化树图（节点 {res.get('node_count')} 个，"
-            f"置顶公理 {len(res.get('pinned_axioms') or [])} 条，待挖前沿 {res.get('open_leads_count')} 个）。"
-            "单节点微仓库请用 mode='readme'，按机制筛选请用 mode='filter'。"
+            f"已读取学派树 {res.get('family_id')} 的多叉演化树图（节点 {res.get('node_count')} 个，"
+            f"待挖 OPEN 前沿 {res.get('open_leads_count')} 个，待决夜科学假说 {res.get('untested_holiday_bets_count', 0)} 条）。"
+            "单节点微仓库请用 mode='readme'，按机制筛选请用 mode='filter'，检出本地目录原生阅读请用 mode='checkout'。"
         )
     elif mode_l == "readme":
         repo = res.get("repository") or {}
         guidance = (
             f"已返回节点 {repo.get('node_id')} 的干净微仓库主页（徽章 {repo.get('badge')}）；"
-            "如需复用其代码资产请用 mode='checkout'。"
+            "如需查阅或复用其完整文件请用 mode='checkout' 落盘本地并用原生 read / glob / grep 浏览。"
         )
     else:
         guidance = (
@@ -652,19 +347,26 @@ def tool_pull_lineage(
     with rw_immediate_tx(conn):
         record_fact_edge(
             conn,
-            source_id=node_id,
+            source_id=fact_source,
             target_id=f"pull_lineage:{mode_l}",
             edge_type="USED_TOOL",
             session_id=session_id,
-            metadata={"mode": mode_l, "family_id": res.get("family_id") or family_id},
+            metadata={"mode": mode_l, "family_id": res.get("family_id") or family_id, "conference_id": cid_clean},
         )
+    qid = "ALL"
+    if nid_clean:
+        nrow = conn.execute("SELECT question_id FROM lineage_nodes WHERE node_id = ?", (nid_clean,)).fetchone()
+        if nrow is not None:
+            qid = str(nrow["question_id"] or "ALL")
+    elif cid_clean:
+        crow = conn.execute("SELECT question_id FROM wave_conferences WHERE conference_id = ?", (cid_clean,)).fetchone()
+        if crow is not None:
+            qid = str(crow["question_id"] or "ALL")
     return build_tool_receipt(
         conn=conn,
         tool_name="pull_lineage",
-        question_id=str(
-            (conn.execute("SELECT question_id FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone() or {"question_id": "ALL"})["question_id"]
-        ),
-        node_id=node_id,
+        question_id=qid,
+        node_id=nid_clean or None,
         next_step_guidance=guidance,
         data=res,
     )

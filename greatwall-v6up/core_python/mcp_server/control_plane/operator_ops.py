@@ -88,6 +88,8 @@ def operator_command(
                 delivery_spec_md=str(details.get("delivery_spec_md") or ""),
                 autonomy_mode=str(details.get("autonomy_mode") or "AUTOPILOT"),
                 seed_families=seed_list,
+                max_revise_per_family=details.get("max_revise_per_family"),
+                human_reserve_slots=details.get("human_reserve_slots"),
             )
             data.update(p0_res)
             if workspace_root and seed_list:
@@ -135,7 +137,8 @@ def operator_command(
                 conn.execute("UPDATE method_families SET slot_quota=? WHERE family_id=?", (sq, fid))
                 live_nodes = conn.execute(
                     """SELECT * FROM lineage_nodes
-                       WHERE family_id=? AND node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE')
+                       WHERE family_id=? AND node_status IN ('EXPLORING','AWAITING_TRIAGE')
+                         AND COALESCE(is_revise_leaf, 0) = 0
                          AND control_state NOT IN ('HIBERNATED','DRAIN_AFTER_TURN')
                        ORDER BY created_at DESC""",
                     (fid,),
@@ -623,56 +626,50 @@ def admit_runtime_slot(
             return {"admitted": False}
         if policy["dispatch_policy"] != "NORMAL" and not (explicit and policy["dispatch_policy"] == "NO_NEW_DISPATCH"):
             return {"admitted": False}
-        is_revise_slot = (
-            str(node["node_status"] or "") == "ACTIVE_REVISING"
-            or conn.execute(
-                "SELECT 1 FROM tree_frontier_leads WHERE claimed_by_node_id=? AND lead_kind='REVISE_MANUSCRIPT' LIMIT 1",
-                (node_id,),
-            ).fetchone()
-            is not None
-        )
+        p0_row = conn.execute("SELECT max_revise_per_family, human_reserve_slots FROM parse0_contract WHERE contract_id='active'").fetchone()
+        p0_max_rev = int(p0_row["max_revise_per_family"]) if (p0_row and p0_row["max_revise_per_family"] is not None) else 1
+        p0_res_cap = int(p0_row["human_reserve_slots"]) if (p0_row and p0_row["human_reserve_slots"] is not None) else 1
+        max_rev_per_fam = max(0, int(policy.get("max_revise_per_family", p0_max_rev)))
+        res_slots_cap = max(0, int(policy.get("human_reserve_slots", p0_res_cap)))
+        is_revise_slot = bool(int(node["is_revise_leaf"] or 0) == 1 or str(node["node_status"] or "") == "ACTIVE_REVISING")
+        is_reserve_node = bool(int(node["is_human_reserve"] or 0) == 1 or explicit or str(node["branch_kind"] or "") == "HUMAN_SEEDED")
         if is_revise_slot:
-            # 退修短槽独立通道：不挤占主线 max_active_branches，但同树同时最多 1 条且仍受全局 slot_cap 兜底
+            # 退修短槽独立通道：严格按单树上限运行（Parse 0/安排可调，默认每树 +1），不挤占主线 normal 槽与全局 slot_cap
+            if max_rev_per_fam <= 0:
+                return {"admitted": False}
             fam_rev_live = conn.execute(
                 """SELECT COUNT(*) FROM operator_runtime_slots s JOIN lineage_nodes n ON n.node_id=s.node_id
                    WHERE n.family_id=? AND s.node_id<>?
-                     AND (n.node_status='ACTIVE_REVISING' OR EXISTS (
-                          SELECT 1 FROM tree_frontier_leads l
-                          WHERE l.claimed_by_node_id=n.node_id AND l.lead_kind='REVISE_MANUSCRIPT'
-                     ))""",
+                     AND (COALESCE(n.is_revise_leaf, 0) = 1 OR n.node_status='ACTIVE_REVISING')""",
                 (node["family_id"], node_id),
             ).fetchone()[0]
-            if fam_rev_live >= 1:
+            if fam_rev_live >= max_rev_per_fam:
                 return {"admitted": False}
+            eff_slot_tier = "revise_short"
         else:
             # 主线席位计数仅统计非退修主线节点，避免他树退修短槽挤占本树合法主线配额
             n_live = conn.execute(
                 """SELECT COUNT(*) FROM operator_runtime_slots s JOIN lineage_nodes n ON n.node_id=s.node_id
                    WHERE n.question_id=?
-                     AND n.node_status<>'ACTIVE_REVISING'
-                     AND NOT EXISTS (
-                          SELECT 1 FROM tree_frontier_leads l
-                          WHERE l.claimed_by_node_id=n.node_id AND l.lead_kind='REVISE_MANUSCRIPT'
-                     )""",
+                     AND COALESCE(n.is_revise_leaf, 0) = 0
+                     AND n.node_status<>'ACTIVE_REVISING'""",
                 (node["question_id"],),
             ).fetchone()[0]
             if n_live >= policy["max_active_branches"]:
                 return {"admitted": False}
-        if slot_tier == "human_reserve":
-            if not explicit or conn.execute("SELECT 1 FROM operator_runtime_slots WHERE slot_tier='human_reserve'").fetchone():
+            eff_slot_tier = slot_tier if slot_tier in ("normal", "human_reserve") else "normal"
+            if eff_slot_tier == "human_reserve":
+                if not is_reserve_node or conn.execute("SELECT COUNT(*) FROM operator_runtime_slots WHERE slot_tier='human_reserve'").fetchone()[0] >= res_slots_cap:
+                    return {"admitted": False}
+            elif conn.execute("SELECT COUNT(*) FROM operator_runtime_slots WHERE slot_tier='normal'").fetchone()[0] >= slot_cap:
                 return {"admitted": False}
-        elif conn.execute("SELECT COUNT(*) FROM operator_runtime_slots WHERE slot_tier='normal'").fetchone()[0] >= slot_cap:
-            return {"admitted": False}
         cur = conn.execute(
             "INSERT OR IGNORE INTO operator_runtime_slots(node_id,owner_id,launch_id,slot_tier,started_at) VALUES(?,?,?,?,?)",
-            (node_id, owner_id, launch_id, slot_tier, utc_now_iso()),
+            (node_id, owner_id, launch_id, eff_slot_tier, utc_now_iso()),
         )
-        if cur.rowcount and explicit:
-            conn.execute(
-                """UPDATE runtime_effects SET payload_json=json_set(payload_json,'$.operator_named',0)
-                   WHERE kind='SPAWN_PAIR' AND target_id=? AND target_generation=?""", (node_id, generation),
-            )
-        return {"admitted": cur.rowcount == 1}
+        if cur.rowcount and eff_slot_tier == "human_reserve" and int(node["is_human_reserve"] or 0) == 0:
+            conn.execute("UPDATE lineage_nodes SET is_human_reserve=1 WHERE node_id=?", (node_id,))
+        return {"admitted": cur.rowcount == 1, "slot_tier": eff_slot_tier}
 
 
 def release_runtime_slot(conn: sqlite3.Connection, node_id: str, owner_id: str, launch_id: str) -> dict:

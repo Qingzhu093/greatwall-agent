@@ -112,7 +112,7 @@ ALLOWED_LEAD_KINDS = frozenset({"EXTEND", "BACKTRACK_BRANCH", "INTRA_MERGE", "SY
 ALLOWED_LEAD_STATUSES = frozenset({"OPEN", "CLAIMED", "DONE", "DROPPED", "SUPERSEDED"})
 ALLOWED_LEAD_SOURCES = frozenset({"parse0_seed", "companion", "conference_communique", "chief_human", "verifier_revise", "gap_fulfilled"})
 ALLOWED_TREE_NEXT_ACTIONS = frozenset({"CONTINUE", "WAIT_FOR_LEMMA", "CONCLUDE"})
-ALLOWED_MODERATE_DECISIONS = frozenset({"CONTINUE_DEBATE", "CONVERGE_TO_COMMUNIQUE"})
+ALLOWED_MODERATE_DECISIONS = frozenset({"CONTINUE_DEBATE", "ADVANCE_TO_PORTFOLIO", "CONVERGE_TO_COMMUNIQUE"})
 
 # ============================================================================
 # 纯净三书架图书馆、四出口盲审与宏观研讨会枚举
@@ -183,6 +183,9 @@ ALLOWED_WAVE_STATUSES = frozenset(
         "FREE_DISCUSSION",
         "CHAIR_MODERATION",
         "FOLLOWUP_DEBATE",
+        "PORTFOLIO_DISCUSSION",
+        "PORTFOLIO_MODERATION",
+        "PORTFOLIO_FOLLOWUP",
         "ROUND_1_CRITIQUE",
         "ROUND_2_REBUTTAL",
         "SURVEY_REFRESHING",
@@ -201,6 +204,8 @@ ALLOWED_WAVE_VERDICT_ACTIONS = frozenset(
         "ARCHIVE_FAMILY",
         "OPEN_NEW_TREE",
         "SPAWN_SYNTHESIS",
+        "MANAGE_FRONTIER_POOL",
+        "RESOLVE_HOLIDAY_BETS",
         "DISCRIMINATOR",
         "MANAGE_LEMMA_GAP",
         "CONVERGE_SUBPROBLEM",
@@ -218,7 +223,7 @@ ALLOWED_CONFERENCE_SPEECH_ACTS = frozenset(
     }
 )
 ALLOWED_CONVERGENCE_MODES = frozenset({"CONVERGE_FULL_COMPOSITE", "CONVERGE_SATURATED"})
-ALLOWED_HOLIDAY_OUTCOMES = frozenset({"CONFIRMED", "FALSIFIED", "UNTESTED"})
+ALLOWED_HOLIDAY_OUTCOMES = frozenset({"CONFIRMED", "FALSIFIED", "UNTESTED", "PROMOTED", "DISMISSED"})
 ALLOWED_INTERNAL_SURVEY_SCOPES = frozenset({"QUESTION_ONLY", "CROSS_QUESTION_ALL"})
 
 # ============================================================================

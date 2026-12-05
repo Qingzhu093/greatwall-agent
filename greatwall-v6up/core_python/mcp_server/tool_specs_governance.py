@@ -128,6 +128,8 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                         "initial_instruments": {"type": "array", "items": {"type": "object"}},
                         "autonomy_mode": {"type": "string"},
                         "max_concurrent_workers": {"type": "integer"},
+                        "max_revise_per_family": {"type": "integer"},
+                        "human_reserve_slots": {"type": "integer"},
                         "total_budget": {"type": "object"},
                         "delivery_spec_md": {"type": "string"},
                         "shared_inputs_rel_paths": {"type": "array", "items": {"type": "string"}},
@@ -264,7 +266,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_chronicler_snapshot",
         roles="library_chronicler",
         access="read",
-        description="[library_chronicler] 零外网只读拉取子题轻量无截断快照（<18KB）：含上一版完整综述、本波新增 Delta、全量紧凑索引、外藏 [R###] 覆盖度矩阵与核心依赖边。",
+        description="[library_chronicler] 零外网只读拉取子题轻量无截断快照（<28KB，绝不截断 question_goal_md）：含上一版综述、本波新增 Delta、全量紧凑索引、外藏 [R###] 覆盖度矩阵与核心依赖边。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string", "default": "ALL"},
@@ -294,7 +296,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="library_chronicler",
         access="write",
         concludes_turn=True,
-        description="[library_chronicler] 双路径发布或迭代独立专题综述 [SURVEY-###]（支持按需专题 ON_DEMAND_TOPIC 与会后汇流 POST_CONFERENCE_SYNTHESIS；多篇并存互不覆盖，倡导 1500–8000 字 / 熔断 24000 字，零路线指令）。",
+        description="[library_chronicler] 双路径发布或迭代独立专题综述 [SURVEY-###]（支持按需专题 ON_DEMAND_TOPIC 与会后汇流 POST_CONFERENCE_SYNTHESIS；多篇并存互不覆盖，倡导 1500–8000 字，零路线指令）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -337,17 +339,18 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_conference_dossier",
         roles="conference_chair",
         access="read",
-        description="[conference_chair] 拉取研讨会置顶极简三卡 hard_ledger（<6KB：含合体借槽来源与开放悬赏池）、最新定期综述与全部帖子楼层目录索引 posts_index（精读全文请配 read_conference_posts）。",
+        description="[conference_chair] 拉取双大区研讨会置顶零删减三卡 hard_ledger（并排呈立树正交誓言 orthogonal_contrast 与现行实绩、四类参会代表身份、待决夜科学假说、已获 FULL_GOAL 候选条目、未实质检验外藏、合体借槽来源与开放悬赏池）、专题综述清单与全部帖子楼层目录索引 posts_index（可配 read_conference_posts 按 section 精读，并可用 pull_lineage / get_library_entry 落盘只读副本原生 read/glob/grep 核真）。",
         input_schema=_schema({"conference_id": {"type": "string"}}, ["conference_id"]),
     ),
     _spec(
         name="read_conference_posts",
         roles=("conference_chair", "lineage_companion", "library_chronicler"),
         access="read",
-        description="[conference_chair / 参会态 lineage_companion / library_chronicler] 按帖号列表或轮次分批无损精读研讨会发言全文（单次 <36KB，彻底解决 50KB 截断）。",
+        description="[conference_chair / 参会态 lineage_companion / library_chronicler] 按 section（ALL|ACADEMIC|PORTFOLIO）、帖号列表或轮次分批无损精读研讨会发言全文（单次 <36KB，彻底解决 50KB 截断）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
+                "section": {"type": "string", "default": "ALL"},
                 "post_nos": {"type": "array", "items": {"type": "integer"}, "default": []},
                 "round_no": {"type": ["integer", "null"], "default": None},
                 "offset": {"type": "integer", "default": 0},
@@ -361,7 +364,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="conference_chair",
         access="write",
         concludes_turn=True,
-        description="[conference_chair] 在 CHAIR_MODERATION 阶段决策 CONTINUE_DEBATE（支持 1–3 个独立战略焦点 focus_topics 点穴追辩，上限 2 轮；实证归因分歧请转 DISCRIMINATOR）或 CONVERGE_TO_COMMUNIQUE 直入公报裁决。",
+        description="[conference_chair] 双大区主持推进：学术区 CHAIR_MODERATION 选 CONTINUE_DEBATE（1–3 焦点追辩，上限 2 轮）或 ADVANCE_TO_PORTFOLIO（落盘学术纪要 minutes_md 切入算力区 PORTFOLIO_DISCUSSION）；算力区 PORTFOLIO_MODERATION 选 CONTINUE_DEBATE（追问上限 1 轮）或 CONVERGE_TO_COMMUNIQUE 直入公报裁决。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -390,7 +393,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[conference_chair] 签发凝聚共同体战役意志的《研讨会公报》（9 类动作含 MANAGE_LEMMA_GAP 与可逆借槽 SPAWN_SYNTHESIS；严禁越界发明评审细则或低层微操）。",
+        description="[conference_chair] 签发凝聚共同体战役意志的《研讨会公报》（11 类正交动作：含 MANAGE_FRONTIER_POOL 清理/提权/注入前沿池、RESOLVE_HOLIDAY_BETS 提拔/否决夜科学假说、MANAGE_LEMMA_GAP、零株连 PRUNE_BRANCH_TIP、豁免退修叶与总预备队的 SET_TREE_SLOTS；凡含 CONVERGE_SUBPROBLEM 无论是否 AUTOPILOT 均强制挂起 PENDING_HUMAN_APPROVAL 待人类 PI 拍板）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -435,10 +438,11 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_works_engineering_queue",
         roles="works_engineer",
         access="read",
-        description="[works_engineer] 紧凑工程队列视图（默认仅返 OPEN 工单、UNHEALTHY 熔断仪器、PENDING 重评与仪器调用计数）。",
+        description="[works_engineer] 轻索引工程队列视图（默认仅返单行摘要防 Spill）；传 ticket_id 可按需直查单张工单完整无截断描述与关联快照路径。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string", "default": "ALL"},
+                "ticket_id": {"type": "string", "default": ""},
                 "include_resolved": {"type": "boolean", "default": False},
                 "limit": {"type": "integer", "default": 20},
             },
@@ -479,7 +483,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         long_running=True,
-        description="[works_engineer] 校准集 100% 通过后升版仪器（STAGE2_EVOLVE 下对健康 VERDICT/ENV 升版须绑定真实 INSTRUMENT_ERROR 或 EXPLOIT 工单，守护跨代可比性）。",
+        description="[works_engineer] 校准集 100% 通过后升版仪器（STAGE2_EVOLVE 下仅对健康 BENCHMARK_GATE 官方基准尺升版须绑定真实 INSTRUMENT_ERROR 或 EXPLOIT 工单，普通 RESEARCH_TOOL 可响应 PAIN_POINT 正常升版）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},

@@ -185,7 +185,8 @@ def exec_spawn_synthesis_action(
     goal = str(action["synthesis_goal_md"]).strip()
     sig = str(action.get("mechanism_signature") or f"跨树合体({primary['family_id']}+{secondary['family_id']}): {goal}").strip()[:200]
     contrast = str(
-        action.get("orthogonal_contrast") or f"跨树嫁接主供体 {primary['node_id']} 与副供体 {secondary['node_id']}"
+        action.get("orthogonal_contrast")
+        or f"跨树深层耦合 {primary['family_id']}({primary['node_id']}) × {secondary['family_id']}({secondary['node_id']})：须产出超越任一单边母树的新耦合机制与边界（目标：{goal[:140]}），防退化为单边分身"
     ).strip()
     borrowed_from = infer_borrowed_slot_from(all_actions, str(action.get("borrowed_slot_from") or ""))
 

@@ -2,7 +2,7 @@
  * GreatWall v0.3 Stage 1（Parse 0 启动对齐）派发单元：
  * 1.1 `works_engineer` 初始仪器锻造/核查确认；
  * 1.2 `external_surveyor` 外藏文献预建卡（物理零院内泄露）；
- * 1.3 `logistics_coordinator` 开局按需建首批正交学派与初始分支；
+ * 1.3 通过控制面 `ensure_parse0_seed_trees` 按需补全首批正交学派与初始分支；
  * 1.4 `supervisory_committee` 签发 `PARSE0_GATE(PASSED)` 推进至 `STAGE2_EVOLVE`。
  * @module dsh-greatwall-v6up/orchestrator/dispatch_stage1
  */

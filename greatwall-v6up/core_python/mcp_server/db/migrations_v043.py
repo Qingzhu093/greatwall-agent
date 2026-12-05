@@ -9,6 +9,7 @@ from ..db_runtime import rw_immediate_tx
 from .schema_v04 import (
     V04_ARCHIVE_MAPS_DDL,
     V04_RUNTIME_EFFECTS_DDL,
+    V04_WAVE_CONFERENCES_DDL,
     V043_LIBRARY_SURVEYS_DDL,
 )
 
@@ -55,6 +56,18 @@ def migrate_v043_schema(
         if "'RUN_TOPIC_SURVEY'" not in sql_eff:
             rebuild_clean_table_fn(conn, "runtime_effects", V04_RUNTIME_EFFECTS_DDL)
 
+    if "wave_conferences" in tables:
+        sql_wc = table_sql_fn(conn, "wave_conferences")
+        if "'PORTFOLIO_DISCUSSION'" not in sql_wc:
+            wc_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(wave_conferences)").fetchall()}
+            if "convergence_mode" in wc_cols:
+                conn.execute(
+                    "UPDATE wave_conferences SET convergence_mode = 'NONE' "
+                    "WHERE COALESCE(convergence_mode, '') NOT IN ('NONE', 'CONVERGE_FULL_COMPOSITE', 'CONVERGE_SATURATED')"
+                )
+                conn.commit()
+            rebuild_clean_table_fn(conn, "wave_conferences", V04_WAVE_CONFERENCES_DDL)
+
     with rw_immediate_tx(conn):
         # 1. 回填 instruments 四维正交列中的 tool_kind（兼容 VERDICT/ENV/PROBE -> VERIFIER/ENV/ANALYZER）
         if "instruments" in tables:
@@ -73,6 +86,38 @@ def migrate_v043_schema(
                     END
                     WHERE COALESCE(tool_kind, '') = ''
                        OR (tool_kind = 'ANALYZER' AND UPPER(COALESCE(instrument_role, '')) IN ('VERDICT', 'ENV'))
+                    """
+                )
+
+        # 1b. v0.4.3-alpha.2：幂等回填 lineage_nodes.is_revise_leaf 与 is_human_reserve 一等公民列
+        if "lineage_nodes" in tables:
+            node_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(lineage_nodes)").fetchall()
+            }
+            if "is_revise_leaf" in node_cols:
+                conn.execute(
+                    """
+                    UPDATE lineage_nodes
+                    SET is_revise_leaf = 1
+                    WHERE COALESCE(is_revise_leaf, 0) = 0
+                      AND (
+                          node_status = 'ACTIVE_REVISING'
+                          OR EXISTS (
+                              SELECT 1 FROM tree_frontier_leads l
+                              WHERE l.claimed_by_node_id = lineage_nodes.node_id
+                                AND l.lead_kind = 'REVISE_MANUSCRIPT'
+                          )
+                      )
+                    """
+                )
+            if "is_human_reserve" in node_cols:
+                conn.execute(
+                    """
+                    UPDATE lineage_nodes
+                    SET is_human_reserve = 1
+                    WHERE COALESCE(is_human_reserve, 0) = 0
+                      AND branch_kind = 'HUMAN_SEEDED'
                     """
                 )
 

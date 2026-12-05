@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..evaluators.isolated_runner import (
+    _freeze_obs_code_snapshot,
     compute_eval_cache_key,
     compute_recursive_dir_sha256,
     compute_spec_sha256,
@@ -65,8 +66,10 @@ def tool_submit_holiday_bet(
     cfg = load_runtime_config()
     hard_limit = max(600, int(cfg.get("holiday_bet_field_hard_chars", 2000) or 2000))
     for field in ("anomaly_or_analogy_md", "testable_hypothesis_md", "falsification_experiment_md"):
-        if not 30 <= len(bet[field]) <= hard_limit:
-            raise FailClosedError(ERR_INVALID_INPUT, f"{field} 当前 {len(bet[field])} 字，须为 30–{hard_limit} 字")
+        if len(bet[field]) < 10:
+            raise FailClosedError(ERR_INVALID_INPUT, f"{field} 至少 10 字（实收 {len(bet[field])} 字）")
+        if len(bet[field]) > hard_limit:
+            raise FailClosedError(ERR_INVALID_INPUT, f"{field} 内容过长，请精简聚焦后重提交")
     with rw_immediate_tx(conn):
         node = conn.execute(
             "SELECT question_id, holiday_prompt_id, holiday_completed, node_status FROM lineage_nodes WHERE node_id = ?",
@@ -313,6 +316,12 @@ def tool_run_isolated_eval(
 
     cand_sha = sha256_file(art_abs) if art_abs.is_file() else ""
     tools_sha = compute_recursive_dir_sha256(Path(worktree_abs) / "tools")
+    # 若探索者在自由源码子目录（如 q3work/、work/）拆多文件模块，一并纳入辅助代码指纹防改依赖却误命中旧缓存
+    if art_abs.is_file() and art_abs.parent.resolve() != Path(worktree_abs).resolve():
+        from ..evaluators.isolated_runner import _resolve_custom_cand_dir, sha256_bytes
+        custom_pkg = _resolve_custom_cand_dir(art_abs, Path(worktree_abs))
+        if custom_pkg is not None:
+            tools_sha = sha256_bytes(f"{tools_sha}|{compute_recursive_dir_sha256(custom_pkg[0])}".encode("utf-8"))
     spec_sha = compute_spec_sha256(spec, tier_l)
     inst_sha = str(inst["instrument_sha256"])
     cache_key = compute_eval_cache_key(
@@ -374,21 +383,15 @@ def tool_run_isolated_eval(
 
         new_job_id = f"job_{uuid.uuid4().hex[:10]}"
         freeze_dir = paths["job_inputs_dir"] / new_job_id
-        freeze_dir.mkdir(parents=True, exist_ok=True)
-        frozen_art = freeze_dir / art_abs.name
-        if art_abs.is_file():
-            shutil.copy2(art_abs, frozen_art)
-        else:
-            shutil.copytree(art_abs, frozen_art, dirs_exist_ok=True)
-        src_tools = Path(worktree_abs) / "tools"
-        if src_tools.is_dir():
-            shutil.copytree(
-                src_tools,
-                freeze_dir / "tools",
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-                dirs_exist_ok=True,
-            )
-        src_inputs = Path(worktree_abs) / "inputs"
+        wt_path_obj = Path(os.path.realpath(worktree_abs))
+        _freeze_obs_code_snapshot(art_abs, wt_path_obj, freeze_dir)
+        try:
+            art_rel_from_wt = art_abs.resolve().relative_to(wt_path_obj)
+            cand_nested = freeze_dir / art_rel_from_wt
+            frozen_art = cand_nested if cand_nested.exists() else (freeze_dir / art_abs.name)
+        except Exception:
+            frozen_art = freeze_dir / art_abs.name
+        src_inputs = wt_path_obj / "inputs"
         if src_inputs.is_dir():
             shutil.copytree(
                 src_inputs,

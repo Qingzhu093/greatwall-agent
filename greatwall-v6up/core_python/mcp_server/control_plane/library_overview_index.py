@@ -226,7 +226,7 @@ def _open_bounties(
         SELECT gap_id, gap_tier, blocked_family_id, formal_statement_md
         FROM open_lemma_gaps
         WHERE question_id = ? AND status = 'OPEN'
-        ORDER BY CASE WHEN gap_tier = 'LOAD_BEARING' THEN 0 ELSE 1 END, created_at ASC LIMIT ?
+        ORDER BY CASE WHEN gap_tier = 'LOAD_BEARING' THEN 0 ELSE 1 END, created_at DESC LIMIT ?
         """,
         (question_id, max(1, int(limit))),
     ).fetchall():
@@ -337,7 +337,7 @@ def build_library_overview(
         "filter_text": q_filter,
         "full_overview_unlocked": bool(allow_full_overview),
         "active_spec_revision": active_rev,
-        "question_goal_md": question_goal_md[:1800] if scope_u == "ALL" else "",
+        "question_goal_md": (question_goal_md[:1800] if (scope_u == "ALL" and not allow_full_overview) else ""),
         "dispatch_state": str(sub["dispatch_state"]) if sub is not None else "DISPATCHING",
         "completed_nodes_since_last_l3": int(sub["completed_nodes_since_last_l3"] or 0) if sub is not None else 0,
         "active_instruments": insts,

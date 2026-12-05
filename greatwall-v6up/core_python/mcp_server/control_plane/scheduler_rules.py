@@ -33,6 +33,7 @@ from .snapshot_queries import (
     fetch_topology_raw_data,
     fetch_v03_queues,
 )
+from .wave_board_state import fallow_already_met_without_new_progress
 
 
 def check_branch_requires_satisfied(conn: sqlite3.Connection, requires_list: list[str]) -> tuple[bool, list[str]]:
@@ -87,7 +88,7 @@ def get_question_order_status(conn: sqlite3.Connection) -> dict[str, dict[str, A
         if q in q_order:
             idx = q_order.index(q)
             for prev_q in q_order[:idx]:
-                if prev_q not in terminal and full_l3_counts.get(prev_q, 0) < 1:
+                if prev_q not in terminal:
                     unmet_prev.append(prev_q)
         status_map[q] = {
             "unmet_order_questions": unmet_prev,
@@ -171,6 +172,8 @@ def compute_topology_and_revision_health(
     branch_has_live_node: set[str] = set()
     live_statuses = ("EXPLORING", "ACTIVE_REVISING", "AWAITING_TRIAGE", "PENDING_REVIEW")
     for d in all_nodes:
+        if int(d.get("is_revise_leaf") or 0) == 1:
+            continue
         bid = str(d["branch_id"])
         latest_by_branch[bid] = d
         if str(d["node_status"]) in live_statuses:
@@ -336,6 +339,12 @@ def check_stage2_closure_gate_data(
     if signed_dt is not None:
         elapsed_sec = max(0.0, (datetime.now(timezone.utc) - signed_dt).total_seconds())
 
+    solved_qs = {
+        str(r["question_id"])
+        for r in conn.execute(
+            "SELECT question_id FROM subproblem_runtime_state WHERE dispatch_state = 'STOPPED_SOLVED'"
+        ).fetchall()
+    }
     saturated_qs = {
         str(r["question_id"])
         for r in conn.execute(
@@ -343,10 +352,11 @@ def check_stage2_closure_gate_data(
         ).fetchall()
     }
     human_stop_ts = str(closure["human_stop_requested_at"] or "").strip() if closure else ""
+    # v0.4.3-alpha.5：Stage 3 FULL 门禁唯一承认经研讨会收敛 + 人类审批进入 STOPPED_SOLVED（且含在役 CORE L3）或 PAUSED_SATURATED（且含在役 CORE L3）
     blocking_qs = [
         q
         for q in req_qs
-        if full_counts.get(q, 0) < 1 and not (q in saturated_qs and all_l3_counts.get(q, 0) >= 1)
+        if not ((q in solved_qs and all_l3_counts.get(q, 0) >= 1) or (q in saturated_qs and all_l3_counts.get(q, 0) >= 1))
     ]
     window_satisfied = elapsed_sec >= float(min_window_sec)
 
@@ -439,11 +449,10 @@ def schedule_control_plane_snapshot(
     """纯查 SQLite（<50ms，零写盘零哈希副作用）生成两级公平调度快照。"""
     _ = workspace_root
     arrangements = active_arrangements(conn)
-    project_policy = effective_policy(arrangements)
+    p0 = fetch_active_parse0_row(conn)
+    project_policy = effective_policy(arrangements, base=p0)
     slot_cap = worker_slot_cap(project_policy, max_concurrent_workers)
     live_slots = runtime_slots(conn)
-
-    p0 = fetch_active_parse0_row(conn)
     req_qs = json.loads(p0["subquestions_json"]) if p0 else []
     q_order = json.loads(p0["question_order_json"]) if p0 else []
     initial_instruments = json.loads(p0["initial_instruments_json"] or "[]") if p0 else []
@@ -470,9 +479,12 @@ def schedule_control_plane_snapshot(
     order_status = get_question_order_status(conn)
     subproblem_states = fetch_subproblem_states(conn)
     streetlight_questions = fetch_streetlight_warning_questions(conn)
+    p0_slot_defaults = {
+        k: p0[k] for k in ("max_revise_per_family", "human_reserve_slots") if p0 and p0.get(k) is not None
+    }
     subproblem_states = {
         qid: {
-            **row, **effective_policy(arrangements, qid, base=row),
+            **row, **effective_policy(arrangements, qid, base={**p0_slot_defaults, **row}),
             "streetlight_warning": "STREETLIGHT_WARNING" if qid in streetlight_questions else None,
         }
         for qid, row in subproblem_states.items()
@@ -548,40 +560,60 @@ def schedule_control_plane_snapshot(
         return -int(subproblem_states.get(qid, {}).get("priority_weight", 100)), qid
 
     need_briefing.sort(key=dispatch_order)
-    ready_to_run.sort(key=lambda node: (not node["operator_named"], str(node.get("claimed_lead_kind") or "") != "REVISE_MANUSCRIPT", *dispatch_order(node)))
+    p0_max_revise = int(p0.get("max_revise_per_family")) if (p0 and p0.get("max_revise_per_family") is not None) else int(load_runtime_config().get("max_revise_per_family", 1))
+    p0_human_reserve = int(p0.get("human_reserve_slots")) if (p0 and p0.get("human_reserve_slots") is not None) else int(load_runtime_config().get("human_priority_reserved_slots", 1))
+    eff_max_revise_project = max(0, int(project_policy.get("max_revise_per_family", p0_max_revise)))
+    eff_human_reserve_slots = max(0, int(project_policy.get("human_reserve_slots", p0_human_reserve)))
+    ready_to_run.sort(
+        key=lambda node: (
+            not (node["operator_named"] or int(node.get("is_human_reserve") or 0) == 1),
+            not (int(node.get("is_revise_leaf") or 0) == 1 or str(node.get("claimed_lead_kind") or "") == "REVISE_MANUSCRIPT"),
+            *dispatch_order(node),
+        )
+    )
 
     current_nodes = {row["node_id"] for row in live_slots}
-    chore_node_ids = {
-        str(r["claimed_by_node_id"])
-        for r in conn.execute("SELECT claimed_by_node_id FROM tree_frontier_leads WHERE lead_kind = 'REVISE_MANUSCRIPT' AND claimed_by_node_id IS NOT NULL").fetchall()
-    }
     physical_per_q: dict[str, int] = {}
+    revise_per_fam: dict[str, int] = {}
     for row in live_slots:
-        if row["node_id"] not in chore_node_ids:
+        if int(row.get("is_revise_leaf") or 0) == 1 or str(row.get("slot_tier") or "") == "revise_short":
+            fid_r = str(row.get("family_id") or "")
+            if fid_r:
+                revise_per_fam[fid_r] = revise_per_fam.get(fid_r, 0) + 1
+        else:
             physical_per_q[row["question_id"]] = physical_per_q.get(row["question_id"], 0) + 1
     ordinary_free = max(0, slot_cap - sum(row["slot_tier"] == "normal" for row in live_slots))
-    reserve_free = not any(row["slot_tier"] == "human_reserve" for row in live_slots)
+    reserve_free = max(0, eff_human_reserve_slots - sum(row["slot_tier"] == "human_reserve" for row in live_slots))
     selected_ready = []
     for node in ready_to_run:
         if node["node_id"] in current_nodes:
             continue
         qid = node["question_id"]
-        is_chore = str(node.get("claimed_lead_kind") or "") == "REVISE_MANUSCRIPT"
+        fid = str(node.get("family_id") or "")
+        is_chore = bool(int(node.get("is_revise_leaf") or 0) == 1 or str(node.get("claimed_lead_kind") or "") == "REVISE_MANUSCRIPT")
+        is_reserve_eligible = bool(node["operator_named"] or int(node.get("is_human_reserve") or 0) == 1)
         q_policy = subproblem_states.get(qid, {})
         cap = int(q_policy.get("max_active_branches", 3))
-        if not is_chore and physical_per_q.get(qid, 0) >= cap:
-            continue
-        if node["operator_named"] and reserve_free:
-            reserve_free = False
-            tier = "human_reserve"
-        elif ordinary_free:
-            ordinary_free -= 1
-            tier = "normal"
+        q_max_rev = max(0, int(q_policy.get("max_revise_per_family", eff_max_revise_project)))
+        if is_chore:
+            if q_max_rev <= 0 or (fid and revise_per_fam.get(fid, 0) >= q_max_rev):
+                continue
+            tier = "revise_short"
+            if fid:
+                revise_per_fam[fid] = revise_per_fam.get(fid, 0) + 1
         else:
-            continue
-        selected_ready.append({**node, "slot_tier": tier})
-        if not is_chore:
+            if physical_per_q.get(qid, 0) >= cap:
+                continue
+            if is_reserve_eligible and reserve_free > 0:
+                reserve_free -= 1
+                tier = "human_reserve"
+            elif ordinary_free > 0:
+                ordinary_free -= 1
+                tier = "normal"
+            else:
+                continue
             physical_per_q[qid] = physical_per_q.get(qid, 0) + 1
+        selected_ready.append({**node, "slot_tier": tier, "is_revise_leaf": 1 if is_chore else 0})
 
     blind_reviews = qdata["blind_reviews"]
     active_instruments = qdata["active_instruments"]
@@ -628,7 +660,9 @@ def schedule_control_plane_snapshot(
     ]
     questions_needing_cold_start_conference = [
         q for q in questions_needing_branch
-        if q not in active_fam_qs and open_leads_by_q.get(q, 0) == 0
+        if q not in active_fam_qs
+        and open_leads_by_q.get(q, 0) == 0
+        and not fallow_already_met_without_new_progress(conn, q)
     ]
 
     questions_needing_branch.sort(key=lambda q: (-int(subproblem_states.get(q, {}).get("priority_weight", 100)), q))
@@ -721,6 +755,8 @@ def schedule_control_plane_snapshot(
         "active_instruments": active_instruments,
         "active_instruments_fingerprint": active_instruments_fingerprint,
         "slot_cap": slot_cap,
+        "human_reserve_slots": eff_human_reserve_slots,
+        "max_revise_per_family": eff_max_revise_project,
         "max_worker_slots": load_runtime_config()["max_concurrent_workers_hard_cap"],
         "triage_locked_branches": sorted(triage_locked_branches),
         "family_concentration_alerts": [
@@ -797,6 +833,8 @@ def uninitialized_schedule_snapshot(max_concurrent_workers: int | None = None) -
         "active_instruments": [],
         "active_instruments_fingerprint": [],
         "slot_cap": slot_cap,
+        "human_reserve_slots": int(cfg.get("human_priority_reserved_slots", 1)),
+        "max_revise_per_family": int(cfg.get("max_revise_per_family", 1)),
         "triage_locked_branches": [],
         "family_concentration_alerts": [],
         "ambiguous_spec_alerts": [],

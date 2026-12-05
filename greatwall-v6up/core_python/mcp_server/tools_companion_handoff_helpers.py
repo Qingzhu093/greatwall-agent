@@ -22,7 +22,7 @@ _MAX_TOPICS = 5
 _MAX_TOPIC_CHARS = 40
 _MAX_TOPIC_TOTAL_CHARS = 240
 _MAX_PINNED_AXIOMS = 5
-_MAX_PINNED_AXIOM_CHARS = 160
+_MAX_PINNED_AXIOM_CHARS = 320
 _VALID_FORMAL_OBSERVATIONS = frozenset({"VALID_PASS", "MEASURED_REJECTION", "VALID_UNDECIDED"})
 
 
@@ -360,7 +360,11 @@ def _finalize_revise_leaf_without_resubmit(
 def _no_other_active_or_open(conn: sqlite3.Connection, family_id: str) -> bool:
     other_open = int(
         conn.execute(
-            "SELECT COUNT(*) AS c FROM tree_frontier_leads WHERE family_id = ? AND status = 'OPEN'",
+            """
+            SELECT COUNT(*) AS c FROM tree_frontier_leads
+            WHERE family_id = ? AND status = 'OPEN'
+              AND COALESCE(lead_kind, 'EXTEND') != 'REVISE_MANUSCRIPT'
+            """,
             (family_id,),
         ).fetchone()["c"]
         or 0

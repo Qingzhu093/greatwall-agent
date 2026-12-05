@@ -28,9 +28,12 @@ from ..db_schema import (
     utc_now_iso,
 )
 from .subproblem_locks import get_subproblem_active_spec_revision
-from .workspace_sync import safe_resolve_in_worktree
-
-_SENSITIVE_ID_RE = re.compile(r"\b(?:branch|node|session|explorer|author)_[a-zA-Z0-9_-]+\b")
+from .workspace_sync import (
+    _SENSITIVE_COMMENT_RE as _SENSITIVE_ID_RE,
+    _force_remove_tree,
+    copy_tree_clean,
+    safe_resolve_in_worktree,
+)
 _PAPER_MD_MAX_CHARS = 60_000
 _PAPER_MD_MAX_BYTES = 512 * 1024
 _APPENDIX_MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -459,32 +462,151 @@ def read_capsule_attachment(capsule_dir_abs_path: str, attachment_rel_path: str,
     }
 
 
-def mount_capsule_to_worktree(capsule_dir_abs_path: str, worktree_abs_path: str, entry_id: str) -> dict[str, Any]:
-    """将不可变 L3 胶囊只读挂载至 `<worktree>/.greatwall_library/<entry_id>/` 供探索者本地直接复用。"""
-    cdir = Path(os.path.realpath(str(capsule_dir_abs_path or "")))
-    wt = Path(os.path.realpath(str(worktree_abs_path or "")))
-    if not cdir.is_dir():
-        raise FailClosedError(ERR_NOT_FOUND, f"条目 {entry_id!r} 尚未固化物理胶囊目录，无法挂载")
-    if not wt.is_dir():
-        raise FailClosedError(ERR_NOT_FOUND, f"目标工作树目录不存在: {worktree_abs_path!r}")
+def extract_markdown_toc(md_text: str, max_items: int = 24) -> list[str]:
+    """提取 Markdown 文档的章节标题大纲（# / ## / ###），供 Pull 回执轻索引展示。"""
+    toc: list[str] = []
+    in_code = False
+    for raw in str(md_text or "").splitlines():
+        s = raw.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if s.startswith("#"):
+            hashes = len(s) - len(s.lstrip("#"))
+            if 1 <= hashes <= 3:
+                title = s.lstrip("#").strip()
+                if title:
+                    toc.append(f"{'#' * hashes} {title[:96]}")
+                    if len(toc) >= max_items:
+                        break
+    return toc
 
-    dst = wt / ".greatwall_library" / str(entry_id)
-    if dst.exists():
-        for p in dst.rglob("*"):
+
+def _safe_entry_dirname(entry_id: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(entry_id or "").strip()) or "entry"
+
+
+def _copy_sanitized_capsule_dir(src_dir: Path, dst_dir: Path) -> list[str]:
+    """为 Stage 2 盲审将 L3 胶囊经单一真源脱敏后只读落盘。"""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    rel_files: list[str] = []
+    for fp in sorted(src_dir.rglob("*")):
+        if not fp.is_file() or "__pycache__" in fp.parts or fp.suffix.lower() == ".pyc":
+            continue
+        rel = fp.relative_to(src_dir)
+        out_fp = dst_dir / rel
+        out_fp.parent.mkdir(parents=True, exist_ok=True)
+        if fp.suffix.lower() in _TEXT_SANITIZE_EXTS:
+            raw = fp.read_text(encoding="utf-8", errors="replace")
+            out_fp.write_text(_sanitize_text(raw), encoding="utf-8")
+        else:
+            shutil.copy2(fp, out_fp)
+        rel_files.append(rel.as_posix())
+    _chmod_readonly_tree(dst_dir)
+    return rel_files
+
+
+def materialize_library_entry_to_sandbox(
+    *,
+    sandbox_abs_path: str,
+    entry_id: str,
+    doc_md: str = "",
+    capsule_dir_abs_path: str = "",
+    blind_sanitized: bool = False,
+    readonly: bool = False,
+) -> dict[str, Any]:
+    """将馆藏条目（L3 胶囊 / L2 / SURVEY / R### / INST）独立拷贝（Copy）至沙箱 `.greatwall_library/<id>/`。
+
+    - 探索者 / 配对期伴随（readonly=False）：独立拷贝且本地完全可写可改，绝不影响中央不可变原件；
+    - 研讨会主席 / 参会态伴随（readonly=True, blind_sanitized=False）：无脱敏全院只读副本；
+    - Stage 2 盲审（blind_sanitized=True）：经统一脱敏清洗后落盘只读副本。
+    """
+    sb = Path(os.path.realpath(str(sandbox_abs_path or "")))
+    if not sb.is_dir():
+        raise FailClosedError(ERR_NOT_FOUND, f"目标沙箱目录不存在: {sandbox_abs_path!r}")
+    eff_readonly = bool(blind_sanitized or readonly)
+    safe_dir = _safe_entry_dirname(entry_id)
+    lib_root = sb / ".greatwall_library"
+    # 若原工作树目录在封存时被设为只读，先确保其顶层可创建 `.greatwall_library` 挂载抽屉
+    for p_dir in (sb, lib_root):
+        if p_dir.exists():
             try:
-                os.chmod(p, 0o644 if p.is_file() else 0o755)
+                os.chmod(p_dir, 0o755)
             except OSError:
                 pass
-        shutil.rmtree(dst, ignore_errors=True)
-    shutil.copytree(cdir, dst)
-    _chmod_readonly_tree(dst)
-    rel_files = sorted(p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file())
+    dst = lib_root / safe_dir
+    if dst.exists():
+        _force_remove_tree(dst)
+    dst.mkdir(parents=True, exist_ok=True)
+
+    cdir = Path(os.path.realpath(capsule_dir_abs_path)) if str(capsule_dir_abs_path or "").strip() else None
+    has_capsule_dir = bool(cdir is not None and cdir.is_dir())
+    if has_capsule_dir and cdir is not None:
+        if blind_sanitized:
+            _copy_sanitized_capsule_dir(cdir, dst)
+        else:
+            copy_tree_clean(cdir, dst, readonly=eff_readonly)
+
+    clean_doc = _sanitize_text(doc_md) if blind_sanitized else str(doc_md or "")
+    toc: list[str] = []
+    if clean_doc.strip():
+        readme_name = "ENTRY_SUMMARY.md" if (dst / "README.md").is_file() else "README.md"
+        readme_fp = dst / readme_name
+        readme_fp.write_text(clean_doc.rstrip() + "\n", encoding="utf-8")
+        if eff_readonly:
+            try:
+                os.chmod(readme_fp, 0o444)
+            except OSError:
+                pass
+        toc = extract_markdown_toc(clean_doc)
+    elif (dst / "paper.md").is_file():
+        try:
+            toc = extract_markdown_toc((dst / "paper.md").read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            toc = []
+
+    if eff_readonly:
+        _chmod_readonly_tree(dst)
+
+    rel_files = sorted(
+        f"{p.relative_to(dst).as_posix()} ({p.stat().st_size} B)"
+        for p in dst.rglob("*")
+        if p.is_file()
+    )
+    plain_files = sorted(p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file())
     return {
         "entry_id": str(entry_id),
-        "mounted_rel_dir": f".greatwall_library/{entry_id}",
-        "file_count": len(rel_files),
-        "files": rel_files,
+        "mounted_rel_dir": f".greatwall_library/{safe_dir}",
+        "has_capsule_dir": has_capsule_dir,
+        "blind_sanitized": bool(blind_sanitized),
+        "local_writable": not eff_readonly,
+        "file_count": len(plain_files),
+        "files": plain_files[:40],
+        "files_with_sizes": rel_files[:24],
+        "toc": toc,
     }
+
+
+def mount_capsule_to_worktree(
+    capsule_dir_abs_path: str,
+    worktree_abs_path: str,
+    entry_id: str,
+) -> dict[str, Any]:
+    """将冻结的中央图书馆 L3 胶囊独立拷贝至探索者工作树 `.greatwall_library/<L3-ID>/`（本地可写，远端原件不可变）。"""
+    cdir = Path(os.path.realpath(capsule_dir_abs_path or ""))
+    wt = Path(os.path.realpath(worktree_abs_path or ""))
+    if not cdir.is_dir():
+        raise FailClosedError(ERR_NOT_FOUND, f"典藏条目 {entry_id!r} 未关联可挂载的物理胶囊目录")
+    if not wt.is_dir():
+        raise FailClosedError(ERR_NOT_FOUND, f"目标探索者工作树不存在: {worktree_abs_path!r}")
+    return materialize_library_entry_to_sandbox(
+        sandbox_abs_path=str(wt),
+        entry_id=entry_id,
+        capsule_dir_abs_path=str(cdir),
+        blind_sanitized=False,
+    )
 
 
 from .library_overview_index import (  # noqa: E402, F401

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import os
 import sys
 import threading
@@ -287,7 +288,7 @@ def dispatch_tool_call(
             bound_rev = str((host_meta or {}).get("bound_review_id") or "").strip()
             if bound_rev:
                 base_kwargs["review_id"] = bound_rev
-        if name in ("get_library_overview", "get_library_entry") and eff_role == "conference_chair":
+        if name in ("get_library_overview", "get_library_entry", "pull_lineage") and eff_role in ("conference_chair", "lineage_companion"):
             bound_conf = str((host_meta or {}).get("bound_conference_id") or "").strip()
             if bound_conf and not str(base_kwargs.get("conference_id") or "").strip():
                 base_kwargs["conference_id"] = bound_conf
@@ -355,13 +356,26 @@ def _read_next_message(stdin_buf: Any) -> tuple[dict[str, Any] | None, str]:
         return json.loads(stripped.decode("utf-8")), "ndjson"
 
 
+def _sanitize_lossless_json(obj: Any) -> Any:
+    """将 IEEE 754 负零 (-0.0) 归一化为 +0.0，并将非有限浮点 (NaN/±Inf) 转为 None，防止 DSH 宿主报 value is not lossless JSON。"""
+    if isinstance(obj, float):
+        if not math.isfinite(obj):
+            return None
+        return 0.0 if obj == 0.0 else obj
+    if isinstance(obj, dict):
+        return {k: _sanitize_lossless_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_lossless_json(v) for v in obj]
+    return obj
+
+
 def _write_message(
     stdout_buf: Any,
     payload: dict[str, Any],
     framing_mode: str,
     write_lock: threading.Lock | None = None,
 ) -> None:
-    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    encoded = json.dumps(_sanitize_lossless_json(payload), ensure_ascii=False, allow_nan=False).encode("utf-8")
     frame = (
         f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii") + encoded
         if framing_mode == "lsp"
@@ -428,12 +442,13 @@ def handle_jsonrpc_message(
             host_meta=top_meta,
             cancel_event=cancel_event,
         )
+        clean_res = _sanitize_lossless_json(res)
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
             "result": {
-                "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
-                "isError": not bool(res.get("ok", False)),
+                "content": [{"type": "text", "text": json.dumps(clean_res, ensure_ascii=False, allow_nan=False)}],
+                "isError": not bool(clean_res.get("ok", False)),
             },
         }
     if isinstance(method, str) and method.startswith("control_plane/"):

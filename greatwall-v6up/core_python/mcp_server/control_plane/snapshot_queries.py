@@ -148,6 +148,7 @@ def fetch_active_branch_family_rows(conn: sqlite3.Connection) -> list[dict[str, 
             FROM lineage_nodes
             WHERE node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE', 'PENDING_REVIEW')
               AND control_state NOT IN ('HIBERNATED','DRAIN_AFTER_TURN')
+              AND COALESCE(is_revise_leaf, 0) = 0
             GROUP BY question_id, branch_id
             """
         ).fetchall()
@@ -165,7 +166,8 @@ def fetch_topology_raw_data(conn: sqlite3.Connection, question_filter: str = "AL
             for r in conn.execute(
                 """
                 SELECT node_id, question_id, branch_id, family_id, parent_node_id, generation,
-                       spec_revision, node_status, worktree_abs_path, retained_snapshot_abs_path,
+                       spec_revision, node_status, COALESCE(is_revise_leaf, 0) AS is_revise_leaf,
+                       worktree_abs_path, retained_snapshot_abs_path,
                        about_md, topics_json, readme_md, headline_summary, packages_json,
                        tree_verified, briefing_sealed_at, evidence_grade, candidate_rel_path, revise_count,
                        inplace_repair_count, last_revision_requests_json, pending_handoff_reason,
@@ -204,7 +206,8 @@ def fetch_topology_raw_data(conn: sqlite3.Connection, question_filter: str = "AL
             for r in conn.execute(
                 """
                 SELECT node_id, question_id, branch_id, family_id, parent_node_id, generation,
-                       spec_revision, node_status, worktree_abs_path, retained_snapshot_abs_path,
+                       spec_revision, node_status, COALESCE(is_revise_leaf, 0) AS is_revise_leaf,
+                       worktree_abs_path, retained_snapshot_abs_path,
                        about_md, topics_json, readme_md, headline_summary, packages_json,
                        tree_verified, briefing_sealed_at, evidence_grade, candidate_rel_path, revise_count,
                        inplace_repair_count, last_revision_requests_json, pending_handoff_reason,

@@ -708,7 +708,7 @@ def merge_stage1_and_stage2_verdict(
                 payload={
                     "question_id": qid,
                     "survey_kind": "POST_CONFERENCE_SYNTHESIS",
-                    "topic_slug": "wave_overview",
+                    "topic_slug": "global_landscape",
                     "trigger_reason": "INITIAL_TOPIC_SURVEY",
                     "new_core_l3_entry_id": entry_id,
                     "superseded_entry_ids": superseded_ids,

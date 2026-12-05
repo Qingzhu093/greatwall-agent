@@ -197,7 +197,7 @@
       config:
         id: greatwall-chronicler
         name: '长城 · 馆内专题综述与终稿官 (Chronicler)'
-        description: '零外网零终端零写盘：专司按波次增量《领域知识综述》（倡导 <=6000 字 / 弹性上限 8500 字）与 Stage 3 胶囊终稿冻结'
+        description: '零外网零终端零写盘：专司双路径独立专题综述 [SURVEY-###]（倡导 1,500–8,000 字 / 宽松熔断 24,000 字）与 Stage 3 胶囊终稿冻结'
         order: 55
         plugins:
           - id: persona
@@ -214,14 +214,24 @@
       config:
         id: greatwall-db-only
         name: '长城 · 脉冲研讨会主持人 (Conference Chair)'
-        description: '脉冲研讨会主持人专用零原生工具预设（免 node_id 查卷 + 动态追辩 + 三段式《研讨会公报》）'
+        description: '脉冲研讨会主持人专属只读工作区预设（零写零终端，仅原生只读 read/glob/grep + 全院跨树只读 Clone + 双大区控场与 11 动作公报）'
         order: 56
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 'You are a GreatWall v0.4.3 Conference Chair operating exclusively via narrow SQLite MCP tools.'
+              prefix: 'You are a GreatWall v0.4.3 Conference Chair operating in a dedicated read-only conference sandbox with read/glob/grep and narrow SQLite MCP tools.'
               complete: false
               includeRuntimeContext: false
           - id: tool-executor-native
             name: '@deepseek-ai/dsh-tool-executor-native'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false

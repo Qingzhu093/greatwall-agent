@@ -169,7 +169,7 @@ function BranchDetailDrawer({ data, busy, onControl, getUiWorkspace }) {
                               })
                             : null,
                           fNodes.map((n) => {
-                            const win = Math.max(1, Number(n.effective_context_window || 500000));
+                            const win = Math.max(1, Number(n.effective_context_window || 360000));
                             const pct = Math.min(100, Math.round((Number(n.pressure_tokens || 0) / win) * 100));
                             const ctrlSt = String(n.control_state || "AUTO_RUNNING");
                             const canIntervene = n.node_status === "EXPLORING" || n.node_status === "ACTIVE_REVISING";

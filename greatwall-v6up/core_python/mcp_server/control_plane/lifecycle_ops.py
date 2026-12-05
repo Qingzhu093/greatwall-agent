@@ -139,6 +139,8 @@ def init_parse0_contract(
     epoch_id: int = 1,
     human_signed_at: str | None = None,
     autonomy_mode: str = "AUTOPILOT",
+    max_revise_per_family: int | None = None,
+    human_reserve_slots: int | None = None,
 ) -> dict[str, Any]:
     """写入或更新 active Parse 0 六项启动契约表单（同事务自动初始化 subproblem_runtime_state）。"""
     clean_goal = str(goal_and_completion_md or "").strip()
@@ -166,6 +168,9 @@ def init_parse0_contract(
     eff_autonomy = str(autonomy_mode or "AUTOPILOT").strip().upper()
     if eff_autonomy not in ALLOWED_AUTONOMY_MODES:
         eff_autonomy = "AUTOPILOT"
+    cfg_rt = load_runtime_config()
+    eff_max_revise = max(0, min(5, int(cfg_rt.get("max_revise_per_family", 1) if max_revise_per_family is None else max_revise_per_family)))
+    eff_human_reserve = max(0, min(5, int(cfg_rt.get("human_priority_reserved_slots", 1) if human_reserve_slots is None else human_reserve_slots)))
     now = utc_now_iso()
     signed_ts = str(human_signed_at or now)
     explicit_stage = stage if stage in ("STAGE1_PARSE0", "STAGE2_EVOLVE", "STAGE3_CONSOLIDATE", "CLOSED_VERIFIED") else None
@@ -179,8 +184,9 @@ def init_parse0_contract(
                 contract_id, goal_and_completion_md, subquestions_json, question_order_json,
                 initial_instruments_json, seed_families_json, total_budget_json,
                 min_commitment_window_sec, delivery_spec_md, shared_inputs_json, autonomy_mode,
+                max_revise_per_family, human_reserve_slots,
                 human_signed_at, stage, consecutive_non_l1_handoffs, epoch_id, created_at, updated_at
-            ) VALUES ('active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            ) VALUES ('active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             ON CONFLICT(contract_id) DO UPDATE SET
                 goal_and_completion_md = excluded.goal_and_completion_md,
                 subquestions_json = excluded.subquestions_json,
@@ -192,6 +198,8 @@ def init_parse0_contract(
                 delivery_spec_md = excluded.delivery_spec_md,
                 shared_inputs_json = excluded.shared_inputs_json,
                 autonomy_mode = excluded.autonomy_mode,
+                max_revise_per_family = excluded.max_revise_per_family,
+                human_reserve_slots = excluded.human_reserve_slots,
                 human_signed_at = excluded.human_signed_at,
                 {stage_update_sql}
                 epoch_id = excluded.epoch_id,
@@ -208,6 +216,8 @@ def init_parse0_contract(
                 str(delivery_spec_md or ""),
                 json.dumps(clean_shared_inputs, ensure_ascii=False),
                 eff_autonomy,
+                eff_max_revise,
+                eff_human_reserve,
                 signed_ts,
                 insert_stage,
                 int(epoch_id or 1),
@@ -461,7 +471,10 @@ def submit_works_ticket(
     src = str(source or "main_controller").strip() or "main_controller"
     sid = str(reporter_session_id or "").strip()
     clean_targets = list(dict.fromkeys(str(n).strip() for n in (target_node_ids or []) if str(n).strip()))
-    is_privileged = src in ("main_controller", "human_ui", "gw_chief_human", "branch_handback", "chief_direct", "wave_conference_verdict")
+    is_privileged = (
+        src in ("main_controller", "human_ui", "gw_chief_human", "branch_handback", "chief_direct", "wave_conference_verdict")
+        or src.startswith("wave_conference:")
+    )
     if ttype == "DISCRIMINATOR":
         if src == "external_surveyor" or sid.startswith("gw_external_surveyor"):
             raise FailClosedError(
@@ -486,19 +499,44 @@ def submit_works_ticket(
     now = utc_now_iso()
 
     with rw_immediate_tx(conn):
-        # 防洪阀 1：同键 OPEN 幂等合并（防多分支对同一仪器重复刷单）
-        existing = conn.execute(
-            """
-            SELECT ticket_id, payload_json, target_node_ids_json, created_at
-            FROM works_engineering_queue
-            WHERE status = 'OPEN'
-              AND question_id = ?
-              AND ticket_type = ?
-              AND COALESCE(instrument_id, '') = COALESCE(?, '')
-            ORDER BY created_at ASC LIMIT 1
-            """,
-            (qid, ttype, iid),
-        ).fetchone()
+        # 防洪阀 1：同键 OPEN 幂等合并（DISCRIMINATOR 在未指定仪器时按精确描述+目标去重，避免多条独立判别实验被误压进同一工单）
+        existing = None
+        if ttype == "DISCRIMINATOR" and not iid:
+            candidates = conn.execute(
+                """
+                SELECT ticket_id, payload_json, target_node_ids_json, created_at
+                FROM works_engineering_queue
+                WHERE status = 'OPEN'
+                  AND question_id = ?
+                  AND ticket_type = 'DISCRIMINATOR'
+                  AND COALESCE(instrument_id, '') = ''
+                ORDER BY created_at ASC
+                """,
+                (qid,),
+            ).fetchall()
+            target_set = set(clean_targets)
+            for cand in candidates:
+                try:
+                    cp = json.loads(cand["payload_json"] or "{}")
+                    ct = set(str(x) for x in (json.loads(cand["target_node_ids_json"] or "[]") or []) if str(x))
+                except Exception:
+                    continue
+                if str(cp.get("description") or "").strip() == desc and ct == target_set:
+                    existing = cand
+                    break
+        else:
+            existing = conn.execute(
+                """
+                SELECT ticket_id, payload_json, target_node_ids_json, created_at
+                FROM works_engineering_queue
+                WHERE status = 'OPEN'
+                  AND question_id = ?
+                  AND ticket_type = ?
+                  AND COALESCE(instrument_id, '') = COALESCE(?, '')
+                ORDER BY created_at ASC LIMIT 1
+                """,
+                (qid, ttype, iid),
+            ).fetchone()
         if existing is not None:
             try:
                 old_payload = json.loads(existing["payload_json"] or "{}")

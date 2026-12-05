@@ -272,6 +272,8 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
     verifierDbReadBlocked: false,
     verifierSawPublicInput: false,
     explorerSawPublicInput: false,
+    chairSawPublicInputAndDonor: false,
+    convergePendingHumanApproval: false,
     companionSessionIds: new Set(),
     boundModelsSeen: new Set(),
   }
@@ -312,8 +314,24 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
         return '外藏卡 R001 已入库。'
       }
 
-      // 2b) 对内综述与终稿官：Stage 3 导出五件套与外部不可变冻结目录
+      // 2b) 对内综述与终稿官：支持会后全景专题综述 [SURVEY-###] 与 Stage 3 导出五件套
       if (sid.startsWith('gw_library_chronicler_')) {
+        if (api.promptText.includes('publish_topic_survey') || api.promptText.includes('专题综述')) {
+          const cidMatch = api.promptText.match(/conference_id="([^"]+)"/)
+          const pub = await api.callTool('publish_topic_survey', {
+            question_id: 'Q1',
+            topic_slug: 'global_landscape',
+            survey_kind: 'POST_CONFERENCE_SYNTHESIS',
+            title: '欧氏平面最小覆盖圆全域机理地形图',
+            one_line_summary: '梳理了 Helly 三点归约与 Jung 紧上界定理的已确立底座与成立边界。',
+            body_md: '# 全域机理地形图\n\n## 一、已确立定理底座\n本波次已通过独立空白盲审确立核心定理 L3-001（欧氏平面任意直径为 d 的有限点集最小覆盖圆半径不超过 d/sqrt(3)），参考经典外藏 R001，完整覆盖锐角与钝角支撑情形且脚本复核通过，无遗留结构性盲区。',
+            cited_entry_ids: ['L3-001', 'R001'],
+            conference_id: cidMatch ? cidMatch[1] : null,
+            trigger_reason: 'WAVE_ADJUDICATED',
+          })
+          assert.equal(pub.ok, true, JSON.stringify(pub))
+          return '会后全域机理地形图已发布。'
+        }
         const l3s = ['L3-001']
         const exp = await api.callTool('export_stage3_final_delivery', {
           delivery_mode: 'FULL',
@@ -324,6 +342,79 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
         })
         assert.equal(exp.ok, true, JSON.stringify(exp))
         return 'Stage 3 五件套已导出并冻结。'
+      }
+
+      // 2c) 研讨会主席：双大区控场（学术区核真 + ADVANCE_TO_PORTFOLIO -> 算力区 CONVERGE_TO_COMMUNIQUE -> ADJUDICATING 签发单篇 FULL_GOAL 收敛公报触发人类硬审批）
+      if (sid.startsWith('gw-chair-')) {
+        const cidMatch = api.promptText.match(/conference_id="([^"]+)"/)
+        const cid = cidMatch ? cidMatch[1] : sid.replace(/^gw-chair-/, '')
+        if (api.promptText.includes('CHAIR_MODERATION')) {
+          const dos = await api.callTool('get_conference_dossier', { conference_id: cid })
+          assert.equal(dos.ok, true, JSON.stringify(dos))
+          await api.callTool('read_conference_posts', { conference_id: cid, section: 'ACADEMIC', offset: 0, limit: 6 })
+          // 实测：主席专属只读沙箱原生 read inputs/ + pull_lineage(checkout) 核真
+          const pl = await api.callTool('pull_lineage', { conference_id: cid, mode: 'checkout', target_node_id: createdNodeId })
+          assert.equal(pl.ok, true, JSON.stringify(pl))
+          const pubRead = await api.callTool('read', { file_path: path.join(api.cwd, 'inputs', 'problem_pack', 'problem.md') })
+          const donorRead = await api.callTool('read', { file_path: path.join(api.cwd, pl.data.mount_dir_rel, 'README.md') })
+          if (pubRead?.ok && String(pubRead.content || '').includes('最小覆盖圆') && donorRead?.ok && String(donorRead.content || '').includes('Jung')) {
+            auditTrail.chairSawPublicInputAndDonor = true
+          }
+          const adv = await api.callTool('moderate_conference_round', {
+            conference_id: cid,
+            decision: 'ADVANCE_TO_PORTFOLIO',
+            minutes_md: '学术区核实完毕：L3-001 已严格证明欧氏平面最小覆盖圆 Jung 上界并通过复核脚本，本树正交范式忠实落地且无遗漏边界，切入算力区审议结题。',
+          })
+          assert.equal(adv.ok, true, JSON.stringify(adv))
+          return '学术区收口，切入算力区。'
+        }
+        if (api.promptText.includes('PORTFOLIO_MODERATION')) {
+          await api.callTool('read_conference_posts', { conference_id: cid, section: 'PORTFOLIO', offset: 0, limit: 6 })
+          const conv = await api.callTool('moderate_conference_round', {
+            conference_id: cid,
+            decision: 'CONVERGE_TO_COMMUNIQUE',
+            minutes_md: '算力区一致同意：全题已由高质量 FULL_GOAL 典藏 L3-001 严密闭合，且无未决悬赏或高潜待挖工单，进入公报裁决呈人类 PI 终批结题。',
+          })
+          assert.equal(conv.ok, true, JSON.stringify(conv))
+          return '算力区收口，进入公报裁决。'
+        }
+        if (api.promptText.includes('ADJUDICATING')) {
+          const dos = await api.callTool('get_conference_dossier', { conference_id: cid })
+          assert.equal(dos.ok, true, JSON.stringify(dos))
+          // 实测：主席专属只读沙箱原生 read inputs/ + pull_lineage(checkout) 核真
+          const pl = await api.callTool('pull_lineage', { conference_id: cid, mode: 'checkout', target_node_id: createdNodeId })
+          assert.equal(pl.ok, true, JSON.stringify(pl))
+          const pubRead = await api.callTool('read', { file_path: path.join(api.cwd, 'inputs', 'problem_pack', 'problem.md') })
+          const donorRead = await api.callTool('read', { file_path: path.join(api.cwd, pl.data.mount_dir_rel, 'README.md') })
+          if (pubRead?.ok && String(pubRead.content || '').includes('最小覆盖圆') && donorRead?.ok && String(donorRead.content || '').includes('Jung')) {
+            auditTrail.chairSawPublicInputAndDonor = true
+          }
+          const verd = await api.callTool('submit_conference_verdict', {
+            conference_id: cid,
+            rationale_md: 'L3-001 完整闭合 Q1 最小覆盖圆上界证明且已亲手查验微仓库与盲审底座，提请人类批准结题收敛。',
+            communique_public_md: '# Wave 1 研讨会公报\n\n经学术区与算力区审议，L3-001 已严密证明 Q1 目标，本公报驳回待决夜科学并提请人类批准满配结题收敛。',
+            tree_mandates: { fam_q1_jung: '已完成核心证明与复核，静候人类终批结题。' },
+            node_takeaways: { [createdNodeId]: 'Helly 三点归约证明扎实完整。' },
+            human_review_notes_md: '请人类 PI 核准 Q1 基于单篇 FULL_GOAL L3-001 结题。',
+            actions: [
+              { type: 'RESOLVE_HOLIDAY_BETS', node_id: createdNodeId, resolution: 'DISMISSED', reason: '原题已由严谨解析证明完整解决，该经验假设无须再投入新算力。' },
+              { type: 'CONVERGE_SUBPROBLEM', mode: 'CONVERGE_FULL_COMPOSITE', summary_md: '由 FULL_GOAL 典藏 L3-001 严格闭合 Q1。', composite_entry_ids: ['L3-001'] },
+            ],
+          })
+          assert.equal(verd.ok, true, JSON.stringify(verd))
+          assert.equal(verd.data.status, 'PENDING_HUMAN_APPROVAL', '方案②：AUTOPILOT 下含 CONVERGE_SUBPROBLEM 必须强制挂起待人类批复')
+          assert.equal(verd.data.convergence_requires_human_approval, true)
+          auditTrail.convergePendingHumanApproval = true
+          // 模拟人类 PI 在指挥舱确认批准该收敛公报
+          const appRes = await bridge.control('control_plane/approve_control_proposal', {
+            workspace_root: ws,
+            proposal_id: verd.data.proposal_id,
+            decision: 'APPROVE',
+            approved_by_source: 'human_ui',
+          })
+          assert.equal(appRes.ok, true, JSON.stringify(appRes))
+          return '公报已签发并经人类 PI 核准生效。'
+        }
       }
 
       // 3) 后勤总管：Stage 1 开枝 / Stage 2 分诊送盲审
@@ -442,6 +533,7 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
             candidate_rel_path: 'proof_check.py',
             is_empty_crash: false,
             tree_next_action: 'CONCLUDE',
+            proposed_frontier_leads: [],
             manuscript_submissions: [{
               title: '欧氏平面最小覆盖圆 Jung 上界定理',
               paper_dir: 'papers/jung_bound',
@@ -451,6 +543,27 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           })
           assert.equal(ho.ok, true, JSON.stringify(ho))
           return '85% HANDOFF_SEAL 微仓库封存与论文投稿已落库。'
+        }
+        // 参会态双大区发言（学术区 R1/R2/R3 -> 算力区 P1/P2/P3）
+        if (api.promptText.includes('双大区科学共同体研讨会')) {
+          const cidMatch = api.promptText.match(/conference_id="([^"]+)"/)
+          const rnMatch = api.promptText.match(/round_no=(\d+)/)
+          const cid = cidMatch ? cidMatch[1] : ''
+          const roundNo = rnMatch ? Number(rnMatch[1]) : 1
+          const isPortfolio = api.promptText.includes('算力区（PORTFOLIO）')
+          const isFreeRound = !api.promptText.includes('第 1 轮') && !api.promptText.includes('第 2 轮')
+          const stmt = await api.callTool('submit_conference_statement', {
+            conference_id: cid,
+            node_id: createdNodeId,
+            round_no: roundNo,
+            speech_act: isPortfolio ? 'ENDORSE_AND_OFFER' : (roundNo === 1 ? 'PROPOSE_AND_SELF_AUDIT' : 'CONFIRM_TAKEAWAY'),
+            ready_to_converge: isFreeRound,
+            statement_md: isPortfolio
+              ? `算力区第 ${roundNo} 轮主张：本树已自然挖空休耕且 L3-001 已完整闭合 Q1，建议直接驳回多余夜科学赌注并提请人类 PI 批准满配结题收敛。`
+              : `学术区第 ${roundNo} 轮发言：本代严格兑现 Helly+正三角形极值范式，证得 R <= d/sqrt(3) 且复核通过，无隐性前提遗漏。`,
+          })
+          assert.equal(stmt.ok, true, JSON.stringify(stmt))
+          return `已完成研讨会全局 R${roundNo} 发言。`
         }
       }
 
@@ -628,7 +741,7 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
     // 加速测试心跳轮询，无需空等 250ms
     orch._waitWakeOrTimeout = async () => new Promise((r) => setTimeout(r, 15))
     const ac = new AbortController()
-    const timer = setTimeout(() => ac.abort(new Error('L2_TEST_TIMEOUT')), 4000)
+    const timer = setTimeout(() => ac.abort(new Error('L2_TEST_TIMEOUT')), 8000)
     const runRes = await orch.runUntilClosed({ maxConcurrentWorkers: 2, signal: ac.signal }).finally(() => clearTimeout(timer))
     assert.equal(
       runRes.closed,
@@ -642,7 +755,9 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
       auditTrail.worksStage1Called === 1 || orch.telemetry.state.recentEvents.some((e) => e.kind === 'stage1_works_fast_checked'),
       'Stage 1 工造司应完成核查（新铸造拉起 1 次或存量就绪零 Token 快检通过）',
     )
-    assert.equal(auditTrail.companionSessionIds.size, 1, '单节点伴随 PRE_SPAWN->37%->70% 必须复用同 1 个 sessionId')
+    assert.equal(auditTrail.companionSessionIds.size, 1, '单节点伴随 PRE_SPAWN->37%->85%->双大区研讨会必须复用同 1 个 sessionId')
+    assert.equal(auditTrail.chairSawPublicInputAndDonor, true, '研讨会主席必须在专属只读沙箱里亲眼读取 inputs/ 与 checkout 微仓库')
+    assert.equal(auditTrail.convergePendingHumanApproval, true, 'AUTOPILOT 下单篇 FULL_GOAL 经公报收敛必须强制触发 PENDING_HUMAN_APPROVAL 等人类批复')
     assert.equal(auditTrail.explorerSawPublicInput, true, '探索者必须开箱只读 worktree/inputs/ 公开题面')
     assert.equal(auditTrail.verifierSawPublicInput, true, '盲审官必须开箱只读 blind_sandbox/inputs/ 公开题面')
     assert.equal(auditTrail.explorerHiddenReadBlocked, true, '探索者越界读 _hidden_calibrations 必须被双向沙箱阻断')

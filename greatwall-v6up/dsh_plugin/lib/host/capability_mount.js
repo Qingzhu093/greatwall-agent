@@ -68,7 +68,9 @@ export function mountCapabilitiesOnAgentSession(
   const effWorktree = (role === 'explorer' || role === 'lineage_companion') && cwd
     ? path.resolve(cwd)
     : hostDeps.workspaceRoot
-  const effSandbox = role === 'library_verifier' && sandboxAbsPath ? path.resolve(sandboxAbsPath) : ''
+  const effSandbox = (role === 'library_verifier' || role === 'conference_chair') && sandboxAbsPath
+    ? path.resolve(sandboxAbsPath)
+    : ''
   const sessionKey = agent.session?.id || agent.id
   hostDeps.setSessionReadonly(sessionKey, Boolean(readonly), 'ARCHIVED')
 
@@ -97,6 +99,8 @@ export function mountCapabilitiesOnAgentSession(
         rootCtx: hostDeps.rootCtx, agentCtx, agent, bridge: hostDeps.bridge, workspaceRoot: hostDeps.workspaceRoot,
         nodeId, role, contextWindowTokens: hostDeps.effectiveContextWindow, onNativeThresholdHit,
         contextHolidayPct: hostDeps.contextHolidayPct,
+        isReadonlyPhase: () => hostDeps.isSessionReadonly(sessionKey),
+        getReadonlyPhase: () => hostDeps.getSessionReadonlyPhase?.(sessionKey),
       }),
     )
   }
@@ -163,34 +167,65 @@ export function mountCapabilitiesOnAgentSession(
   )
 
   if (mcpToolNames.length > 0 && toolSchemas.length > 0) {
-    cleanupFns.push(
-      registerScopedMcpTools({
-        rootCtx: hostDeps.rootCtx,
-        agentCtx,
-        agent,
-        bridge: hostDeps.bridge,
-        toolSchemas,
-        allowedToolNames: mcpToolNames,
-        role,
-        workspaceRoot: hostDeps.workspaceRoot,
-        nodeId,
-        reviewId,
-        conferenceId,
-        contextWindowTokens: hostDeps.effectiveContextWindow,
-        onHolidayCompleted: () => {
-          if (hostDeps.getSessionReadonlyPhase?.(sessionKey) === 'HOLIDAY_52') hostDeps.setSessionReadonly(sessionKey, false)
+    // v0.4.3-alpha.2：explorer 的 submit_holiday_bet 在 0%–62% 物理隐藏，仅进入 HOLIDAY_52 夜科学回合时动态挂载
+    const deferHolidayBet = role === 'explorer' && !readonly && mcpToolNames.includes('submit_holiday_bet')
+    const baseMcpTools = deferHolidayBet
+      ? mcpToolNames.filter((n) => n !== 'submit_holiday_bet')
+      : mcpToolNames
+    const commonMcpOpts = {
+      rootCtx: hostDeps.rootCtx,
+      agentCtx,
+      agent,
+      bridge: hostDeps.bridge,
+      toolSchemas,
+      role,
+      workspaceRoot: hostDeps.workspaceRoot,
+      nodeId,
+      reviewId,
+      conferenceId,
+      contextWindowTokens: hostDeps.effectiveContextWindow,
+      onHolidayCompleted: () => {
+        if (hostDeps.getSessionReadonlyPhase?.(sessionKey) === 'HOLIDAY_52') hostDeps.setSessionReadonly(sessionKey, false)
+      },
+      onTurnSignal: (sig) => turnSignals.push(sig),
+      sessionEpochId,
+      onOperatorReceipt: hostDeps.onOperatorReceipt,
+      onHumanMessage: role === 'explorer' && nodeId && hostDeps.humanTakeover
+        ? ({ text }) => {
+            void hostDeps.humanTakeover.recordHumanChat(nodeId, agent.id, text).catch((error) =>
+              hostDeps.humanTakeover.telemetry?.recordEvent('human_chat_error', { nodeId, error: String(error) }))
+          }
+        : undefined,
+    }
+    if (baseMcpTools.length > 0) {
+      cleanupFns.push(registerScopedMcpTools({ ...commonMcpOpts, allowedToolNames: baseMcpTools }))
+    }
+    if (deferHolidayBet) {
+      let disposeHolidayTool = null
+      const holidayCtrl = {
+        mount() {
+          if (disposeHolidayTool) return
+          disposeHolidayTool = registerScopedMcpTools({
+            ...commonMcpOpts,
+            allowedToolNames: ['submit_holiday_bet'],
+          })
         },
-        onTurnSignal: (sig) => turnSignals.push(sig),
-        sessionEpochId,
-        onOperatorReceipt: hostDeps.onOperatorReceipt,
-        onHumanMessage: role === 'explorer' && nodeId && hostDeps.humanTakeover
-          ? ({ text }) => {
-              void hostDeps.humanTakeover.recordHumanChat(nodeId, agent.id, text).catch((error) =>
-                hostDeps.humanTakeover.telemetry?.recordEvent('human_chat_error', { nodeId, error: String(error) }))
-            }
-          : undefined,
-      }),
-    )
+        unmount() {
+          if (!disposeHolidayTool) return
+          const d = disposeHolidayTool
+          disposeHolidayTool = null
+          try { d() } catch {}
+        },
+      }
+      hostDeps.registerHolidayToolController?.(sessionKey, holidayCtrl)
+      if (hostDeps.getSessionReadonlyPhase?.(sessionKey) === 'HOLIDAY_52') {
+        holidayCtrl.mount()
+      }
+      cleanupFns.push(() => {
+        holidayCtrl.unmount()
+        hostDeps.unregisterHolidayToolController?.(sessionKey)
+      })
+    }
   }
 
   // 裁决一：为 gw_chief 挂载只读 Watchdog 实时轨迹工具（Inline & Spill，默认 <=3200 字，杜绝盲判在跑探索者为卡死）

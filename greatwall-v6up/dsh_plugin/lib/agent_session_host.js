@@ -15,14 +15,22 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CANONICAL_ROLES, ROLE_EFFORT_MAP, formatNodeSessionTitle } from './prompts.js'
 import { ROLE_TO_PRESET } from './presets.js'
-import { syncLivePressureToDb } from './clock_and_turn_gap.js'
+import { measureSessionContextPct, sampleAgentContextPressure, syncLivePressureToDb } from './clock_and_turn_gap.js'
 import { buildBlackboxTrajectorySummary } from './blackbox_projection.js'
 import { mountCapabilitiesOnAgentSession } from './host/capability_mount.js'
+import {
+  archiveSessionOp,
+  attachAndNameSessionOp,
+  canonicalizeForWorkspaceMatch,
+  isCrossWorkspaceCwd,
+  unarchiveSessionOp,
+} from './host/session_registry_ops.js'
 import { runWithTransientRetry } from './runtime/transient_retry.js'
 import {
   assertRequiredNativeTools,
   createAbortGraceRace,
   createUserTextMessage,
+  extractDeltaTurnMetrics,
   extractLastAssistantText,
   extractModelBindingFromEvents,
   resolveAuthoritativeModelBinding,
@@ -71,15 +79,33 @@ export class AgentSessionHost {
 
     this.liveSessions = new Map()
     this._sessionReadonlyFlags = new Map()
+    this._sessionHolidayControllers = new Map()
     this._setupHandledAgentIds = new Set()
     this._latestGovernanceSessions = new Map()
     this._resumeListenerDisposer = this._installResumeAutoRemountListener()
+  }
+
+  registerHolidayToolController(sessionId, controller) {
+    if (!sessionId || !controller) return
+    this._sessionHolidayControllers.set(sessionId, controller)
+  }
+
+  unregisterHolidayToolController(sessionId) {
+    if (!sessionId) return
+    this._sessionHolidayControllers.delete(sessionId)
   }
 
   setSessionReadonly(sessionId, isReadonly, phase = 'HANDOFF_SEAL') {
     if (!sessionId) return
     if (isReadonly) this._sessionReadonlyFlags.set(sessionId, phase)
     else this._sessionReadonlyFlags.delete(sessionId)
+    const holidayCtrl = this._sessionHolidayControllers.get(sessionId)
+    if (holidayCtrl) {
+      try {
+        if (isReadonly && phase === 'HOLIDAY_52') holidayCtrl.mount?.()
+        else holidayCtrl.unmount?.()
+      } catch {}
+    }
   }
 
   isSessionReadonly(sessionId) {
@@ -194,82 +220,20 @@ export class AgentSessionHost {
     return Boolean(ident && (ident.readonly === true || (ident.shortTransaction === true && ident.archived === true)))
   }
 
-  _canonicalizeForWorkspaceMatch(targetPath) {
-    if (!targetPath) return ''
-    let resolved = path.resolve(String(targetPath))
-    try { resolved = fs.realpathSync(resolved) } catch {}
-    const norm = path.normalize(resolved)
-    return process.platform === 'win32' ? norm.toLowerCase() : norm
-  }
+  _canonicalizeForWorkspaceMatch(targetPath) { return canonicalizeForWorkspaceMatch(targetPath) }
 
-  _isCrossCwd(sessionCwd) {
-    if (!sessionCwd) return false
-    return this._canonicalizeForWorkspaceMatch(sessionCwd) !== this._canonicalizeForWorkspaceMatch(this.workspaceRoot)
-  }
+  _isCrossCwd(sessionCwd) { return isCrossWorkspaceCwd(this.workspaceRoot, sessionCwd) }
 
   async attachAndNameSession(session, title, { crossCwd = null } = {}) {
-    if (!session?.id) return
-    const sessionCwd = session?.header?.cwd || ''
-    const isCross = crossCwd !== null ? Boolean(crossCwd) : this._isCrossCwd(sessionCwd)
-    if (!isCross) {
-      try {
-        const reg = typeof this.ctx?.get === 'function' ? this.ctx.get('workspaceRegistry') : this.ctx?.workspaceRegistry
-        const ws = await reg?.resolveByPath?.(this.workspaceRoot)
-        if (ws && typeof ws.attachSession === 'function') await ws.attachSession(session.id)
-      } catch (err) {
-        this.telemetry?.recordEvent?.('session_attach_error', { sessionId: session.id, error: String(err?.message || err) })
-      }
-    }
-    if (title) {
-      try {
-        const titleSvc = typeof this.ctx?.get === 'function' ? this.ctx.get('sessionTitle') : this.ctx?.sessionTitle
-        if (typeof titleSvc?.rename === 'function') {
-          await titleSvc.rename(session, title)
-        } else if (typeof session.append === 'function') {
-          session.append('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
-        }
-      } catch {}
-    }
+    return attachAndNameSessionOp({ ctx: this.ctx, telemetry: this.telemetry, workspaceRoot: this.workspaceRoot, session, title, crossCwd })
   }
 
   async unarchiveSession(sessionId) {
-    if (!sessionId) return { unarchived: false, skipped: true }
-    const reg = typeof this.ctx?.get === 'function' ? this.ctx.get('workspaceRegistry') : this.ctx?.workspaceRegistry
-    if (reg && typeof reg.unarchiveSession === 'function') {
-      try {
-        await reg.unarchiveSession(sessionId)
-      } catch (err) {
-        this.telemetry?.recordEvent?.('session_unarchive_warn', { sessionId, error: String(err?.message || err) })
-      }
-    }
-    const rec = this.telemetry?.state?.sessions?.[sessionId]
-    if (rec) {
-      rec.archived = false
-      rec.readonly = false
-    }
-    return { unarchived: true }
+    return unarchiveSessionOp({ ctx: this.ctx, telemetry: this.telemetry, sessionId })
   }
 
   async archiveSession(sessionId) {
-    if (!this.autoArchiveShortTx || !sessionId) return { archived: false, skipped: true }
-    const reg = typeof this.ctx?.get === 'function' ? this.ctx.get('workspaceRegistry') : this.ctx?.workspaceRegistry
-    if (!reg || typeof reg.archiveSession !== 'function') {
-      return { archived: false, skipped: true, reason: 'no_workspace_registry' }
-    }
-    try {
-      await reg.archiveSession(sessionId)
-    } catch (err) {
-      const msg = String(err?.message || err)
-      try {
-        this.telemetry?.markArchiveFailed?.(sessionId, msg)
-        this.telemetry?.recordEvent?.('session_archive_failed', { sessionId, error: msg })
-      } catch {}
-      return { archived: false, error: msg }
-    }
-    try {
-      this.telemetry?.markArchived?.(sessionId, { readonly: true })
-    } catch {}
-    return { archived: true }
+    return archiveSessionOp({ ctx: this.ctx, telemetry: this.telemetry, autoArchiveShortTx: this.autoArchiveShortTx, sessionId })
   }
 
   mountCapabilitiesOnAgent(agentCtx, agent, mountOpts) {
@@ -296,6 +260,8 @@ export class AgentSessionHost {
         setSessionReadonly: (sid, flag, phase) => this.setSessionReadonly(sid, flag, phase),
         isSessionReadonly: (sid) => this.isSessionReadonly(sid),
         getSessionReadonlyPhase: (sid) => this.getSessionReadonlyPhase(sid),
+        registerHolidayToolController: (sid, ctrl) => this.registerHolidayToolController(sid, ctrl),
+        unregisterHolidayToolController: (sid) => this.unregisterHolidayToolController(sid),
       },
       agentCtx,
       agent,
@@ -332,6 +298,20 @@ export class AgentSessionHost {
       for (let i = events.length - 1; i >= 0; i--) {
         if (events[i]?.type === 'turn/end') return events[i]?.data?.reason || events[i]?.payload?.reason || { kind: 'stop' }
       }
+    } catch {}
+    return null
+  }
+
+  async _readSessionMessages(sessionId, session = null) {
+    try {
+      const liveSess = session || this.ctx?.sessions?.get?.(sessionId)
+      if (typeof liveSess?.deriveMessages === 'function') {
+        const msgs = liveSess.deriveMessages()
+        if (Array.isArray(msgs)) return msgs
+      }
+      const surf = await this.ctx?.sessionQuery?.readSurface?.(sessionId)
+      const msgs = surf?.surface?.messages || surf?.messages
+      if (Array.isArray(msgs)) return msgs
     } catch {}
     return null
   }
@@ -477,7 +457,7 @@ export class AgentSessionHost {
 
     const effSid = sessionId || `gw_${role}_${crypto.randomUUID().slice(0, 8)}`
     const effWorktree = (role === 'explorer' || role === 'lineage_companion') && cwd ? path.resolve(cwd) : this.workspaceRoot
-    const effSandbox = role === 'library_verifier' && sandboxAbsPath ? path.resolve(sandboxAbsPath) : ''
+    const effSandbox = (role === 'library_verifier' || role === 'conference_chair') && sandboxAbsPath ? path.resolve(sandboxAbsPath) : ''
     const isZeroNativeTriage = role === 'library_verifier' && Array.isArray(allowedNativeOverride) && allowedNativeOverride.length === 0
     if (role === 'library_verifier' && !effSandbox && !isZeroNativeTriage) {
       throw new Error('BLIND_SANDBOX_REQUIRED: library_verifier 必须挂载独立空白盲审沙箱 sandboxAbsPath！')
@@ -548,6 +528,8 @@ export class AgentSessionHost {
         cleanupFns,
         turnSignals,
         onNativeThresholdHit: (ev) => {
+          // v0.4.3-alpha.4 蚁穴 #2 双保险：只读相位（37% 问诊 / 62% 夜科学 / 85% 只读遗嘱）绝不被时钟钩子误杀
+          if (ev.trigger !== 'NODE_TERMINATED' && this.isSessionReadonly(effSid)) return
           nativeThresholds.push(ev)
           if (ev.trigger === 'HOLIDAY_52') this.setSessionReadonly(effSid, true, 'HOLIDAY_52')
           if (['REFLECT_37', 'HOLIDAY_52', 'HANDOFF_SEAL', 'NODE_TERMINATED'].includes(ev.trigger)) {
@@ -608,15 +590,18 @@ export class AgentSessionHost {
 
     liveHandleRef = handle
     this._inheritParentPermissionState(handle?.agent?.session)
-    // 裁决二：若为 explorer / lineage_companion 且隔离 Worktree 存在，立即通过 RC5 workingDirectory.set 切入隔离目录
-    if ((role === 'explorer' || role === 'lineage_companion') && effWorktree && effWorktree !== this.workspaceRoot) {
+    // 裁决二：explorer / lineage_companion 切入隔离 Worktree；conference_chair 切入专属只读研讨会沙箱
+    const targetWorkingDir = role === 'conference_chair'
+      ? effSandbox
+      : ((role === 'explorer' || role === 'lineage_companion') && effWorktree && effWorktree !== this.workspaceRoot ? effWorktree : '')
+    if (targetWorkingDir) {
       try {
         const wdSvc = typeof this.ctx?.get === 'function' ? this.ctx.get('workingDirectory') : this.ctx?.workingDirectory
         if (wdSvc && typeof wdSvc.set === 'function' && handle?.agent) {
-          await wdSvc.set(handle.agent, effWorktree, signal || undefined)
+          await wdSvc.set(handle.agent, targetWorkingDir, signal || undefined)
         }
       } catch (err) {
-        this.telemetry?.recordEvent?.('working_directory_switch_warn', { sessionId: effSid, worktree: effWorktree, error: String(err?.message || err) })
+        this.telemetry?.recordEvent?.('working_directory_switch_warn', { sessionId: effSid, worktree: targetWorkingDir, error: String(err?.message || err) })
       }
     }
     const crossCwd = this._isCrossCwd(metaCwd)
@@ -711,7 +696,7 @@ export class AgentSessionHost {
         await syncLivePressureToDb(this.ctx, handle.agent, this.bridge, this.workspaceRoot, nodeId, this.effectiveContextWindow)
       }
 
-      const blackboxSummary = role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, effSid, 4800, handle?.agent?.session) : ''
+      const blackboxSummary = role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, effSid, 8000, handle?.agent?.session) : ''
       const lastAssistantText = await this._readLastAssistantText(effSid, handle?.agent?.session)
 
       if (!keepAliveAfterIdle) {
@@ -797,6 +782,11 @@ export class AgentSessionHost {
     }
   }
 
+  /** 查询指定会话的当前上下文占用比例（0..1），供研讨会 78% 伴随保护阀使用。 */
+  async getSessionContextPct(sessionId) {
+    return measureSessionContextPct(this.ctx, this.liveSessions, sessionId, this.effectiveContextWindow)
+  }
+
   async continueAliveAgent(sessionId, promptText, { signal = null } = {}) {
     const entry = this.liveSessions.get(sessionId)
     if (!entry) throw new Error(`会话 ${sessionId} 未处于保活状态`)
@@ -805,23 +795,48 @@ export class AgentSessionHost {
       err.code = 'GREATWALL_RUN_ABORTED'
       throw err
     }
+    const beforeMsgs = await this._readSessionMessages(sessionId, entry.handle?.agent?.session)
+    const beforeCount = Array.isArray(beforeMsgs) ? beforeMsgs.length : null
     await this._runFollowupTurn(sessionId, entry.handle, promptText, signal, entry.role)
     if (signal?.aborted) {
       const err = new Error('GREATWALL_RUN_ABORTED')
       err.code = 'GREATWALL_RUN_ABORTED'
       throw err
     }
+    let pressurePct = null
     if (entry.role === 'explorer' && entry.nodeId) {
-      await syncLivePressureToDb(this.ctx, entry.handle.agent, this.bridge, this.workspaceRoot, entry.nodeId, this.effectiveContextWindow)
+      const syncRes = await syncLivePressureToDb(this.ctx, entry.handle.agent, this.bridge, this.workspaceRoot, entry.nodeId, this.effectiveContextWindow)
+      const rowData = syncRes?.data ?? syncRes ?? {}
+      if (typeof rowData.pressure_pct === 'number' && Number.isFinite(rowData.pressure_pct)) {
+        pressurePct = rowData.pressure_pct
+      } else {
+        const s = sampleAgentContextPressure(this.ctx, entry.handle.agent, this.effectiveContextWindow)
+        if (s.pressureTokens > 0) pressurePct = s.pressureTokens / Math.max(1, s.contextWindow || this.effectiveContextWindow)
+      }
     }
     const turnEndReason = await this.inspectLastTurnEndReason(sessionId, entry.handle?.agent?.session)
     this._recordContentRefusal(sessionId, entry.role, turnEndReason)
     const wasThresholdCancel = Boolean(entry.consumeThresholdCancel?.())
-    const blackbox = entry.role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, sessionId, 4800, entry.handle?.agent?.session) : ''
-    const lastAssistantText = await this._readLastAssistantText(sessionId, entry.handle?.agent?.session)
+    const blackbox = entry.role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, sessionId, 8000, entry.handle?.agent?.session) : ''
+    let lastAssistantText = ''
+    let hasNewAssistantReply = false
+    let turnToolCallCount = null
+    if (beforeCount !== null) {
+      const afterMsgs = await this._readSessionMessages(sessionId, entry.handle?.agent?.session)
+      const delta = extractDeltaTurnMetrics(afterMsgs, beforeCount)
+      lastAssistantText = delta.lastAssistantText
+      hasNewAssistantReply = delta.hasNewAssistantReply
+      turnToolCallCount = delta.turnToolCallCount
+    } else {
+      lastAssistantText = await this._readLastAssistantText(sessionId, entry.handle?.agent?.session)
+      hasNewAssistantReply = Boolean(lastAssistantText)
+    }
     return {
       blackboxSummary: blackbox,
       lastAssistantText,
+      hasNewAssistantReply,
+      turnToolCallCount,
+      pressurePct,
       turnSignals: entry.turnSignals || [],
       nativeThresholds: entry.nativeThresholds || [],
       turnEndReason,

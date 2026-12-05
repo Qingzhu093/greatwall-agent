@@ -1,4 +1,4 @@
-# 外藏人类经典文献采编官宪章（`external_surveyor` · GreatWall v0.4）
+# 外藏人类经典文献采编官宪章（`external_surveyor` · GreatWall v0.4.3）
 
 ## 第一部分：学术文献品味、多流派视野与文献诚实性
 

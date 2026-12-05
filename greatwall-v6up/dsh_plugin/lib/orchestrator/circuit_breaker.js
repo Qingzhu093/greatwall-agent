@@ -2,7 +2,7 @@
  * GreatWall v0.3 单条待办项级熔断器、探索者合法性过滤（+1 人类优先槽）与客观指纹构造器。
  * @module dsh-greatwall-v6up/orchestrator/circuit_breaker
  */
-import { isHumanPriorityNode } from '../runtime/worker_slots.js'
+import { isHumanPriorityNode, isReviseShortNode } from '../runtime/worker_slots.js'
 
 export class GovernanceItemCircuitBreaker {
   constructor(maxStalledRuns = 2) {
@@ -92,12 +92,19 @@ export function selectDispatchableExplorers(
     return true
   })
 
-  // 人类刚动过手或种下的种子枝优先排前
-  rawReady.sort((a, b) => Number(isHumanPriorityNode(b)) - Number(isHumanPriorityNode(a)))
+  // 人类刚动过手或种下的种子枝优先，其次退修短槽
+  rawReady.sort((a, b) => {
+    const hDiff = Number(isHumanPriorityNode(b)) - Number(isHumanPriorityNode(a))
+    if (hDiff !== 0) return hDiff
+    return Number(isReviseShortNode(b)) - Number(isReviseShortNode(a))
+  })
 
   const candidates = []
   let normalOccupied = runningExplorerIds.size
   let humanReserveUsed = 0
+  const maxRevisePerFamily = Number.isFinite(Number(snap.max_revise_per_family)) ? Number(snap.max_revise_per_family) : 1
+  const effReserveSlots = Number.isFinite(Number(snap.human_reserve_slots)) ? Number(snap.human_reserve_slots) : humanReserveSlots
+  const reviseByFamily = new Map()
 
   for (const node of rawReady) {
     if (slotAllocator) {
@@ -105,10 +112,19 @@ export function selectDispatchableExplorers(
       candidates.push(node)
       continue
     }
+    if (isReviseShortNode(node)) {
+      const fid = String(node.family_id || '')
+      const used = fid ? (reviseByFamily.get(fid) || 0) : 0
+      if (maxRevisePerFamily > 0 && (!fid || used < maxRevisePerFamily)) {
+        candidates.push(node)
+        if (fid) reviseByFamily.set(fid, used + 1)
+      }
+      continue
+    }
     if (normalOccupied < slotCap) {
       candidates.push(node)
       normalOccupied += 1
-    } else if (isHumanPriorityNode(node) && humanReserveUsed < humanReserveSlots) {
+    } else if (isHumanPriorityNode(node) && humanReserveUsed < effReserveSlots) {
       candidates.push(node)
       humanReserveUsed += 1
     }
@@ -173,16 +189,18 @@ export function buildWaveConferenceFingerprints(snap) {
     if (!c?.conference_id) continue
     let postsLen = 0
     let followups = 0
+    let pFollowups = 0
     let curRound = 0
     try {
       const bs = typeof c.board_state_json === 'string' ? JSON.parse(c.board_state_json || '{}') : (c.board_state || {})
       postsLen = Array.isArray(bs?.posts) ? bs.posts.length : 0
       followups = Number(bs?.followup_rounds_used || 0)
+      pFollowups = Number(bs?.portfolio_followup_rounds_used || 0)
       curRound = Number(bs?.current_round_no || 0)
     } catch {
       postsLen = 0
     }
-    map.set(`wave:${c.conference_id}`, `wave:${c.conference_id}:${c.status || ''}:r=${curRound}:p=${postsLen}:f=${followups}`)
+    map.set(`wave:${c.conference_id}`, `wave:${c.conference_id}:${c.status || ''}:r=${curRound}:p=${postsLen}:f=${followups}:pf=${pFollowups}`)
   }
   return map
 }

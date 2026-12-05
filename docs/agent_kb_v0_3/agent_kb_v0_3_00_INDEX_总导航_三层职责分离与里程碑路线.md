@@ -1,6 +1,6 @@
 # GreatWall Agent `v0.4.3` 顶层架构总纲与跨手册导航（`00_INDEX`）
 
-> **适用版本**：GreatWall Agent `v0.4.3`（`CONTRACTS_SCHEMA_VERSION = "0.4.3"`）  
+> **适用版本**：GreatWall Agent `v0.4.3-alpha.5`（`CONTRACTS_SCHEMA_VERSION = "0.4.3"`）  
 > **文档定位**：本文是 GreatWall Agent 架构知识库的总导航，与根目录 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) 100% 对齐。全套由 **1 份总纲 + 4 篇零前提子系统详述白皮书（`ARCH_PAPER_01`–`04`）+ 1 份全量数据模型与工具契约参考手册（`04_数据模型`）** 构成，确保任何没有过往上下文的审阅者或开发协作者仅凭文档即可完整复述整座系统的运行机理并精准施工。
 
 ---
@@ -8,8 +8,8 @@
 ## 一、GreatWall 五大顶层设计基石
 
 1. **第一性原理与跨学科通用性**：直面大模型在十小时级开放自主科研中的五类核心困难——局部吸引子与路灯效应、谱系知识流水账化、中央馆藏被水文淹没、群体研讨锚定坍塌与中层工程摩擦反噬科学思考——绝不针对单一赛题或数值榜单做过拟合硬编码，天然兼容纯数学定理证明、形式化验证、复杂建模与跨学科实验科学。
-2. **代码兜底确定性 × 解放科学品味（工程控制论 × The Bitter Lesson）**：把并发一致性、防篡改触发器、双向沙箱、槽位守恒、硬链接桌面保洁与大文件自愈归集 100% 下沉到确定性的 Python/SQLite 与 Node 宿主代码中；把 8 份角色宪章完全解放为任务无关的高品味通用科学守则。
-3. **类 GitHub `pull/push` 索引同构 × CQRS 读写分离（JSON 严进，Markdown 雅出）**：写入一律走强类型 JSON Tool Schema 落单写者 SQLite；阅读一律由代码实时渲染成极轻、高信噪比 Markdown 导航索引（谱系 `pull_lineage(tree) <4KB`、图书馆 `get_library_overview` 轻索引），深度正文（节点 `README.md`、论文胶囊、多篇独立专题综述 `SURVEY-###`、工具手册 `INST:<id>`）按需 `pull` 精读，彻底分离“自动索引”与“人工深度综述”。
+2. **代码兜底确定性 × 解放科学品味（工程控制论 × The Bitter Lesson）**：把并发一致性、防篡改触发器、双向沙箱、槽位守恒、远端原件物理不可变与超大纯数据优雅省略 100% 下沉到确定性的 Python/SQLite 与 Node 宿主代码中；把微仓库 Push/Clone 策展与科研探索完全交还给 8 份通用高品味角色宪章。
+3. **全院一统「工作区 + 类 Git 两层视图（View + Clone）」× CQRS 读写分离（JSON 严进，Markdown 雅出）**：写入一律走强类型 JSON Tool Schema 落单写者 SQLite；阅读面全院统一为两层协议——第一层轻索引目录 View（谱系 `pull_lineage(tree) <10KB`、图书馆 `get_library_overview <12KB`、研讨会首屏 `<24KB`）由确定性 Python 实时渲染；第二层深度源码与论文资产通过 `pull_lineage(checkout)` 与 `get_library_entry` 独立克隆至本地工作区，由探索者、伴随导师（含参会态）与研讨会主席统一使用原生只读 `read / glob / grep` 精准查阅，彻底淘汰脱离工作区的纯聊天 MCP 文本搬运妥协。
 4. **开放科研工具生态与验收权威解耦**：把自造脚本、外部 CLI/容器、开放社区科学 MCP 插件与共享领域代码库纳入同一套多适配器注册表，并将“工具功能类型”与“是否为题面官方验收基准（`BENCHMARK_GATE`）”彻底正交拆开，保证换任何学科与外部科学插件均不炸缸。
 5. **宿主物理门禁与插件业务门禁清晰二分**：DSH 宿主物理限制（如 50KB Spill 落盘、上下文上限）由插件读接口的分页与轻索引静默避开；插件自身业务门禁统一收敛为「提示词清晰软引导 + 2.5–3 倍宽松防爆熔断 + 单一配置源」，消除高频低价值重试。
 
@@ -21,9 +21,9 @@
 flowchart LR
     E1["设施工程 (ARCH_PAPER_01)\n单写者双池 / 门禁二分与单一配置源\n主线 × 总预备队 × 退修三通道槽位\n双向沙箱 / 温和退场 / gw_chief 总控"] -.->|"支撑稳健运行、物理隔离与人机协同"| CORE
     E2["仪器科学工程 (ARCH_PAPER_02)\n开放三层正交工具与社区插件架构\npython_eval / cli_runner / mcp_plugin / toolkit_lib\n默认 RESEARCH_TOOL × 显式 BENCHMARK_GATE\n不可变观测本 [Obs-###] / 判别器自动退役"] -.->|"提供开放跨学科测量与可复现实验收据"| CORE
-    subgraph CORE["科研探索、颠倒双盲审、多专题综述与四幕 NGT 脉冲收敛主干"]
-        M1["微观与谱系层 (ARCH_PAPER_03 · 后勤与谱系)\n类 GitHub 节点微仓库 × .parent_archive 硬链接保洁\n主线/预备队：0% → 37% S01–S10 双镜头 → 62%夜科学 → 85%交班\n对称交融 + 可逆借槽 · 开放悬赏备忘池\nREVISE_MANUSCRIPT 纯叶子轻快收口与三暗道隔离"] --> M2["中观学术准入层 (ARCH_PAPER_04 · 颠倒双盲审)\nStage 1 零沙箱/零终端/<28KB 分页价值横评与去重\nStage 2 真双盲沙箱红队验真（盲身份与 S1 评分，开放脱敏公共馆藏）\n确定性合流：CORE L3 / Tree-Verified / REVISE 纯叶子 / L2 + 沉船打捞"]
-        M1 & M2 --> M3["宏观图书馆与四幕研讨会 (ARCH_PAPER_04)\n极轻实时目录索引 get_library_overview\n双路径多篇专题综述 [SURVEY-###]（按需 + 会后）\n四幕 NGT 研讨会 (R1盲发→自由交锋→焦点追辩→公报9动作)\n三阶段执行器 · Meta-Review 品味反哺 · 终局冻结一步终签"]
+    subgraph CORE["科研探索、颠倒双盲审、多专题综述与双大区真自由脉冲收敛主干"]
+        M1["微观与谱系层 (ARCH_PAPER_03 · 后勤与谱系)\n类 GitHub 节点微仓库 × 伴随自主 Push / PRE_SPAWN Clone\n学派独立性四根承重柱（无 pinned_axioms）· 伴随 0..2 零凑数弹性池\n主线/预备队：0% → 37% S01–S11 双镜头与漂移体检 → 62%夜科学 → 85%交班\n对称交融 + 可逆休耕（归档不下放）· 退修纯叶子三暗道隔离"] --> M2["中观学术准入层 (ARCH_PAPER_04 · 颠倒双盲审)\nStage 1 零沙箱/零终端/<28KB 分页价值横评与去重\nStage 2 真双盲沙箱红队验真（盲身份与 S1 评分，开放脱敏公共馆藏）\n确定性合流：CORE L3 (FULL_GOAL 纯学术标签) / Tree-Verified / REVISE 纯叶子 / L2"]
+        M1 & M2 --> M3["宏观图书馆与双大区真自由研讨会 (ARCH_PAPER_04)\n全员只读工作区 View+Clone · 极轻实时索引 + 双路径专题综述 [SURVEY-###]\n双大区研讨会 (ACADEMIC学术区 × PORTFOLIO算力区：强制2轮→真自由免陪跑不掐双人深辩)\n三池正交清算 (11 动作) · 收敛硬需人类审批 (PENDING_HUMAN_APPROVAL) · 终局冻结一步终签"]
     end
 ```
 
@@ -38,11 +38,11 @@ flowchart LR
 | **`gw_chief`** (9) | 设施工程 | 零外网 · 只读 `read/glob/grep`（含工作区及外置胶囊/快照）· 零写 · 零终端 | `chief_get_overview_snapshot`, `chief_trace_entity`, `chief_read`, `chief_operate`, `chief_send_branch_note`, `chief_seed_branch`, `chief_preview_impact`, `chief_propose_control_action`, `request_topic_survey` *(+宿主 `chief_get_node_recent_activity`)* |
 | **`works_engineer`** (5) | 仪器科学 | 零外网 · 仅写 `evaluators/` 与 `skills/` · 受限终端 | `get_works_engineering_queue`, `register_question_instrument`, `upgrade_instrument_with_calibration`, `recompute_stage_b_only`, `resolve_works_ticket` |
 | **`explorer`** (9) | 后勤与谱系 | 零外网 · 读写本节点 `worktree`（只读区物理保护；37%/62%/85% 动态切只读）· 受限终端 | `run_isolated_eval`, `submit_holiday_bet`, `get_library_overview`, `get_library_entry`, `request_literature_survey`, `request_topic_survey`, `pull_lineage`, `handback_to_chief`, `submit_works_ticket` |
-| **`lineage_companion`** (12) | 后勤与谱系 | 零外网 · 只读本节点 `worktree` · 零写 · 零终端（**封存参会态动态卸载全部写工具，仅留只读查馆、读帖与发言**） | `get_library_overview`, `get_library_entry`, `request_literature_survey`, `request_topic_survey`, `pull_lineage`, `get_companion_context`, `save_spawn_guidance`, `record_reflection_and_unlock_pull`, `submit_node_handoff`, `submit_conference_statement`, `read_conference_posts`, `submit_works_ticket` |
+| **`lineage_companion`** (12) | 后勤与谱系 | 零外网 · 只读 `read/glob/grep`（本节点 `worktree`）· 零写 · 零终端（**封存参会态动态卸载全部写工具，留在原只读工作树保留 `read/glob/grep` 并开放跨树只读 `pull_lineage / get_library_entry` 本地 Clone**） | `get_library_overview`, `get_library_entry`, `request_literature_survey`, `request_topic_survey`, `pull_lineage`, `get_companion_context`, `save_spawn_guidance`, `record_reflection_and_unlock_pull`, `submit_node_handoff`, `submit_conference_statement`, `read_conference_posts`, `submit_works_ticket` |
 | **`external_surveyor`** (4) | 图书馆与评审 | **全院唯一可联网**（受控学术引擎）· 物理禁读院内一切文件与表 · 零终端 | `get_survey_requests`, `query_academic_sources`, `publish_external_literature_card`, `submit_works_ticket` |
 | **`library_chronicler`** (6) | 图书馆与评审 | 零外网 · 零终端 · 零写盘 · 只读内藏与 Stage 3 受控冻结导出 | `get_chronicler_snapshot`, `read_chronicler_items`, `publish_topic_survey`, `export_stage3_final_delivery`, `read_conference_posts`, `submit_works_ticket` |
 | **`library_verifier`** (8) | 图书馆与评审 | 零外网 · **Stage 1**：零沙箱零原生工具；**Stage 2**：全新空白异会话双区盲沙箱（`submission/` 只读 + `reviewer_scratch/` 可写 + 断网终端） | **Stage 1**：`get_triage_manuscript_and_peers`, `get_library_overview`, `get_library_entry`, `submit_stage1_triage_decision`, `submit_works_ticket`<br>**Stage 2**：`get_blind_verify_sandbox`, `get_library_overview`（脱敏只读）, `get_library_entry`（脱敏只读 `L3/L2/R/SURVEY/INST`）, `submit_stage2_verify_verdict`, `propose_salvaged_lemma`, `submit_works_ticket` |
-| **`conference_chair`** (9) | 图书馆与评审 | 零外网 · 零文件读写 · 零终端 · 免 `node_id` 全馆查卷 | `get_library_overview`, `get_library_entry`, `request_literature_survey`, `request_topic_survey`, `get_conference_dossier`, `read_conference_posts`, `moderate_conference_round`, `submit_conference_verdict`, `submit_works_ticket` |
+| **`conference_chair`** (10) | 图书馆与评审 | 零外网 · **专属只读研讨会工作区 `conference_sandboxes/<conf_id>/` + 原生 `read/glob/grep`** · 零写 · 零终端 · 跨树全院只读 `pull_lineage` / `get_library_entry` 本地 Clone | `pull_lineage`, `get_library_overview`, `get_library_entry`, `request_literature_survey`, `request_topic_survey`, `get_conference_dossier`, `read_conference_posts`, `moderate_conference_round`, `submit_conference_verdict`, `submit_works_ticket` |
 
 *(注：旧版 `query_library_catalog`、`publish_archive_map` 与 `update_skill_ledger` 均已正式退役——馆藏检索统一由 `get_library_overview` 承载、多篇专题综述统一走 `publish_topic_survey`、共享领域代码库统一归口 `register_question_instrument(tool_kind="TOOLKIT", authority_level="RESEARCH_TOOL")`；完整契约见 [`04_数据模型`](./agent_kb_v0_3_04_数据模型与旧库迁移_精确SQLite_DDL与工具契约增量.md)。)*
 
@@ -54,7 +54,7 @@ flowchart LR
 
 | 宿主物理限制 | 真实边界 | GreatWall 插件的静默规避设计 |
 | :--- | :---: | :--- |
-| **MCP 单次返回 Spill 阈值** | `>= 50 KB` 触发落盘 | 所有读工具严格控回执在 `4–36 KB`：`pull_lineage(tree) < 4 KB`、`get_library_overview` 轻索引（不含综述全文，`< 12 KB`）、`get_library_entry(summary_and_api) <= 3.6 KB`、`get_conference_dossier` 首屏 `< 6 KB`、`get_triage_manuscript_and_peers < 28 KB` 分页、`read_conference_posts / read_chronicler_items < 36 KB` 分批、`get_blind_verify_sandbox` 只给沙箱路径与紧凑清单（`< 15 KB`） |
+| **MCP 单次返回 Spill 阈值** | `>= 50 KB` 触发落盘 | 所有读工具在 `10–36 KB` 合理区间内静默避开 50 KB 红线，且**永久禁止靠静默清空核心语义字段凑字节**：`pull_lineage(tree) < 10 KB`、`get_library_overview` 轻索引（不含综述全文，`< 12 KB`）、`get_library_entry` 本地 Clone 仅返 `< 1.5 KB` 大纲、`get_conference_dossier` 零删减三卡首屏 `< 24 KB`、`get_chronicler_snapshot < 28 KB`（绝不截断 `question_goal_md`）、`get_triage_manuscript_and_peers < 28 KB` 分页、`read_conference_posts / read_chronicler_items < 36 KB` 分批、`get_blind_verify_sandbox < 15 KB` |
 | **单会话上下文窗口上限** | `W = min(360k, 物理窗口)` | 按 `0% → 37% → 62% → 85%` 匀称节律清醒交班，保留约 `13–15%` 尾段安全缓冲 |
 | **目录沙箱与子进程隔离** | 宿主机路径安全与执行时长 | `fs.realpathSync` 双向守卫、`$/cancelRequest` 实时杀子进程树、可配置工具超时 |
 
@@ -64,16 +64,17 @@ flowchart LR
 
 | 载体 / 机制 | 提示词倡导目标值（软引导） | 代码层宽松防爆熔断（硬上限） | 详情所在章节 |
 | :--- | :---: | :---: | :--- |
-| **开局战略寄语 `save_spawn_guidance`** | `<= 600` 字（双轨清晰） | **`1,800` 字** | [`ARCH_PAPER_03 §3.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
-| **节点一句话简介 `about_md`** *(自动回填 `headline_summary` 徽章)* | `15–160` 字 | **`400` 字** | [`ARCH_PAPER_03 §3.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
-| **节点微仓库 `readme_md`** | `300–3,000` 字（自然散文） | **`9,000` 字** | [`ARCH_PAPER_03 §3.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
-| **37% 外部专家双镜头问诊（`S01–S10` 抽 2 维）** | `1–2` 轮，`<= 1,500` 字/轮 | **`4,000` 字/轮** | [`ARCH_PAPER_03 §5.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
+| **开局战略寄语 `save_spawn_guidance`** | `<= 600` 字（双轨清晰） | **`2,400` 字** | [`ARCH_PAPER_03 §3.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
+| **节点一句话简介 `about_md`** *(自动回填 `headline_summary` 徽章)* | `15–160` 字 | **`600` 字**（徽章 `240` 字） | [`ARCH_PAPER_03 §3.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
+| **节点微仓库 `readme_md`** | `300–3,000` 字（自然散文） | **`12,000` 字** | [`ARCH_PAPER_03 §3.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
+| **学派独立性锚点（无置顶公理）** | 不可变 `mechanism_signature` + `orthogonal_contrast` | **永久移除 `pinned_axioms_json` 业务暴露**，以独立性四根承重柱护航 | [`ARCH_PAPER_03 §2.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
+| **37% 外部专家双镜头问诊（`S01–S11` 抽 2 维）** | `1–2` 轮，`<= 1,500` 字/轮 | **`4,000` 字/轮** | [`ARCH_PAPER_03 §5.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
 | **62% 夜科学赌注各栏 `submit_holiday_bet`** | `100–600` 字/栏 | **`2,000` 字/栏** | [`ARCH_PAPER_03 §5.1`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
 | **专题综述 `publish_topic_survey`（独立多篇）** | `1,500–8,000` 字/篇 | **`24,000` 字/篇** | [`ARCH_PAPER_04 §3`](./ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md) |
 | **盲审退修硬伤清单 `revision_requests`** | `1–3` 条，每条 `<= 300` 字 | **单条 `1,000` 字** | [`ARCH_PAPER_04 §4`](./ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md) |
 | **研讨会单帖 / 《研讨会公报》** | 单帖 `<= 4,000` 字；公报凝练 | **单帖 `12,000` 字；公报无硬上限** | [`ARCH_PAPER_04 §5.5`](./ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md) |
 | **论文胶囊打包（`papers/<slug>/`）** | 正文 `<= 60,000` 字；`<= 10 MB` | **`64` 核心文件；超量/超大纯数据优雅省略并写位置指引 `OMITTED_LARGE_DATA.md`，绝不阻断交班** | [`ARCH_PAPER_04 §2.3`](./ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md) |
-| **前沿排班优先级与窗口** | `priority` 四档 `1–100` | **伴随自拟普通前沿每树 Top-5 滚动窗** | [`ARCH_PAPER_03 §6`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
+| **前沿排班优先级与弹性池** | 伴随按实填报 **`0..2` 条（零凑数，允许 `[]`）** + `priority` 四档 `1–100` | **弹性缓冲上限 `max(12, slot_quota * 6)`**（淘汰权收归研讨会算力区 `MANAGE_FRONTIER_POOL`） | [`ARCH_PAPER_03 §6`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
 
 ---
 
@@ -84,5 +85,5 @@ flowchart LR
 | 整座系统如何防并发撕裂、沙箱怎么防逃逸、总预备队槽位怎么用、两类门禁怎么划界？ | [`ARCH_PAPER_01_设施工程`](./ARCH_PAPER_01_设施工程_Infrastructure_Engineering.md) |
 | 以后怎么接入 Lean 4 / C++ / RDKit / 开放社区科学 MCP 插件？`BENCHMARK_GATE` 和普通科研工具怎么解耦？ | [`ARCH_PAPER_02_仪器科学工程`](./ARCH_PAPER_02_仪器科学工程_Instrument_Science_Engineering.md) |
 | 谱系树和类 GitHub 微仓库怎么流转？37%/62%/85% 怎么配合？退修纯叶子和普通节点有什么区别？ | [`ARCH_PAPER_03_后勤工程`](./ARCH_PAPER_03_后勤工程_Logistics_and_Lineage_Engineering.md) |
-| 图书馆轻索引和双路径多篇专题综述怎么分工？颠倒双盲审怎么回到学术真双盲？四幕 NGT 研讨会全状态机怎么走？ | [`ARCH_PAPER_04_图书馆工程`](./ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md) |
+| 图书馆轻索引和双路径多篇专题综述怎么分工？颠倒双盲审怎么回到学术真双盲？双大区真自由研讨会与人类收敛门禁怎么走？ | [`ARCH_PAPER_04_图书馆工程`](./ARCH_PAPER_04_图书馆工程_Library_and_PeerReview_Engineering.md) |
 | 某张表有哪些列、哪条触发器锁了什么字段、某个 MCP 工具的精确参数签名与热迁移规程？ | [`04_数据模型与工具契约`](./agent_kb_v0_3_04_数据模型与旧库迁移_精确SQLite_DDL与工具契约增量.md) |

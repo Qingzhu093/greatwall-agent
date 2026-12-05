@@ -1,23 +1,20 @@
-"""GreatWall Agent v0.4 学派多叉演化树图与节点微仓库检出引擎（`pull_lineage` 核心实现）。
+"""GreatWall Agent v0.4.3-alpha.5 学派多叉演化树图与节点微仓库检出引擎（`pull_lineage` + 研讨会只读工作区）。
 
-设计原则（类 GitHub 演化仓库）：
-1. 第一层 `mode="tree"`（严格 < 4 KB）：展示学派核心思想边界 `orthogonal_contrast`、<=5 条全树置顶公理 `Pinned Axioms`、
-   以及带客观硬徽章（[🏆 CORE L3-###] / [✅ Tree-Verified] / [📌 进展摘要] / [❌ Scoped-Failure] / [🚧 EXPLORING]）、
-   `topics`、完整一句话 `About` 与可检出 `Packages` 的缩进式多叉演化树图；
-2. 第二层 `mode="readme"`：干净投影单节点微仓库主页（动机、推导/实验发现、精确边界死胡同、正式观测、盲审回执、Packages），
-   100% 物理剥离全部数据库运维列；
-3. `mode="filter"`：按机制 `topic` 或关键词跨分叉检索全树（或 SYNTHESIS 双亲树）相关节点与失败记录；
-4. `mode="checkout"`：一键检出同树旁系/远祖节点的干净资产至 `.greatwall_intra_donors/<nid>/`（可选拷入本地 `tools/`），
-   跨树合体初代（`SYNTHESIS`）特许检出双亲任意历史节点资产至 `.greatwall_donors/<nid>/`。
+设计原则（全院统一类 Git 两层视图：View + 本地 Clone）：
+1. 第一层 `mode="tree"`（严格 < 10 KB）：展示学派核心机制签名、不可变立树边界 `orthogonal_contrast`、
+   缩进式多叉演化树图、完整 `OPEN` 前沿工单池（最多 20 条）与本树待决 `UNTESTED` 夜科学假说；
+2. 第二层 `mode="readme"`：干净投影单节点微仓库主页，100% 物理剥离数据库运维列；
+3. `mode="filter"`：按机制 `topic` 或关键词跨分叉检索全树（或授权外树）相关节点与失败记录；
+4. `mode="checkout"`：探索者与配对期伴随拷贝至本工作树 `.greatwall_donors/<nid>/`（本地可写，远端不可变）；
+   参会态伴随与研讨会主席享全院跨树只读视野，落盘只读副本至各自只读工作区 `.greatwall_donors/<nid>/`。
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
+import re
 import sqlite3
-import stat
 from pathlib import Path
 from typing import Any
 
@@ -25,12 +22,22 @@ from ..db_schema import (
     ALLOWED_PULL_LINEAGE_MODES,
     ERR_AUTH,
     ERR_INVALID_INPUT,
+    ERR_LOCKED,
     ERR_NOT_FOUND,
     FailClosedError,
+    resolve_storage_paths,
 )
+from .subproblem_locks import get_subproblem_active_spec_revision
 from .tree_frontier import resolve_library_access_tier
+from .workspace_sync import (
+    _force_remove_tree,
+    _safe_copy_file,
+    copy_tree_clean,
+    list_snapshot_repo_files,
+    sync_approved_public_inputs,
+)
 
-_SKIP_SCAN_DIRS = frozenset(
+_SKIP_CHECKOUT_DIRS = frozenset(
     {
         ".git",
         "__pycache__",
@@ -38,17 +45,11 @@ _SKIP_SCAN_DIRS = frozenset(
         "venv",
         "node_modules",
         "inputs",
-        ".parent_archive",
         ".greatwall_donors",
-        ".greatwall_intra_donors",
         ".greatwall_library",
-        "runs",
     }
 )
-_CLEAN_ASSET_EXTS = frozenset(
-    {".py", ".json", ".csv", ".tsv", ".md", ".txt", ".yaml", ".yml", ".tex", ".lean", ".sql"}
-)
-_MAX_TREE_UTF8_BYTES = 3850
+_MAX_TREE_UTF8_BYTES = 10000
 
 
 def _loads_list(raw: Any) -> list[Any]:
@@ -61,91 +62,16 @@ def _loads_list(raw: Any) -> list[Any]:
         return []
 
 
-def _set_readonly_recursive(root: Path) -> None:
-    if not root.exists():
-        return
-    for p in root.rglob("*"):
-        try:
-            if p.is_file():
-                os.chmod(p, 0o444)
-        except OSError:
-            pass
-
-
-def _link_or_copy_file(src: Path, dst: Path, *, readonly: bool = True) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists():
-        try:
-            os.chmod(dst, stat.S_IWRITE | stat.S_IREAD)
-            dst.unlink()
-        except OSError:
-            pass
-    linked = False
-    try:
-        os.link(src, dst)
-        linked = True
-    except OSError:
-        shutil.copy2(src, dst)
-    if readonly and not linked:
-        try:
-            os.chmod(dst, 0o444)
-        except OSError:
-            pass
-    elif readonly and linked:
-        # 注意：os.link 共享 inode，仅当源在不可变快照目录或需要只读时设 0o444
-        try:
-            os.chmod(dst, 0o444)
-        except OSError:
-            pass
-
-
 def scan_node_packages(
-    worktree_abs_path: str,
+    snapshot_or_worktree_abs_path: str,
     candidate_rel_path: str | None = None,
-    max_items: int = 16,
+    max_items: int = 32,
+    *,
+    curated_packages: list[str] | None = None,
 ) -> list[str]:
-    """扫描节点工作树内干净可复用的代码模块、论文主稿与顶层汇总产物，供写入 `lineage_nodes.packages_json`。"""
-    wt = Path(os.path.realpath(worktree_abs_path or ""))
-    if not wt.is_dir():
-        return []
-    pkgs: list[str] = []
-    seen: set[str] = set()
-
-    def _add(rel_posix: str) -> None:
-        norm = rel_posix.strip().strip("/")
-        if not norm or norm in seen or len(pkgs) >= max_items:
-            return
-        seen.add(norm)
-        pkgs.append(norm)
-
-    if candidate_rel_path:
-        c_rel = str(candidate_rel_path).strip().replace("\\", "/").strip("/")
-        if c_rel and (wt / c_rel).is_file():
-            _add(c_rel)
-
-    tools_dir = wt / "tools"
-    if tools_dir.is_dir():
-        for fp in sorted(tools_dir.rglob("*.py")):
-            if "__pycache__" in fp.parts or "shared_probes" in fp.parts or fp.name.startswith("_"):
-                continue
-            _add(fp.relative_to(wt).as_posix())
-
-    papers_dir = wt / "papers"
-    if papers_dir.is_dir():
-        for slug_dir in sorted(papers_dir.iterdir()):
-            if not slug_dir.is_dir():
-                continue
-            paper_md = slug_dir / "paper.md"
-            if paper_md.is_file():
-                _add(paper_md.relative_to(wt).as_posix())
-
-    for child in sorted(wt.iterdir()):
-        if not child.is_file() or child.name.startswith("."):
-            continue
-        if child.suffix.lower() in _CLEAN_ASSET_EXTS and child.stat().st_size <= 512 * 1024:
-            _add(child.name)
-
-    return pkgs
+    """列出节点微仓库实际收录的文件清单（彻底取消只扫 *.py / 跳过 _*.py 的二次阉割）。"""
+    _ = (candidate_rel_path, curated_packages)
+    return list_snapshot_repo_files(snapshot_or_worktree_abs_path, max_items=max_items)
 
 
 def resolve_node_badge(
@@ -210,6 +136,71 @@ def _fetch_family_dead_end_counts(conn: sqlite3.Connection, family_id: str) -> d
     return {str(r["node_id"]): int(r["cnt"] or 0) for r in rows}
 
 
+def _chmod_tree_readonly(root: Path) -> None:
+    """将研讨会只读工作区检出副本或 inputs 设为只读权限，物理防止误写。"""
+    for fp in root.rglob("*"):
+        if fp.is_file():
+            try:
+                os.chmod(fp, 0o444)
+            except OSError:
+                pass
+
+
+def stage_conference_sandbox(
+    conn: sqlite3.Connection,
+    *,
+    workspace_root: str,
+    conference_id: str,
+    refresh_inputs: bool = False,
+) -> dict[str, Any]:
+    """为研讨会主席幂等装配专属只读工作区 `$PLUGIN_DATA/workspaces/<ws_hash>/conference_sandboxes/<conf_id>/`（含只读公开 inputs/）。"""
+    cid = str(conference_id or "").strip()
+    if not cid:
+        raise FailClosedError(ERR_INVALID_INPUT, "conference_id 不能为空")
+    conf = conn.execute(
+        "SELECT conference_id, question_id FROM wave_conferences WHERE conference_id = ?",
+        (cid,),
+    ).fetchone()
+    if conf is None:
+        raise FailClosedError(ERR_NOT_FOUND, f"研讨会 {cid!r} 不存在")
+    qid = str(conf["question_id"] or "").strip()
+    safe_cid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", cid) or "conf"
+    paths = resolve_storage_paths(workspace_root, create_dirs=True)
+    sb_dir = paths["conference_sandboxes_dir"] / safe_cid
+    sb_dir.mkdir(parents=True, exist_ok=True)
+
+    p0_row = conn.execute("SELECT shared_inputs_json FROM parse0_contract WHERE contract_id = 'active'").fetchone()
+    shared_rels = _loads_list(p0_row["shared_inputs_json"]) if p0_row else []
+    q_rev = get_subproblem_active_spec_revision(conn, qid) if qid else 0
+    mounted_inputs: list[str] = []
+    if workspace_root and Path(workspace_root).is_dir():
+        inputs_dir = sb_dir / "inputs"
+        if refresh_inputs or not inputs_dir.is_dir():
+            if inputs_dir.exists():
+                _force_remove_tree(inputs_dir)
+            mounted_inputs = sync_approved_public_inputs(
+                workspace_root,
+                sb_dir,
+                [str(x) for x in shared_rels if str(x).strip()],
+                spec_revision=q_rev,
+                question_id=qid or None,
+            )
+            if inputs_dir.is_dir():
+                _chmod_tree_readonly(inputs_dir)
+        else:
+            mounted_inputs = sorted(
+                fp.relative_to(sb_dir).as_posix()
+                for fp in inputs_dir.rglob("*")
+                if fp.is_file()
+            )
+    return {
+        "conference_id": cid,
+        "question_id": qid,
+        "sandbox_abs_path": str(Path(os.path.realpath(str(sb_dir)))),
+        "mounted_inputs_count": len(mounted_inputs),
+    }
+
+
 def render_family_tree_markdown(
     conn: sqlite3.Connection,
     *,
@@ -217,7 +208,7 @@ def render_family_tree_markdown(
     focus_node_id: str = "",
     max_bytes: int = _MAX_TREE_UTF8_BYTES,
 ) -> dict[str, Any]:
-    """构建 < 4 KB 的类 GitHub 缩进式多叉演化树图与学派置顶头信息。"""
+    """构建 < 10 KB 的类 GitHub 缩进式多叉演化树图、完整 OPEN 工单池（<=20）与待决夜科学假说。"""
     fam = conn.execute("SELECT * FROM method_families WHERE family_id = ?", (family_id,)).fetchone()
     if fam is None:
         raise FailClosedError(ERR_NOT_FOUND, f"学派谱系树 {family_id!r} 不存在")
@@ -227,7 +218,7 @@ def render_family_tree_markdown(
         SELECT node_id, parent_node_id, secondary_donor_node_id, generation, branch_kind,
                node_status, evidence_grade, about_md, topics_json, headline_summary,
                packages_json, tree_verified, active_claim_md, intra_merge_node_ids_json,
-               is_pruned, created_at
+               is_pruned, holiday_bet_json, created_at
         FROM lineage_nodes
         WHERE family_id = ?
         ORDER BY generation ASC, created_at ASC
@@ -240,15 +231,33 @@ def render_family_tree_markdown(
         SELECT lead_id, lead_kind, anchor_node_id, goal_md, priority
         FROM tree_frontier_leads
         WHERE family_id = ? AND status = 'OPEN'
-        ORDER BY priority DESC, created_at ASC LIMIT 5
+        ORDER BY priority DESC, created_at ASC LIMIT 20
         """,
         (family_id,),
     ).fetchall()
 
+    untested_bets: list[dict[str, str]] = []
+    for r in reversed(nodes):
+        raw_hb = str(r["holiday_bet_json"] or "").strip()
+        if not raw_hb or raw_hb == "{}":
+            continue
+        try:
+            hb = json.loads(raw_hb)
+        except Exception:
+            hb = {}
+        if isinstance(hb, dict) and hb.get("testable_hypothesis_md") and str(hb.get("outcome") or "UNTESTED") == "UNTESTED":
+            untested_bets.append(
+                {
+                    "node_id": str(r["node_id"]),
+                    "hypothesis": " ".join(str(hb.get("testable_hypothesis_md") or "").split())[:140],
+                }
+            )
+            if len(untested_bets) >= 8:
+                break
+
     core_l3_map = _fetch_family_core_l3_map(conn, family_id)
     de_counts = _fetch_family_dead_end_counts(conn, family_id)
 
-    axioms = [str(x).strip() for x in _loads_list(fam["pinned_axioms_json"]) if str(x).strip()][:5]
     sig = str(fam["mechanism_signature"] or "").strip()
     contrast = str(fam["orthogonal_contrast"] or "").strip()
     mandate = str(fam["latest_tree_mandate_md"] or "").strip()
@@ -261,10 +270,6 @@ def render_family_tree_markdown(
     if mandate:
         one_line_mandate = " ".join(mandate.split())[:220]
         header_lines.append(f"- **当前战略聚焦**：{one_line_mandate}")
-    if axioms:
-        header_lines.append("- **置顶公理 (Pinned Axioms)**：")
-        for idx, ax in enumerate(axioms, 1):
-            header_lines.append(f"  {idx}. {ax[:160]}")
 
     # 构建父子邻接表与焦点祖先集
     by_id = {str(r["node_id"]): r for r in nodes}
@@ -332,11 +337,17 @@ def render_family_tree_markdown(
 
         if open_leads:
             body.append("")
-            body.append("## 待挖前沿池 (Open Frontier Leads)")
+            body.append(f"## 待挖前沿池 (Open Frontier Leads, {len(open_leads)})")
             for ld in open_leads:
-                goal_one = " ".join(str(ld["goal_md"] or "").split())[:110]
+                goal_one = " ".join(str(ld["goal_md"] or "").split())[:130]
                 anc = f" @ `{ld['anchor_node_id']}`" if ld["anchor_node_id"] else ""
                 body.append(f"- `{ld['lead_id']}` [{ld['lead_kind']}{anc}] (P={ld['priority']}): {goal_one}")
+
+        if untested_bets:
+            body.append("")
+            body.append(f"## 本树待决夜科学假说 (Untested Holiday Bets, {len(untested_bets)})")
+            for hb in untested_bets:
+                body.append(f"- `{hb['node_id']}`: {hb['hypothesis']}")
 
         return "\n".join(header_lines + body)
 
@@ -344,7 +355,7 @@ def render_family_tree_markdown(
     if len(tree_md.encode("utf-8")) > max_bytes:
         tree_md = _render_all(compact_non_key=True)
     if len(tree_md.encode("utf-8")) > max_bytes:
-        # 极端超大树保底保留头信息 + 关键活跃/徽章节点摘要，确保活跃末端永不被切丢且 < 4KB
+        # 极端超大树保底保留头信息 + 关键活跃/徽章节点摘要，确保活跃末端永不被切丢且 < 10KB
         pinned_tail = [
             f"- `{r['node_id']}` (G{r['generation']}) {resolve_node_badge(r, core_l3_map=core_l3_map, dead_end_counts=de_counts)}"
             for r in nodes
@@ -353,14 +364,14 @@ def render_family_tree_markdown(
         tail_block = ("\n## 当前活跃前线\n" + "\n".join(pinned_tail)) if pinned_tail else ""
         budget = max(500, max_bytes - len(tail_block.encode("utf-8")) - 130)
         encoded = tree_md.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
-        tree_md = encoded.rsplit("\n", 1)[0] + "\n...（历史次要节点已按 <4KB 预算折叠，可用 mode='filter'|'readme' 精查）" + tail_block
+        tree_md = encoded.rsplit("\n", 1)[0] + "\n...（历史次要节点已按 <10KB 预算折叠，可用 mode='filter'|'readme' 精查）" + tail_block
 
     return {
         "family_id": family_id,
         "family_status": str(fam["family_status"]),
         "node_count": len(nodes),
-        "pinned_axioms": axioms,
         "open_leads_count": len(open_leads),
+        "untested_holiday_bets_count": len(untested_bets),
         "tree_markdown": tree_md,
     }
 
@@ -369,21 +380,35 @@ def _check_lineage_access(
     conn: sqlite3.Connection,
     *,
     caller_role: str,
-    caller_node: sqlite3.Row,
+    caller_node: sqlite3.Row | None,
     target_family_id: str,
-) -> bool:
-    """校验调用节点是否有权访问目标 `target_family_id`，返回 `is_cross_donor`（是否为跨树合体双亲访问）。"""
+    conference_id: str = "",
+) -> tuple[bool, bool]:
+    """校验调用方是否有权访问目标 `target_family_id`，返回 `(is_cross_donor, is_conference_readonly)`。"""
+    role = str(caller_role or "").strip()
+    if role == "conference_chair":
+        cid = str(conference_id or "").strip()
+        if not cid or conn.execute("SELECT 1 FROM wave_conferences WHERE conference_id = ?", (cid,)).fetchone() is None:
+            raise FailClosedError(ERR_AUTH, "研讨会主席调用 pull_lineage 必须绑定有效的 conference_id")
+        return True, True
+    if caller_node is None:
+        raise FailClosedError(ERR_INVALID_INPUT, f"角色 {role!r} 调用 pull_lineage 必须提供有效 node_id")
+    tier_info = resolve_library_access_tier(
+        conn, caller_role=role, node_row=caller_node, conference_id=conference_id
+    )
     own_fid = str(caller_node["family_id"] or "").strip()
     req_fid = str(target_family_id or own_fid).strip()
+    if str(tier_info.get("tier")) == "TIER_CONF":
+        # 参会态伴随导师享全院跨树只读视野（远端快照不可变，本地 checkout 落盘只读副本）
+        return (req_fid != own_fid), True
     if req_fid == own_fid:
-        return False
-    tier_info = resolve_library_access_tier(conn, caller_role=caller_role, node_row=caller_node)
+        return False, False
     allowed_donors: set[str] = set(tier_info.get("allowed_donor_family_ids") or set())
     if req_fid in allowed_donors:
-        return True
+        return True, False
     raise FailClosedError(
         ERR_AUTH,
-        f"谱系隔离拦截：节点 {caller_node['node_id']} (family={own_fid}) 无权访问外树 {req_fid!r}（仅 SYNTHESIS 合体树特许访问双亲学派树）",
+        f"谱系隔离拦截：节点 {caller_node['node_id']} (family={own_fid}) 无权访问外树 {req_fid!r}（探索期仅本树及 SYNTHESIS 双亲学派树可访；参会期伴随才开放全院只读跨树视图）",
     )
 
 
@@ -392,16 +417,16 @@ def execute_pull_lineage(
     *,
     workspace_root: str,
     caller_role: str,
-    node_id: str,
+    node_id: str = "",
+    conference_id: str = "",
     mode: str = "tree",
     family_id: str = "",
     target_node_id: str | None = None,
     topic: str = "",
     rel_paths: list[str] | None = None,
-    copy_to_local_tools: bool = False,
     limit: int = 20,
 ) -> dict[str, Any]:
-    """统一执行 `pull_lineage` 的 `tree / readme / filter / checkout` 四种模式。"""
+    """统一执行 `pull_lineage` 的 `tree / readme / filter / checkout` 四种模式（全院统一 View + 本地 Clone）。"""
     mode_l = str(mode or "tree").strip().lower()
     if mode_l not in ALLOWED_PULL_LINEAGE_MODES:
         raise FailClosedError(
@@ -409,106 +434,60 @@ def execute_pull_lineage(
             f"非法 pull_lineage mode={mode!r}，仅支持 {sorted(ALLOWED_PULL_LINEAGE_MODES)}",
         )
 
-    caller_node = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()
-    if caller_node is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"调用节点 {node_id!r} 不存在")
+    role = str(caller_role or "").strip()
+    nid_clean = str(node_id or "").strip()
+    cid_clean = str(conference_id or "").strip()
+    caller_node: sqlite3.Row | None = None
+    if role == "conference_chair":
+        if not cid_clean:
+            raise FailClosedError(ERR_INVALID_INPUT, "conference_chair 调用 pull_lineage 必须绑定有效的 conference_id")
+        conf_row = conn.execute("SELECT conference_id, question_id FROM wave_conferences WHERE conference_id = ?", (cid_clean,)).fetchone()
+        if conf_row is None:
+            raise FailClosedError(ERR_NOT_FOUND, f"研讨会 {cid_clean!r} 不存在")
+        conf_qid = str(conf_row["question_id"] or "")
+    else:
+        if not nid_clean:
+            raise FailClosedError(ERR_INVALID_INPUT, f"角色 {role!r} 调用 pull_lineage 必须提供有效 node_id")
+        caller_node = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (nid_clean,)).fetchone()
+        if caller_node is None:
+            raise FailClosedError(ERR_NOT_FOUND, f"调用节点 {nid_clean!r} 不存在")
+        conf_qid = str(caller_node["question_id"] or "")
 
-    own_fid = str(caller_node["family_id"] or "").strip()
+    own_fid = str(caller_node["family_id"] or "").strip() if caller_node is not None else ""
     eff_fid = str(family_id or own_fid).strip()
-    is_cross_donor = _check_lineage_access(
-        conn, caller_role=caller_role, caller_node=caller_node, target_family_id=eff_fid
-    )
 
-    if mode_l == "tree":
-        tree_res = render_family_tree_markdown(
+    if mode_l in ("tree", "filter"):
+        if not eff_fid:
+            fams = [
+                str(r["family_id"])
+                for r in conn.execute(
+                    "SELECT family_id FROM method_families WHERE question_id = ? ORDER BY created_at ASC",
+                    (conf_qid,),
+                ).fetchall()
+            ]
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                f"conference_chair 调用 mode={mode_l!r} 必须指定 family_id（本题可选学派：{fams}）",
+            )
+        is_cross_donor, is_conf_ro = _check_lineage_access(
             conn,
-            family_id=eff_fid,
-            focus_node_id="" if is_cross_donor else str(caller_node["node_id"]),
+            caller_role=role,
+            caller_node=caller_node,
+            target_family_id=eff_fid,
+            conference_id=cid_clean,
         )
-        return {
-            "mode": "tree",
-            "is_cross_donor": is_cross_donor,
-            **tree_res,
-        }
-
-    if mode_l == "readme":
-        tgt_id = str(target_node_id or node_id).strip()
-        trow = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (tgt_id,)).fetchone()
-        if trow is None:
-            raise FailClosedError(ERR_NOT_FOUND, f"目标节点 {tgt_id!r} 不存在")
-        tgt_fid = str(trow["family_id"] or "").strip()
-        is_cross = _check_lineage_access(
-            conn, caller_role=caller_role, caller_node=caller_node, target_family_id=tgt_fid
-        )
-        core_l3_map = _fetch_family_core_l3_map(conn, tgt_fid) if tgt_fid else {}
-        de_counts = _fetch_family_dead_end_counts(conn, tgt_fid) if tgt_fid else {}
-        badge = resolve_node_badge(trow, core_l3_map=core_l3_map, dead_end_counts=de_counts)
-
-        bound_ids = [str(x) for x in _loads_list(trow["bound_obs_ids_json"]) if str(x)]
-        obs_list: list[dict[str, Any]] = []
-        if bound_ids:
-            ph = ",".join("?" for _ in bound_ids)
-            for orow in conn.execute(
-                f"SELECT obs_id, instrument_id, instrument_version, obs_status, tracks_json FROM observations WHERE obs_id IN ({ph})",
-                tuple(bound_ids),
-            ).fetchall():
-                obs_list.append(
-                    {
-                        "obs_id": str(orow["obs_id"]),
-                        "instrument": f"{orow['instrument_id']}@v{orow['instrument_version']}",
-                        "obs_status": str(orow["obs_status"]),
-                        "tracks": json.loads(orow["tracks_json"] or "{}"),
-                    }
-                )
-
-        de_rows = conn.execute(
-            """
-            SELECT dead_end_id, category, topics_json, scope_condition_md, failure_mechanism_md, bound_obs_id
-            FROM lineage_dead_ends
-            WHERE node_id = ?
-            ORDER BY created_at ASC
-            """,
-            (tgt_id,),
-        ).fetchall()
-        dead_ends_clean = [
-            {
-                "dead_end_id": str(d["dead_end_id"]),
-                "category": str(d["category"]),
-                "topics": _loads_list(d["topics_json"]),
-                "scope_condition_md": str(d["scope_condition_md"]),
-                "failure_mechanism_md": str(d["failure_mechanism_md"]),
-                "bound_obs_id": d["bound_obs_id"],
+        if mode_l == "tree":
+            tree_res = render_family_tree_markdown(
+                conn,
+                family_id=eff_fid,
+                focus_node_id="" if (is_cross_donor or caller_node is None) else str(caller_node["node_id"]),
+            )
+            return {
+                "mode": "tree",
+                "is_cross_donor": is_cross_donor,
+                "conference_readonly": is_conf_ro,
+                **tree_res,
             }
-            for d in de_rows
-        ]
-
-        # 100% 物理剥离数据库运维列，仅投影干净学术微仓库视图
-        return {
-            "mode": "readme",
-            "is_cross_donor": is_cross,
-            "repository": {
-                "node_id": tgt_id,
-                "family_id": tgt_fid,
-                "parent_node_id": trow["parent_node_id"],
-                "generation": int(trow["generation"]),
-                "branch_kind": str(trow["branch_kind"]),
-                "badge": badge,
-                "about_md": str(trow["about_md"] or ""),
-                "topics": _loads_list(trow["topics_json"]),
-                "headline_summary": str(trow["headline_summary"] or ""),
-                "spawn_guidance_md": str(trow["spawn_guidance_md"] or ""),
-                "readme_md": str(trow["readme_md"] or ""),
-                "explorer_summary_md": str(trow["explorer_summary_md"] or ""),
-                "tree_verified": bool(int(trow["tree_verified"] or 0)),
-                "verifier_receipt_md": str(trow["verifier_receipt_md"] or ""),
-                "verified_review_id": trow["verified_review_id"],
-                "packages": _loads_list(trow["packages_json"]),
-                "formal_observations": obs_list,
-                "scoped_dead_ends": dead_ends_clean,
-            },
-        }
-
-    if mode_l == "filter":
         q_kw = str(topic or "").strip().lower()
         cap = max(1, min(int(limit or 20), 50))
         core_l3_map = _fetch_family_core_l3_map(conn, eff_fid)
@@ -574,26 +553,121 @@ def execute_pull_lineage(
             "mode": "filter",
             "family_id": eff_fid,
             "topic_query": topic,
+            "conference_readonly": is_conf_ro,
             "matched_nodes": matched_nodes,
             "matched_dead_ends": matched_des,
         }
 
-    # mode == "checkout"
-    if caller_role != "explorer":
-        raise FailClosedError(ERR_AUTH, "mode='checkout' 物理检出文件仅限 explorer 角色在自身工作树内执行")
+    if mode_l == "readme":
+        tgt_id = str(target_node_id or nid_clean).strip()
+        if not tgt_id:
+            raise FailClosedError(ERR_INVALID_INPUT, "mode='readme' 必须指定 target_node_id")
+        trow = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (tgt_id,)).fetchone()
+        if trow is None:
+            raise FailClosedError(ERR_NOT_FOUND, f"目标节点 {tgt_id!r} 不存在")
+        tgt_fid = str(trow["family_id"] or "").strip()
+        is_cross, is_conf_ro = _check_lineage_access(
+            conn,
+            caller_role=role,
+            caller_node=caller_node,
+            target_family_id=tgt_fid,
+            conference_id=cid_clean,
+        )
+        core_l3_map = _fetch_family_core_l3_map(conn, tgt_fid) if tgt_fid else {}
+        de_counts = _fetch_family_dead_end_counts(conn, tgt_fid) if tgt_fid else {}
+        badge = resolve_node_badge(trow, core_l3_map=core_l3_map, dead_end_counts=de_counts)
+
+        bound_ids = [str(x) for x in _loads_list(trow["bound_obs_ids_json"]) if str(x)]
+        obs_list: list[dict[str, Any]] = []
+        if bound_ids:
+            ph = ",".join("?" for _ in bound_ids)
+            for orow in conn.execute(
+                f"SELECT obs_id, instrument_id, instrument_version, obs_status, tracks_json FROM observations WHERE obs_id IN ({ph})",
+                tuple(bound_ids),
+            ).fetchall():
+                obs_list.append(
+                    {
+                        "obs_id": str(orow["obs_id"]),
+                        "instrument": f"{orow['instrument_id']}@v{orow['instrument_version']}",
+                        "obs_status": str(orow["obs_status"]),
+                        "tracks": json.loads(orow["tracks_json"] or "{}"),
+                    }
+                )
+
+        de_rows = conn.execute(
+            """
+            SELECT dead_end_id, category, topics_json, scope_condition_md, failure_mechanism_md, bound_obs_id
+            FROM lineage_dead_ends
+            WHERE node_id = ?
+            ORDER BY created_at ASC
+            """,
+            (tgt_id,),
+        ).fetchall()
+        dead_ends_clean = [
+            {
+                "dead_end_id": str(d["dead_end_id"]),
+                "category": str(d["category"]),
+                "topics": _loads_list(d["topics_json"]),
+                "scope_condition_md": str(d["scope_condition_md"]),
+                "failure_mechanism_md": str(d["failure_mechanism_md"]),
+                "bound_obs_id": d["bound_obs_id"],
+            }
+            for d in de_rows
+        ]
+
+        # 100% 物理剥离数据库运维列，仅投影干净学术微仓库视图
+        return {
+            "mode": "readme",
+            "is_cross_donor": is_cross,
+            "conference_readonly": is_conf_ro,
+            "repository": {
+                "node_id": tgt_id,
+                "family_id": tgt_fid,
+                "parent_node_id": trow["parent_node_id"],
+                "generation": int(trow["generation"]),
+                "branch_kind": str(trow["branch_kind"]),
+                "badge": badge,
+                "about_md": str(trow["about_md"] or ""),
+                "topics": _loads_list(trow["topics_json"]),
+                "headline_summary": str(trow["headline_summary"] or ""),
+                "spawn_guidance_md": str(trow["spawn_guidance_md"] or ""),
+                "readme_md": str(trow["readme_md"] or ""),
+                "explorer_summary_md": str(trow["explorer_summary_md"] or ""),
+                "tree_verified": bool(int(trow["tree_verified"] or 0)),
+                "verifier_receipt_md": str(trow["verifier_receipt_md"] or ""),
+                "verified_review_id": trow["verified_review_id"],
+                "packages": _loads_list(trow["packages_json"]),
+                "formal_observations": obs_list,
+                "scoped_dead_ends": dead_ends_clean,
+            },
+        }
+
+    # mode == "checkout"：
+    # - explorer / 未封存配对期伴随 -> 本工作树 .greatwall_donors/<tgt>/ 可写拷贝 (readonly=False)
+    # - 参会态伴随 (TIER_CONF) -> 原工作树 .greatwall_donors/<tgt>/ 全院只读拷贝 (readonly=True)
+    # - conference_chair -> conference_sandboxes/<conf_id>/.greatwall_donors/<tgt>/ 全院只读拷贝 (readonly=True)
+    if role not in ("explorer", "lineage_companion", "conference_chair"):
+        raise FailClosedError(ERR_AUTH, "mode='checkout' 仅限 explorer、lineage_companion 或 conference_chair 执行")
     tgt_id = str(target_node_id or "").strip()
     if not tgt_id:
         raise FailClosedError(ERR_INVALID_INPUT, "mode='checkout' 必须指定 target_node_id")
-    if tgt_id == str(caller_node["node_id"]):
+    if caller_node is not None and tgt_id == str(caller_node["node_id"]):
         raise FailClosedError(ERR_INVALID_INPUT, "无需检出当前节点自身")
 
     trow = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (tgt_id,)).fetchone()
     if trow is None:
         raise FailClosedError(ERR_NOT_FOUND, f"目标节点 {tgt_id!r} 不存在")
     tgt_fid = str(trow["family_id"] or "").strip()
-    is_cross = _check_lineage_access(
-        conn, caller_role=caller_role, caller_node=caller_node, target_family_id=tgt_fid
+    is_cross, is_conf_ro = _check_lineage_access(
+        conn,
+        caller_role=role,
+        caller_node=caller_node,
+        target_family_id=tgt_fid,
+        conference_id=cid_clean,
     )
+
+    if role == "lineage_companion" and caller_node is not None and str(caller_node["briefing_sealed_at"] or "").strip() and not is_conf_ro:
+        raise FailClosedError(ERR_LOCKED, "已封存伴随导师当前未处于活跃研讨会参会席中，禁止调用 mode='checkout'")
 
     src_snap = str(trow["retained_snapshot_abs_path"] or "").strip()
     src_wt = str(trow["worktree_abs_path"] or "").strip()
@@ -605,70 +679,76 @@ def execute_pull_lineage(
     if src_root is None:
         raise FailClosedError(ERR_NOT_FOUND, f"目标节点 {tgt_id!r} 未找到可用的物理快照或工作树目录")
 
-    caller_wt = Path(os.path.realpath(str(caller_node["worktree_abs_path"])))
-    if not caller_wt.is_dir():
-        raise FailClosedError(ERR_NOT_FOUND, f"当前节点工作树不存在: {caller_wt}")
+    if role == "conference_chair":
+        staged = stage_conference_sandbox(conn, workspace_root=workspace_root, conference_id=cid_clean)
+        caller_wt = Path(os.path.realpath(str(staged["sandbox_abs_path"])))
+    else:
+        assert caller_node is not None
+        caller_wt = Path(os.path.realpath(str(caller_node["worktree_abs_path"])))
+        if not caller_wt.is_dir():
+            raise FailClosedError(ERR_NOT_FOUND, f"当前节点工作树不存在: {caller_wt}")
 
-    # v0.4.2：同树检出与跨树双亲检出统一落盘至 .greatwall_donors/<target_node_id>/（消除两套目录命名分裂）
-    drawer_root = caller_wt / ".greatwall_donors" / tgt_id
-    drawer_root.mkdir(parents=True, exist_ok=True)
-
+    # 若原工作树目录在封存时被设为只读，先确保其顶层可创建 `.greatwall_donors` 抽屉
+    donors_parent = caller_wt / ".greatwall_donors"
+    for p_dir in (caller_wt, donors_parent):
+        if p_dir.exists():
+            try:
+                os.chmod(p_dir, 0o755)
+            except OSError:
+                pass
+    drawer_root = donors_parent / tgt_id
     req_rels = [str(p).strip().replace("\\", "/").strip("/") for p in (rel_paths or []) if str(p).strip()]
     if not req_rels:
-        pkg_rels = [str(p) for p in _loads_list(trow["packages_json"]) if str(p)]
-        if not pkg_rels:
-            pkg_rels = scan_node_packages(str(src_root), trow["candidate_rel_path"], max_items=32)
-        req_rels = pkg_rels
+        if drawer_root.exists():
+            _force_remove_tree(drawer_root)
+        drawer_root.mkdir(parents=True, exist_ok=True)
+        copy_tree_clean(src_root, drawer_root, readonly=is_conf_ro, skip_names=_SKIP_CHECKOUT_DIRS)
+    else:
+        drawer_root.mkdir(parents=True, exist_ok=True)
+        for rel in req_rels:
+            if ".." in Path(rel).parts:
+                raise FailClosedError(ERR_AUTH, f"非法相对路径越界: {rel!r}")
+            cand = Path(os.path.realpath(src_root / rel))
+            try:
+                cand.relative_to(src_root)
+            except ValueError as exc:
+                raise FailClosedError(ERR_AUTH, f"检出路径越出源快照边界: {rel!r}") from exc
+            if cand.is_file():
+                _safe_copy_file(cand, drawer_root / rel)
+            elif cand.is_dir():
+                sub_dst = drawer_root / rel
+                if sub_dst.exists():
+                    _force_remove_tree(sub_dst)
+                copy_tree_clean(cand, sub_dst, readonly=is_conf_ro, skip_names=_SKIP_CHECKOUT_DIRS)
 
-    checked_out: list[str] = []
-    copied_to_tools: list[str] = []
-    for rel in req_rels:
-        if ".." in Path(rel).parts:
-            raise FailClosedError(ERR_AUTH, f"非法相对路径越界: {rel!r}")
-        cand = Path(os.path.realpath(src_root / rel))
+    # 保持唯一完整 README.md（微仓库已原装落盘 README.md 时绝不覆盖）
+    readme_fp = drawer_root / "README.md"
+    if not readme_fp.is_file():
         try:
-            cand.relative_to(src_root)
-        except ValueError as exc:
-            raise FailClosedError(ERR_AUTH, f"检出路径越出源快照边界: {rel!r}") from exc
-        if not cand.is_file():
-            continue
-        dst_ro = drawer_root / rel
-        _link_or_copy_file(cand, dst_ro, readonly=True)
-        checked_out.append(dst_ro.relative_to(caller_wt).as_posix())
+            readme_fp.write_text(
+                f"# 节点微仓库 `{tgt_id}` ({tgt_fid})\n\n"
+                f"- **About**：{trow['about_md'] or ''}\n"
+                f"- **Topics**：{', '.join(str(x) for x in _loads_list(trow['topics_json']))}\n\n"
+                f"{trow['readme_md'] or ''}\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+    if is_conf_ro:
+        _chmod_tree_readonly(drawer_root)
 
-        if copy_to_local_tools and rel.startswith("tools/") and rel.endswith(".py"):
-            local_dst = caller_wt / rel
-            local_dst.parent.mkdir(parents=True, exist_ok=True)
-            if not local_dst.exists():
-                shutil.copy2(cand, local_dst)
-                try:
-                    os.chmod(local_dst, stat.S_IWRITE | stat.S_IREAD)
-                except OSError:
-                    pass
-                copied_to_tools.append(rel)
-
-    readme_preview = drawer_root / "NODE_README.md"
-    try:
-        if readme_preview.exists():
-            os.chmod(readme_preview, stat.S_IWRITE | stat.S_IREAD)
-        readme_preview.write_text(
-            f"# 检出节点 `{tgt_id}` ({tgt_fid})\n\n"
-            f"- **About**: {trow['about_md'] or ''}\n"
-            f"- **Topics**: {', '.join(str(x) for x in _loads_list(trow['topics_json']))}\n\n"
-            f"{trow['readme_md'] or ''}\n",
-            encoding="utf-8",
-        )
-        os.chmod(readme_preview, 0o444)
-    except OSError:
-        pass
-    _set_readonly_recursive(drawer_root)
-
+    checked_out = sorted(
+        fp.relative_to(caller_wt).as_posix()
+        for fp in drawer_root.rglob("*")
+        if fp.is_file() and "__pycache__" not in fp.parts and fp.suffix.lower() != ".pyc"
+    )
     return {
         "mode": "checkout",
         "target_node_id": tgt_id,
         "target_family_id": tgt_fid,
         "is_cross_donor": is_cross,
+        "conference_readonly": is_conf_ro,
         "mount_dir_rel": drawer_root.relative_to(caller_wt).as_posix(),
+        "local_writable": not is_conf_ro,
         "checked_out_files": checked_out,
-        "copied_to_local_tools": copied_to_tools,
     }

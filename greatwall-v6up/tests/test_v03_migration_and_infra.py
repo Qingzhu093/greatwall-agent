@@ -199,9 +199,9 @@ class TestV03MigrationAndInfra(unittest.TestCase):
                     INSERT INTO review_queue(
                         review_id, question_id, source_node_id, source_type, proposer_session_id,
                         review_status, spec_revision, stage1_ledger_json, stage1_locked_at,
-                        final_locked_at, final_verdict, created_at, updated_at
-                    ) VALUES ('rev_q1', 'Q1', 'n_q1_1', 'LEVEL1_MANUSCRIPT', 'p1', 'CLOSED_ACCEPTED', 0, '[]', ?, ?, 'ACCEPT', ?, ?),
-                             ('rev_q2', 'Q2', 'n_q1_1', 'LEVEL1_MANUSCRIPT', 'p2', 'CLOSED_ACCEPTED', 0, '[]', ?, ?, 'ACCEPT', ?, ?)
+                        final_locked_at, final_verdict, rigor_score, created_at, updated_at
+                    ) VALUES ('rev_q1', 'Q1', 'n_q1_1', 'LEVEL1_MANUSCRIPT', 'p1', 'CLOSED_ACCEPTED', 0, '[]', ?, ?, 'ACCEPT', 8, ?, ?),
+                             ('rev_q2', 'Q2', 'n_q1_1', 'LEVEL1_MANUSCRIPT', 'p2', 'CLOSED_ACCEPTED', 0, '[]', ?, ?, 'ACCEPT', 8, ?, ?)
                     """,
                     (now, now, now, now, now, now, now, now),
                 )
@@ -218,8 +218,12 @@ class TestV03MigrationAndInfra(unittest.TestCase):
                 evaluate_subproblem_locks(conn)
                 q1_pre = conn.execute("SELECT dispatch_state FROM subproblem_runtime_state WHERE question_id = 'Q1'").fetchone()["dispatch_state"]
                 q2_pre = conn.execute("SELECT dispatch_state FROM subproblem_runtime_state WHERE question_id = 'Q2'").fetchone()["dispatch_state"]
-                self.assertEqual(q1_pre, "STOPPED_SOLVED")
-                self.assertEqual(q2_pre, "STOPPED_SOLVED")
+                # v0.4.3-alpha.5：单篇 FULL_GOAL 不再绕过研讨会秒切 STOPPED_SOLVED
+                self.assertEqual(q1_pre, "DISPATCHING")
+                self.assertEqual(q2_pre, "DISPATCHING")
+                # 模拟研讨会经人类批复将 Q1 / Q2 收敛置为 STOPPED_SOLVED，再验证改 Q1 口径不连坐 Q2
+                conn.execute("UPDATE subproblem_runtime_state SET dispatch_state = 'STOPPED_SOLVED' WHERE question_id IN ('Q1', 'Q2')")
+                conn.commit()
 
                 prop = create_control_proposal(
                     conn,

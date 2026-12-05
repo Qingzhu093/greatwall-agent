@@ -270,7 +270,7 @@ test('v0.3-6: WaveConferenceRunner 四拍圆桌（封存伴随零写权唤醒 Ro
     board_state_json: JSON.stringify({ followup_rounds_used: 0, posts: [] }),
     chair_session_id: 'gw-chair-wc_q1_1',
   })
-  assert.equal(resMod.nextExpectedStatus, 'FOLLOWUP_OR_ADJUDICATING')
+  assert.equal(resMod.nextExpectedStatus, 'FOLLOWUP_OR_PORTFOLIO')
   assert.equal(trace[0].role, 'conference_chair')
   assert.equal(trace[0].sessionId, 'gw-chair-wc_q1_1')
 

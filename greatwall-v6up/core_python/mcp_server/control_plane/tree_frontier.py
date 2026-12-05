@@ -48,7 +48,7 @@ __all__ = [
     "write_published_markers_to_worktree",
 ]
 
-_COMPANION_OPEN_LEAD_WINDOW_CAP = 5
+_COMPANION_OPEN_LEAD_MIN_BUFFER = 12
 _PURE_PACKAGING_RE = re.compile(r"^(?:仅|只)?(?:粘贴|补齐表\s*\d+|重打包|修改摘要措辞|不做新实验|别做新实验)")
 
 
@@ -144,9 +144,14 @@ def add_frontier_lead(
         ),
     )
 
-    # CHG-04：伴随自拟主线前沿执行树级 Top-5 有界滚动窗口，超出自动转 SUPERSEDED（防陈年队列堆积）；
-    # 排序按统一 [1, 100] 标尺夹紧，避免历史迁移的 >100 旧优先级永久压死新版 1–100 主攻前沿。
+    # v0.4.3-alpha.5：废除静态 Top-5 截断，改为弹性缓冲窗口 max(12, slot_quota * 6) 防误杀好分支，深度修剪交由研讨会 MANAGE_FRONTIER_POOL
     if src_l == "companion" and kind_u != "REVISE_MANUSCRIPT":
+        fam_q_row = conn.execute(
+            "SELECT slot_quota FROM method_families WHERE family_id = ?",
+            (str(family_id),),
+        ).fetchone()
+        cur_sq = int(fam_q_row["slot_quota"] or 0) if fam_q_row is not None else 0
+        elastic_cap = max(_COMPANION_OPEN_LEAD_MIN_BUFFER, cur_sq * 6)
         overflow_rows = conn.execute(
             """
             SELECT lead_id FROM tree_frontier_leads
@@ -155,7 +160,7 @@ def add_frontier_lead(
             ORDER BY MIN(100, MAX(1, priority)) DESC, created_at DESC
             LIMIT -1 OFFSET ?
             """,
-            (str(family_id), _COMPANION_OPEN_LEAD_WINDOW_CAP),
+            (str(family_id), elastic_cap),
         ).fetchall()
         for orow in overflow_rows:
             conn.execute(
@@ -214,7 +219,13 @@ def spawn_node_for_frontier_lead(
             fam_donor_fams = json.loads(fam["donor_family_ids_json"] or "[]") if "donor_family_ids_json" in fam.keys() else []
             lead_reqs = json.loads(lead["requires_json"] or "[]") if "requires_json" in lead.keys() else []
 
-            next_gen = (int(anchor_row["generation"]) + 1) if anchor_row is not None else 1
+            # INTRA_MERGE 合并深浅不同侧枝时取所有供体最大代数 + 1，防止代数倒退
+            donor_gens = [int(anchor_row["generation"])] if anchor_row is not None else []
+            for sid in secondary_intra:
+                srow = conn.execute("SELECT generation FROM lineage_nodes WHERE node_id = ?", (str(sid),)).fetchone()
+                if srow is not None:
+                    donor_gens.append(int(srow["generation"] or 1))
+            next_gen = (max(donor_gens) + 1) if donor_gens else 1
             eff_kind = branch_kind
             if not eff_kind:
                 if str(lead["created_by_source"]) == "chief_human" and next_gen == 1:
@@ -260,12 +271,20 @@ def spawn_node_for_frontier_lead(
             )
 
             is_revise_lead = str(lead["lead_kind"]) == "REVISE_MANUSCRIPT"
+            is_human_reserve_flag = 1 if (bool(operator_named) or eff_kind == "HUMAN_SEEDED") else 0
             init_node_status = "ACTIVE_REVISING" if is_revise_lead else "EXPLORING"
             init_unlocked = 1 if is_revise_lead else 0
             init_holiday_done = 1 if is_revise_lead else 0
+            fam_mandate_excerpt = " ".join(str(fam["latest_tree_mandate_md"] or "").split())[:240]
+            fam_sig_excerpt = " ".join(str(fam["mechanism_signature"] or "").split())[:120]
+            mandate_hint = (
+                f"；【学派最新委任状摘录（{fam_sig_excerpt}）】{fam_mandate_excerpt}"
+                if fam_mandate_excerpt
+                else ""
+            )
             init_spawn_guidance = (
-                "【独立退修杂务铲子】请严格对照根目录 REVISION_TASK.md 中的 1–3 条核心硬伤补齐证据并修订 papers/<slug>/；"
-                "完成后直接总结修改与闭环清单并结束回合，无需强刷上下文水位。"
+                "【独立退修杂务铲子】请严格对照根目录 REVISION_TASK.md 中的 1–3 条核心硬伤与审稿人批注补齐证据并修订 papers/<slug>/；"
+                f"完成后直接总结修改与闭环清单并结束回合，无需强刷上下文水位{mandate_hint}。"
                 if is_revise_lead
                 else ""
             )
@@ -285,9 +304,10 @@ def spawn_node_for_frontier_lead(
                     effective_context_window,
                     worktree_abs_path, about_md, spawn_guidance_md, evidence_grade,
                     active_claim_md, intra_merge_node_ids_json, requires_json, is_pruned,
+                    is_revise_leaf, is_human_reserve,
                     spec_revision, last_revision_requests_json,
                     first_reflection_unlocked, holiday_completed, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTO_RUNNING', 1, ?, ?, ?, ?, 'NONE', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTO_RUNNING', 1, ?, ?, ?, ?, 'NONE', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     node_id,
@@ -308,6 +328,8 @@ def spawn_node_for_frontier_lead(
                     init_active_claim,
                     json.dumps(secondary_intra, ensure_ascii=False),
                     json.dumps(lead_reqs, ensure_ascii=False),
+                    1 if is_revise_lead else 0,
+                    is_human_reserve_flag,
                     q_rev,
                     rev_reqs_json,
                     init_unlocked,
@@ -387,10 +409,7 @@ def count_active_chore_shovels_in_family(conn: sqlite3.Connection, family_id: st
           AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
           AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE', 'DRAIN_AFTER_TURN', 'DRAIN_AFTER_HANDOFF')
           AND COALESCE(n.is_pruned, 0) = 0
-          AND EXISTS (
-              SELECT 1 FROM tree_frontier_leads l
-              WHERE l.claimed_by_node_id = n.node_id AND l.lead_kind = 'REVISE_MANUSCRIPT'
-          )
+          AND COALESCE(n.is_revise_leaf, 0) = 1
         """,
         (str(family_id),),
     ).fetchone()
@@ -405,10 +424,8 @@ def count_active_shovels_in_family(conn: sqlite3.Connection, family_id: str) -> 
           AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
           AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE', 'DRAIN_AFTER_TURN', 'DRAIN_AFTER_HANDOFF')
           AND COALESCE(n.is_pruned, 0) = 0
-          AND NOT EXISTS (
-              SELECT 1 FROM tree_frontier_leads l
-              WHERE l.claimed_by_node_id = n.node_id AND l.lead_kind = 'REVISE_MANUSCRIPT'
-          )
+          AND COALESCE(n.is_revise_leaf, 0) = 0
+          AND COALESCE(n.is_human_reserve, 0) = 0
         """,
         (str(family_id),),
     ).fetchone()
@@ -423,10 +440,8 @@ def count_active_shovels_in_question(conn: sqlite3.Connection, question_id: str)
           AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
           AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE', 'DRAIN_AFTER_TURN', 'DRAIN_AFTER_HANDOFF')
           AND COALESCE(n.is_pruned, 0) = 0
-          AND NOT EXISTS (
-              SELECT 1 FROM tree_frontier_leads l
-              WHERE l.claimed_by_node_id = n.node_id AND l.lead_kind = 'REVISE_MANUSCRIPT'
-          )
+          AND COALESCE(n.is_revise_leaf, 0) = 0
+          AND COALESCE(n.is_human_reserve, 0) = 0
         """,
         (str(question_id),),
     ).fetchone()
@@ -471,9 +486,10 @@ def reconcile_tree_frontier_spawns(
     question_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """巡检活跃学派树并发配额：校验 requires_json 后原子预认领最高优就绪 `OPEN` 前沿拉起新节点。"""
-    p0 = conn.execute("SELECT stage FROM parse0_contract WHERE contract_id = 'active'").fetchone()
+    p0 = conn.execute("SELECT stage, max_revise_per_family FROM parse0_contract WHERE contract_id = 'active'").fetchone()
     if p0 is None or str(p0["stage"] or "") not in ("STAGE1_PARSE0", "STAGE2_EVOLVE"):
         return []
+    p0_max_revise = int(p0["max_revise_per_family"]) if (p0["max_revise_per_family"] is not None) else 1
     closure = conn.execute("SELECT human_stop_requested_at FROM project_closure_state WHERE id = 1").fetchone()
     if closure is not None and str(closure["human_stop_requested_at"] or "").strip():
         return []
@@ -513,14 +529,16 @@ def reconcile_tree_frontier_spawns(
             (qid,),
         ).fetchall()
 
-        # 1) 每棵活跃树按需 +1 退修短槽
-        for fam in active_fams:
-            fid = str(fam["family_id"])
-            if count_active_chore_shovels_in_family(conn, fid) >= 1:
-                continue
-            rev_lead_id = _pick_ready_open_lead(conn, fid, revise_only=True)
-            if rev_lead_id is not None:
-                spawned.append(spawn_node_for_frontier_lead(conn, workspace_root=workspace_root, lead_id=rev_lead_id))
+        # 1) 每棵活跃树按单树上限（Parse 0 / 运行安排可调，默认 +1）按需派生退修短槽
+        q_max_revise = max(0, int(q_pol.get("max_revise_per_family", p0_max_revise)))
+        if q_max_revise > 0:
+            for fam in active_fams:
+                fid = str(fam["family_id"])
+                while count_active_chore_shovels_in_family(conn, fid) < q_max_revise:
+                    rev_lead_id = _pick_ready_open_lead(conn, fid, revise_only=True)
+                    if rev_lead_id is None:
+                        break
+                    spawned.append(spawn_node_for_frontier_lead(conn, workspace_root=workspace_root, lead_id=rev_lead_id))
 
         if cur_q_shovels >= max_q_shovels:
             continue
@@ -573,9 +591,18 @@ def propagate_ancestor_invalidation_alerts(
     descendants = conn.execute(
         """
         WITH RECURSIVE desc_tree(node_id) AS (
-            SELECT node_id FROM lineage_nodes WHERE parent_node_id = ? AND family_id = ?
+            SELECT node_id FROM lineage_nodes
+            WHERE family_id = ?
+              AND (
+                  parent_node_id = ?
+                  OR EXISTS (SELECT 1 FROM json_each(COALESCE(intra_merge_node_ids_json, '[]')) WHERE value = ?)
+              )
             UNION
-            SELECT n.node_id FROM lineage_nodes n JOIN desc_tree d ON n.parent_node_id = d.node_id
+            SELECT n.node_id FROM lineage_nodes n
+            JOIN desc_tree d ON (
+                n.parent_node_id = d.node_id
+                OR EXISTS (SELECT 1 FROM json_each(COALESCE(n.intra_merge_node_ids_json, '[]')) WHERE value = d.node_id)
+            )
             WHERE n.family_id = ?
         )
         SELECT n.node_id, n.question_id, n.pending_advisor_notes_json, n.control_generation
@@ -583,7 +610,7 @@ def propagate_ancestor_invalidation_alerts(
         WHERE n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')
           AND n.node_id != ?
         """,
-        (anc, family_id, family_id, source_node_id),
+        (family_id, anc, anc, family_id, source_node_id),
     ).fetchall()
     now = utc_now_iso()
     notified: list[str] = []

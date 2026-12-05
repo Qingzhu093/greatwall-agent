@@ -13,6 +13,11 @@ from .snapshot_queries import fetch_streetlight_warning_questions
 _CORE_TIER_SQL = "COALESCE(entry_tier, 'CORE') = 'CORE' AND superseded_by_entry_id IS NULL"
 
 
+def _not_revise_leaf_sql(alias: str) -> str:
+    """排除 REVISE_MANUSCRIPT 派生的退修纯叶子节点（基于一等公民列 is_revise_leaf，满足 ARCH_PAPER_03 §6.2 暗道 3）。"""
+    return f"COALESCE({alias}.is_revise_leaf, 0) = 0"
+
+
 def _loads_list(raw: Any) -> list[Any]:
     if not raw:
         return []
@@ -121,12 +126,13 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         total_allocated_slots += sq
         in_flight = int(
             conn.execute(
-                """
-                SELECT COUNT(*) AS c FROM lineage_nodes
-                WHERE question_id = ? AND family_id = ?
-                  AND node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
-                  AND COALESCE(control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE', 'DRAIN_AFTER_TURN', 'DRAIN_AFTER_HANDOFF')
-                  AND COALESCE(is_pruned, 0) = 0
+                f"""
+                SELECT COUNT(*) AS c FROM lineage_nodes n
+                WHERE n.question_id = ? AND n.family_id = ?
+                  AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
+                  AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED', 'HUMAN_ACTIVE', 'DRAIN_AFTER_TURN', 'DRAIN_AFTER_HANDOFF')
+                  AND COALESCE(n.is_pruned, 0) = 0
+                  AND {_not_revise_leaf_sql('n')}
                 """,
                 (qid, fid),
             ).fetchone()["c"]
@@ -141,7 +147,12 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         )
         sealed_cnt = int(
             conn.execute(
-                "SELECT COUNT(*) AS c FROM lineage_nodes WHERE question_id = ? AND family_id = ? AND briefing_sealed_at IS NOT NULL",
+                f"""
+                SELECT COUNT(*) AS c FROM lineage_nodes n
+                WHERE n.question_id = ? AND n.family_id = ?
+                  AND n.briefing_sealed_at IS NOT NULL
+                  AND {_not_revise_leaf_sql('n')}
+                """,
                 (qid, fid),
             ).fetchone()["c"]
             or 0
@@ -150,11 +161,12 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
         is_initial_unsealed = fstatus == "ACTIVE" and sealed_cnt == 0
         is_fallow = fstatus == "ACTIVE" and sq == 0
         latest_node = conn.execute(
-            """
-            SELECT node_id, generation, about_md, headline_summary, evidence_grade
-            FROM lineage_nodes
-            WHERE question_id = ? AND family_id = ?
-            ORDER BY generation DESC, created_at DESC LIMIT 1
+            f"""
+            SELECT n.node_id, n.generation, n.about_md, n.headline_summary, n.evidence_grade
+            FROM lineage_nodes n
+            WHERE n.question_id = ? AND n.family_id = ?
+              AND {_not_revise_leaf_sql('n')}
+            ORDER BY n.generation DESC, n.created_at DESC LIMIT 1
             """,
             (qid, fid),
         ).fetchone()
@@ -168,14 +180,21 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
                 "latest_headline_summary": str(latest_node["headline_summary"] or "")[:120] if latest_node else "",
                 "latest_generation": int(latest_node["generation"] or 0) if latest_node else 0,
                 "orthogonal_contrast": str(f["orthogonal_contrast"] or "")[:240],
-                "pinned_axioms": _loads_list(f["pinned_axioms_json"])[:5],
                 "slot_quota": sq,
                 "in_flight_shovels": in_flight,
                 "open_frontier_leads_count": open_leads,
                 "sealed_nodes_count": sealed_cnt,
                 "protection_waves_left": prot,
                 "is_initial_unsealed_protected": is_initial_unsealed,
-                "status_label": "休耕待命(slot=0)" if is_fallow else ("初代在研（保护期）" if is_initial_unsealed else ("保护期活跃" if prot > 0 and fstatus == "ACTIVE" else fstatus)),
+                "status_label": (
+                    "休耕待命(slot=0)"
+                    if is_fallow
+                    else (
+                        "初代在研（防归档保护期，可正常调槽）"
+                        if is_initial_unsealed
+                        else ("活跃（防归档保护期，可正常休耕调槽）" if prot > 0 and fstatus == "ACTIVE" else fstatus)
+                    )
+                ),
                 "core_l3_count": sum(1 for r in core_l3_rows if str(r.get("author_family_id") or "") == fid),
                 "l2_count": sum(1 for r in l2_rows if str(r.get("author_family_id") or "") == fid),
                 "donor_node_ids": _loads_list(f["donor_node_ids_json"]),
@@ -198,21 +217,22 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
     active_branches = [
         dict(r)
         for r in conn.execute(
-            """
-            SELECT branch_id, family_id, branch_kind, MAX(generation) AS latest_gen,
-                   MIN(protection_generations_left) AS protection_left
-            FROM lineage_nodes
-            WHERE question_id = ?
-              AND node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE','PENDING_REVIEW')
-              AND COALESCE(control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED','HUMAN_ACTIVE','DRAIN_AFTER_TURN','DRAIN_AFTER_HANDOFF')
-              AND COALESCE(is_pruned, 0) = 0
-            GROUP BY branch_id
+            f"""
+            SELECT n.branch_id, n.family_id, n.branch_kind, MAX(n.generation) AS latest_gen,
+                   MIN(n.protection_generations_left) AS protection_left
+            FROM lineage_nodes n
+            WHERE n.question_id = ?
+              AND n.node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE','PENDING_REVIEW')
+              AND COALESCE(n.control_state, 'AUTO_RUNNING') NOT IN ('HIBERNATED','HUMAN_ACTIVE','DRAIN_AFTER_TURN','DRAIN_AFTER_HANDOFF')
+              AND COALESCE(n.is_pruned, 0) = 0
+              AND {_not_revise_leaf_sql('n')}
+            GROUP BY n.branch_id
             """,
             (qid,),
         ).fetchall()
     ]
 
-    # v0.4.2-alpha.2：精准统计在途 CORE 管道数与在役官方底座（VERDICT/ENV）分仪器观测数，校准双红灯解除 0 L3 应试焦虑
+    # v0.4.2-alpha.2：精准统计在途 CORE 管道数与已挂载仪器（VERDICT/ENV）正式档观测数，校准双红灯解除 0 L3 应试焦虑
     in_flight_stage2_core = int(
         conn.execute(
             """
@@ -337,18 +357,72 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
                 }
             )
 
-    cited_ext_set = {
+    last_conf_cutoff = ""
+    if last_two_confs:
+        last_conf_cutoff = str(last_two_confs[0]["completed_at"] or last_two_confs[0]["created_at"] or "")
+
+    recent_open_ideas = [
+        {
+            "gap_id": str(ir["gap_id"]),
+            "source_node_id": str(ir["blocked_node_id"] or ""),
+            "statement_preview": " ".join(str(ir["formal_statement_md"] or "").split())[:180],
+        }
+        for ir in conn.execute(
+            """
+            SELECT gap_id, blocked_node_id, formal_statement_md
+            FROM open_lemma_gaps
+            WHERE question_id = ? AND status = 'OPEN'
+              AND COALESCE(gap_tier, 'LOAD_BEARING') = 'NON_BLOCKING'
+              AND (? = '' OR created_at > ?)
+            ORDER BY created_at DESC LIMIT 6
+            """,
+            (qid, last_conf_cutoff, last_conf_cutoff),
+        ).fetchall()
+    ]
+
+    # v0.4.3-alpha.4：仅把已被在役 L3_VERIFIED 或 L2_FAILURE_RECORD 实质采纳/证伪过的外藏视为“已开采”；
+    # 普通实验观测 Obs-### 随手挂的 MOTIVATING_REF 仅计为 obs_mention_count，绝不把尚未实证的空白矿脉隐藏掉！
+    substantively_tested_ext_set = {
         str(er["target_id"])
-        for er in conn.execute("SELECT DISTINCT target_id FROM epistemic_edges WHERE target_id LIKE 'R%'").fetchall()
+        for er in conn.execute(
+            """
+            SELECT DISTINCT e.target_id
+            FROM epistemic_edges e
+            JOIN internal_research_ledger l ON l.entry_id = e.source_id
+            WHERE e.target_id LIKE 'R%'
+              AND l.question_id = ?
+              AND l.is_active = 1
+              AND l.ledger_type IN ('L3_VERIFIED', 'L2_FAILURE_RECORD')
+            """,
+            (qid,),
+        ).fetchall()
+    }
+    obs_mention_counts: dict[str, int] = {
+        str(mr["target_id"]): int(mr["c"] or 0)
+        for mr in conn.execute(
+            """
+            SELECT e.target_id, COUNT(DISTINCT e.source_id) AS c
+            FROM epistemic_edges e
+            JOIN observations o ON o.obs_id = e.source_id
+            WHERE e.target_id LIKE 'R%' AND o.question_id = ?
+            GROUP BY e.target_id
+            """,
+            (qid,),
+        ).fetchall()
     }
     unused_external_refs = [
-        {"ref_id": str(xr["ref_id"]), "title": str(xr["title"])[:100], "support_scope": str(xr["support_scope"])}
+        {
+            "ref_id": str(xr["ref_id"]),
+            "title": str(xr["title"])[:140],
+            "support_scope": str(xr["support_scope"]),
+            "obs_mention_count": obs_mention_counts.get(str(xr["ref_id"]), 0),
+        }
         for xr in conn.execute(
             "SELECT ref_id, title, support_scope FROM external_literature_cards WHERE question_id = ? OR question_id = 'ALL' ORDER BY ref_id ASC",
             (qid,),
         ).fetchall()
-        if str(xr["ref_id"]) not in cited_ext_set
-    ][:8]
+        if str(xr["ref_id"]) not in substantively_tested_ext_set
+    ][:12]
 
     return {
         "question_id": qid,
@@ -372,13 +446,25 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
             "card2_untested_seeds_and_external_priors": {
                 "untested_holiday_bets": untested_bets[:8],
                 "unexplored_external_cards": unused_external_refs,
+                "recent_open_ideas": recent_open_ideas,
             },
             "card3_convergence_maturity_summary": {
                 "active_spec_revision": active_rev,
                 "core_l3_count": len(core_l3_rows),
+                "full_goal_core_l3_ids": [
+                    str(r["entry_id"])
+                    for r in core_l3_rows
+                    if str(r.get("goal_coverage") or "") == "FULL_GOAL"
+                    and int(r.get("verified_spec_revision") or 0) >= active_rev
+                    and int(r.get("rigor_score") or 0) >= 7
+                ],
                 "superseded_folded_count": superseded_l3_count,
                 "in_flight_core_pipeline_count": in_flight_core_pipeline_count,
                 "official_bench_obs_by_instrument": official_bench_obs_by_instrument,
+                "instrument_tier_note": (
+                    "tier='official' 仅表示本工作区已挂载仪器的院内正式记账档位，"
+                    "不代表存在独立于当前工作区模拟器的外部官方引擎；仪器真实属性请以 question_goal_md 与仪器说明为准。"
+                ),
                 "open_load_bearing_gaps_count": len(open_gaps),
                 "saturation_candidate": saturation_candidate,
                 "streetlight_warning": streetlight_flag,
@@ -459,8 +545,8 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
         }
 
     select_cols = """
-        node_id, branch_id, family_id, generation, branch_kind, companion_session_id,
-        briefing_sealed_at, about_md, topics_json, headline_summary, tree_verified,
+        node_id, branch_id, family_id, generation, branch_kind, COALESCE(is_human_reserve, 0) AS is_human_reserve,
+        companion_session_id, worktree_abs_path, briefing_sealed_at, about_md, topics_json, headline_summary, tree_verified,
         evidence_grade, bound_obs_ids_json
     """
     tip_rows = conn.execute(
@@ -470,12 +556,14 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
         WHERE n.question_id = ?
           AND n.briefing_sealed_at IS NOT NULL
           AND COALESCE(n.is_pruned, 0) = 0
+          AND {_not_revise_leaf_sql('n')}
           AND (? = '' OR n.briefing_sealed_at > ?)
           AND NOT EXISTS (
               SELECT 1 FROM lineage_nodes c
               WHERE c.parent_node_id = n.node_id
                 AND c.briefing_sealed_at IS NOT NULL
                 AND COALESCE(c.is_pruned, 0) = 0
+                AND {_not_revise_leaf_sql('c')}
           )
         ORDER BY n.family_id, n.briefing_sealed_at DESC, n.node_id
         """,
@@ -489,24 +577,27 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
             continue
         nid = str(row["node_id"])
         live_child = conn.execute(
-            """
-            SELECT node_id, generation FROM lineage_nodes
-            WHERE parent_node_id = ? AND node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
-            ORDER BY generation DESC LIMIT 1
+            f"""
+            SELECT lc.node_id, lc.generation FROM lineage_nodes lc
+            WHERE lc.parent_node_id = ?
+              AND lc.node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
+              AND {_not_revise_leaf_sql('lc')}
+            ORDER BY lc.generation DESC LIMIT 1
             """,
             (nid,),
         ).fetchone()
         selected[nid] = (row, bool(live_child), int(live_child["generation"]) if live_child else None)
 
     in_flight_rows = conn.execute(
-        """
-        SELECT node_id, parent_node_id, family_id, generation
-        FROM lineage_nodes
-        WHERE question_id = ?
-          AND node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
-          AND control_state NOT IN ('HIBERNATED', 'DRAIN_AFTER_TURN')
-          AND COALESCE(is_pruned, 0) = 0
-          AND parent_node_id IS NOT NULL
+        f"""
+        SELECT n.node_id, n.parent_node_id, n.family_id, n.generation
+        FROM lineage_nodes n
+        WHERE n.question_id = ?
+          AND n.node_status IN ('EXPLORING', 'ACTIVE_REVISING', 'AWAITING_TRIAGE')
+          AND n.control_state NOT IN ('HIBERNATED', 'DRAIN_AFTER_TURN')
+          AND COALESCE(n.is_pruned, 0) = 0
+          AND n.parent_node_id IS NOT NULL
+          AND {_not_revise_leaf_sql('n')}
         """,
         (qid,),
     ).fetchall()
@@ -520,8 +611,11 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
         parent = conn.execute(
             f"""
             SELECT {select_cols}
-            FROM lineage_nodes
-            WHERE node_id = ? AND briefing_sealed_at IS NOT NULL AND COALESCE(is_pruned, 0) = 0
+            FROM lineage_nodes p
+            WHERE p.node_id = ?
+              AND p.briefing_sealed_at IS NOT NULL
+              AND COALESCE(p.is_pruned, 0) = 0
+              AND {_not_revise_leaf_sql('p')}
             """,
             (pid,),
         ).fetchone()
@@ -537,16 +631,34 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
     for anc in all_elected_ancestors & elected_ids:
         selected.pop(anc, None)
 
+    fam_meta_map: dict[str, dict[str, Any]] = {}
+    for fm in conn.execute(
+        "SELECT family_id, donor_family_ids_json, borrowed_slot_from FROM method_families WHERE question_id = ?",
+        (qid,),
+    ).fetchall():
+        fam_meta_map[str(fm["family_id"])] = {
+            "donor_family_ids": _loads_list(fm["donor_family_ids_json"]) if "donor_family_ids_json" in fm.keys() else [],
+            "borrowed_slot_from": str(fm["borrowed_slot_from"] or "").strip() or None if "borrowed_slot_from" in fm.keys() else None,
+        }
+
     participants: list[dict[str, Any]] = []
     for nid, (sealed, is_slow, in_flight_gen) in selected.items():
+        fid_s = str(sealed["family_id"] or "")
+        fm_extra = fam_meta_map.get(fid_s, {})
+        bkind = str(sealed["branch_kind"] or "PURE").upper()
+        is_hr = bool(int(sealed["is_human_reserve"] or 0)) or bkind == "HUMAN_SEEDED"
         participants.append(
             {
                 "branch_id": str(sealed["branch_id"]),
                 "node_id": nid,
-                "family_id": str(sealed["family_id"] or ""),
+                "family_id": fid_s,
                 "generation": int(sealed["generation"] or 1),
-                "branch_kind": str(sealed["branch_kind"] or "PURE"),
+                "branch_kind": bkind,
+                "is_human_reserve": is_hr,
+                "donor_family_ids": list(fm_extra.get("donor_family_ids") or []),
+                "borrowed_slot_from": fm_extra.get("borrowed_slot_from"),
                 "companion_session_id": str(sealed["companion_session_id"] or f"gw-comp-{nid}"),
+                "worktree_abs_path": str(sealed["worktree_abs_path"] or ""),
                 "about_md": str(sealed["about_md"] or ""),
                 "topics": _loads_list(sealed["topics_json"]),
                 "headline_summary": str(sealed["headline_summary"] or ""),
@@ -566,199 +678,8 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
     return participants
 
 
-def _node_core_l3_ids(conn: sqlite3.Connection, question_id: str) -> dict[str, list[str]]:
-    rows = conn.execute(
-        """
-        SELECT author_node_id, entry_id FROM internal_research_ledger
-        WHERE question_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1
-          AND COALESCE(entry_tier, 'CORE') = 'CORE' AND superseded_by_entry_id IS NULL
-        ORDER BY created_at ASC
-        """,
-        (question_id,),
-    ).fetchall()
-    out: dict[str, list[str]] = {}
-    for r in rows:
-        nid = str(r["author_node_id"] or "")
-        if nid:
-            out.setdefault(nid, []).append(str(r["entry_id"]))
-    return out
-
-
-def compact_conference_participants(
-    conn: sqlite3.Connection,
-    question_id: str,
-    participants: list[Any],
-) -> list[dict[str, Any]]:
-    """参会代表席极简视图：仅保留核心标识、徽章、短摘要与主题标签。"""
-    core_map = _node_core_l3_ids(conn, question_id)
-    compact: list[dict[str, Any]] = []
-    for p in participants:
-        if not isinstance(p, dict):
-            continue
-        nid = str(p.get("node_id") or "").strip()
-        if not nid:
-            continue
-        row = conn.execute(
-            """
-            SELECT node_id, branch_id, family_id, generation, about_md, topics_json, headline_summary, tree_verified
-            FROM lineage_nodes WHERE node_id = ?
-            """,
-            (nid,),
-        ).fetchone()
-        if row is None:
-            continue
-        l3_ids = core_map.get(nid) or []
-        if l3_ids:
-            badge = f"[🏆 CORE {', '.join(l3_ids[:3])}]"
-        elif int(row["tree_verified"] or 0) == 1:
-            badge = "[✅ Tree-Verified]"
-        elif str(row["headline_summary"] or "").strip():
-            badge = f"[📌 {' '.join(str(row['headline_summary']).split())[:36]}]"
-        elif bool(p.get("slow_branch_snapshot")):
-            badge = "[🐢 Slow-Branch Snapshot]"
-        else:
-            badge = "[📦 SEALED]"
-        compact.append(
-            {
-                "node_id": nid,
-                "branch_id": str(row["branch_id"] or p.get("branch_id") or ""),
-                "family_id": str(row["family_id"] or ""),
-                "generation": int(row["generation"] or 1),
-                "badge": badge,
-                "about_md": " ".join(str(row["about_md"] or "").split())[:96],
-                "topics": _loads_list(row["topics_json"])[:3],
-            }
-        )
-    return compact
-
-
-def compact_hard_ledger(ledger: dict[str, Any], *, max_bytes: int = 3800) -> dict[str, Any]:
-    """把硬账本压缩为极简三卡（剔除重复键与冗长正文，严格受控在预算内）。"""
-    cards = ledger.get("three_cards") or {}
-    card1 = cards.get("card1_tree_evolution_and_signatures") or {}
-    card2 = cards.get("card2_untested_seeds_and_external_priors") or {}
-    families = []
-    for f in card1.get("families") or []:
-        families.append(
-            {
-                "family_id": f.get("family_id"),
-                "family_status": f.get("family_status"),
-                "status_label": f.get("status_label"),
-                "mechanism_signature": " ".join(str(f.get("mechanism_signature") or "").split())[:90],
-                "orthogonal_contrast": " ".join(str(f.get("orthogonal_contrast") or "").split())[:72],
-                "pinned_axioms": [str(x)[:48] for x in (f.get("pinned_axioms") or [])[:2]],
-                "slot_quota": f.get("slot_quota"),
-                "in_flight_shovels": f.get("in_flight_shovels"),
-                "open_frontier_leads_count": f.get("open_frontier_leads_count"),
-                "core_l3_count": f.get("core_l3_count"),
-                "l2_count": f.get("l2_count"),
-            }
-        )
-    bets = [
-        {
-            "node_id": b.get("node_id"),
-            "family_id": b.get("family_id"),
-            "hypothesis_preview": " ".join(str(b.get("hypothesis_preview") or "").split())[:80],
-        }
-        for b in (card2.get("untested_holiday_bets") or [])[:4]
-    ]
-    ext_cards = [
-        {
-            "ref_id": x.get("ref_id"),
-            "title": " ".join(str(x.get("title") or "").split())[:60],
-            "support_scope": x.get("support_scope"),
-        }
-        for x in (card2.get("unexplored_external_cards") or [])[:4]
-    ]
-    compact = {
-        "question_id": ledger.get("question_id"),
-        "active_spec_revision": ledger.get("active_spec_revision"),
-        "max_active_branches": ledger.get("max_active_branches"),
-        "free_maneuver_slots": ledger.get("free_maneuver_slots"),
-        "completed_nodes_since_last_l3": ledger.get("completed_nodes_since_last_l3"),
-        "three_cards": {
-            "card1_tree_evolution_and_signatures": {
-                "max_slots": card1.get("max_slots"),
-                "allocated_slots": card1.get("allocated_slots"),
-                "free_slots": card1.get("free_slots"),
-                "families": families,
-                "discriminator_direct_evals": (card1.get("discriminator_direct_evals") or [])[:2],
-            },
-            "card2_untested_seeds_and_external_priors": {
-                "untested_holiday_bets": bets,
-                "unexplored_external_cards": ext_cards,
-            },
-            "card3_convergence_maturity_summary": (cards.get("card3_convergence_maturity_summary") or {}),
-        },
-        "increment_and_saturation_signals": ledger.get("increment_and_saturation_signals"),
-    }
-    if len(json.dumps(compact, ensure_ascii=False).encode("utf-8")) > max_bytes:
-        for f in families:
-            f["orthogonal_contrast"] = ""
-            f["pinned_axioms"] = []
-            f["mechanism_signature"] = str(f.get("mechanism_signature") or "")[:54]
-        compact["three_cards"]["card1_tree_evolution_and_signatures"]["discriminator_direct_evals"] = []
-        compact["three_cards"]["card2_untested_seeds_and_external_priors"] = {
-            "untested_holiday_bets": bets[:2],
-            "unexplored_external_cards": ext_cards[:2],
-        }
-    return compact
-
-
-def fit_conference_first_screen(
-    hard_ledger: dict[str, Any],
-    conference_meta: dict[str, Any],
-    participants_compact: list[dict[str, Any]],
-    *,
-    budget_bytes: int = 5900,
-) -> int:
-    """渐进压缩主席置顶首屏（hard_ledger + conference_meta + participants_compact），严格保证 < 6KB。"""
-    def _measure() -> int:
-        payload = {
-            "hard_ledger": hard_ledger,
-            "conference_meta": conference_meta,
-            "participants_compact": participants_compact,
-        }
-        return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-
-    size = _measure()
-    if size <= budget_bytes:
-        return size
-
-    # 1 级：精简非关键议程与辅助展示
-    cards = hard_ledger.get("three_cards") or {}
-    c1 = cards.get("card1_tree_evolution_and_signatures") or {}
-    c2 = cards.get("card2_untested_seeds_and_external_priors") or {}
-    c1["discriminator_direct_evals"] = []
-    for f in c1.get("families") or []:
-        f["orthogonal_contrast"] = ""
-        f["pinned_axioms"] = []
-        f["mechanism_signature"] = str(f.get("mechanism_signature") or "")[:48]
-    c2["untested_holiday_bets"] = (c2.get("untested_holiday_bets") or [])[:2]
-    c2["unexplored_external_cards"] = (c2.get("unexplored_external_cards") or [])[:2]
-    for p in participants_compact:
-        p["about_md"] = str(p.get("about_md") or "")[:48]
-        p["topics"] = (p.get("topics") or [])[:2]
-    if isinstance(conference_meta.get("agenda"), dict) and "questions" in conference_meta["agenda"]:
-        conference_meta["agenda"] = {
-            k: v for k, v in conference_meta["agenda"].items() if k != "questions"
-        }
-    conference_meta["minutes_md"] = str(conference_meta.get("minutes_md") or "")[:240]
-    conference_meta["communique_public_md"] = str(conference_meta.get("communique_public_md") or "")[:240]
-    size = _measure()
-    if size <= budget_bytes:
-        return size
-
-    # 2 级：多树高压兜底（保留每棵树 ID/状态/槽位/L3 计数与每位代表 ID/徽章，绝不超预算）
-    c2["untested_holiday_bets"] = []
-    c2["unexplored_external_cards"] = []
-    for f in c1.get("families") or []:
-        f["mechanism_signature"] = str(f.get("mechanism_signature") or "")[:28]
-    for p in participants_compact:
-        p["about_md"] = str(p.get("about_md") or "")[:24]
-        p["topics"] = []
-    conference_meta["human_agenda_md"] = str(conference_meta.get("human_agenda_md") or "")[:160]
-    conference_meta["human_review_notes_md"] = str(conference_meta.get("human_review_notes_md") or "")[:160]
-    conference_meta["minutes_md"] = str(conference_meta.get("minutes_md") or "")[:120]
-    conference_meta["communique_public_md"] = str(conference_meta.get("communique_public_md") or "")[:120]
-    return _measure()
+from .wave_board_reader import (  # noqa: E402, F401
+    compact_conference_participants,
+    compact_hard_ledger,
+    fit_conference_first_screen,
+)

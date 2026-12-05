@@ -10,16 +10,14 @@ import { AgentSessionHost, resolveAuthoritativeModelBinding } from './agent_sess
 import { disposeNodeCompanion, driveExplorerCompanionPair } from './pair_lifecycle.js'
 import { WorkspaceInstanceLock } from './runtime/instance_lock.js'
 import { WorkerSlotAllocator } from './runtime/worker_slots.js'
-import {
-  RuntimeEffectsConsumer, deliverBranchNote, runArchiveMapRefresh,
-} from './runtime/effects_consumer.js'
+import { RuntimeEffectsConsumer, deliverBranchNote, runArchiveMapRefresh } from './runtime/effects_consumer.js'
 import { HumanTakeoverCoordinator } from './sessions/human_takeover.js'
 import { GovernanceItemCircuitBreaker, selectDispatchableExplorers } from './orchestrator/circuit_breaker.js'
 import { assertValidBlindSandboxResult, buildDispatchRuntimePort } from './orchestrator/runtime_port.js'
 import { WaveConferenceRunner } from './orchestrator/wave_conference_runner.js'
 import { dispatchStage1Step } from './orchestrator/dispatch_stage1.js'
 import { dispatchPendingHandoffRecoveries, dispatchStage2Step, runBlindReviewWithSandbox } from './orchestrator/dispatch_stage2.js'
-import { configureClockThresholds } from './clock_and_turn_gap.js'
+import { configureClockThresholds, getClockThresholds } from './clock_and_turn_gap.js'
 import { dispatchStage3Step } from './orchestrator/dispatch_stage3.js'
 
 export { GovernanceItemCircuitBreaker, selectDispatchableExplorers }
@@ -56,7 +54,11 @@ export class GreatwallOrchestrator {
 
     const wsDataRoot = path.dirname(resolveTelemetryFilePath({ dataDir, workspaceRoot: this.workspaceRoot }))
     this.instanceLock = new WorkspaceInstanceLock(path.join(wsDataRoot, 'host.lock'))
-    this.slotAllocator = new WorkerSlotAllocator(Number(orchCfg.max_concurrent_workers || 6), 1)
+    this.slotAllocator = new WorkerSlotAllocator(
+      Number(orchCfg.max_concurrent_workers || 6),
+      Number(orchCfg.human_priority_reserved_slots ?? 1),
+      Number(orchCfg.max_revise_per_family ?? 1),
+    )
     this.humanTakeover = new HumanTakeoverCoordinator({ ctx, bridge, workspaceRoot: this.workspaceRoot, telemetry: this.telemetry })
     this.host = new AgentSessionHost({
       ctx, bridge, workspaceRoot: this.workspaceRoot, rolePrompts: this.rolePrompts,
@@ -176,6 +178,12 @@ export class GreatwallOrchestrator {
   runBlindReview(rev, sig) { return runBlindReviewWithSandbox(this.createDispatchRuntimePort(), rev, sig) }
   advanceWaveConference(conf, sig) { return new WaveConferenceRunner(this.createDispatchRuntimePort()).advanceConference(conf, sig) }
   getContextHolidayPct() { return this.host.contextHolidayPct }
+  getContextHandoffPct() { return getClockThresholds().handoffPct }
+  getWaveCompanionContextGuardPct() {
+    const raw = Number(this.runtimeConfig?.wave_companion_context_guard_pct)
+    return Number.isFinite(raw) && raw > 0.3 && raw < 0.98 ? raw : 0.78
+  }
+  getSessionContextPct(sid) { return this.host.getSessionContextPct(sid) }
   setSessionReadonly(sid, flag, phase) { this.host.setSessionReadonly(sid, flag, phase) }
   archiveSession(sid) { return this.host?.archiveSession?.(sid) }
   control(method, params = {}, opts = {}) { return this.bridge.control(method, params, opts) }
@@ -188,19 +196,15 @@ export class GreatwallOrchestrator {
   continueAliveAgent(sid, promptText, opts) { return this.host.continueAliveAgent(sid, promptText, opts) }
   assertValidBlindSandbox(staged, reviewId) { return assertValidBlindSandboxResult(staged, reviewId, this.workspaceRoot, this.telemetry) }
 
-  setChiefNotifyHandler(fn) {
-    this._onChiefNotify = typeof fn === 'function' ? fn : null
-  }
-
+  setChiefNotifyHandler(fn) { this._onChiefNotify = typeof fn === 'function' ? fn : null }
   getAvailableBriefSlots(snap, maxConcurrentWorkers = null) {
     const effCap = Math.max(1, Number(maxConcurrentWorkers || snap?.slot_cap || this.slotAllocator.maxWorkers))
     const runningBriefings = [...this._runningGov.keys()].filter((k) => k.startsWith('brief:')).length
     const readyWaitingCount = (snap.explorers_ready_to_run || [])
-      .filter((n) => n.slot_tier !== 'human_reserve' && !this._runningExplorers.has(n.node_id)).length
+      .filter((n) => n.slot_tier !== 'human_reserve' && n.slot_tier !== 'revise_short' && !this._runningExplorers.has(n.node_id)).length
     const free = snap.operator_plane ? snap.slot_utilization.free_slots : effCap - this._runningExplorers.size
     return Math.max(0, free - runningBriefings - readyWaitingCount)
   }
-
   getLiveCompanion(nodeId) {
     if (!nodeId) return null
     const handle = this._nodeCompanionSessions.get(nodeId)
@@ -208,10 +212,7 @@ export class GreatwallOrchestrator {
     this._nodeCompanionSessions.delete(nodeId)
     return null
   }
-
-  setLiveCompanion(nodeId, handle) {
-    if (nodeId && handle) this._nodeCompanionSessions.set(nodeId, handle)
-  }
+  setLiveCompanion(nodeId, handle) { if (nodeId && handle) this._nodeCompanionSessions.set(nodeId, handle) }
 
   async disposeCompanion(nodeId, status = 'completed') {
     if (!nodeId) return
@@ -403,7 +404,7 @@ export class GreatwallOrchestrator {
       pausedNodeIds.push(nid)
       if (!this._runningExplorers.has(nid)) {
         await this.bridge.control('control_plane/mark_node_yielded', {
-          workspace_root: this.workspaceRoot, node_id: nid, yield_reason: 'GLOBAL_PAUSE_QUEUED_NODE',
+          workspace_root: this.workspaceRoot, node_id: nid, details: { reason: 'GLOBAL_PAUSE_QUEUED_NODE' },
         }).catch(() => {})
       }
     }
@@ -778,7 +779,13 @@ export class GreatwallOrchestrator {
         await this._reconcileOrphanRuntimeSlots(snap)
       }
       this._projectPausedAll = Boolean(snap.project_paused_all)
-      if (snap.operator_plane && snap.slot_cap) this.slotAllocator.setMaxWorkers(snap.slot_cap)
+      if (snap.operator_plane) {
+        this.slotAllocator.setLimits({
+          maxWorkers: snap.slot_cap || null,
+          humanReserveSlots: snap.human_reserve_slots ?? null,
+          maxRevisePerFamily: snap.max_revise_per_family ?? null,
+        })
+      }
       if (Array.isArray(snap.shared_inputs_rel_paths)) this.host.sharedInputPaths = snap.shared_inputs_rel_paths
       if (snap.stage === 'CLOSED_VERIFIED' || snap?.closure_state?.status === 'CLOSED_VERIFIED' || this._stage3Done) {
         this.telemetry.setOrchestratorState('idle', 'CLOSED_VERIFIED')
@@ -823,32 +830,20 @@ export class GreatwallOrchestrator {
       if (s2.continueImmediate) continue
 
       const hasCoolingGov = [...this._govCooldownUntil.values()].some((until) => until > Date.now())
-      const activeConfs = Array.isArray(snap.active_wave_conferences)
-        ? snap.active_wave_conferences
-        : (Array.isArray(snap.active_conferences) ? snap.active_conferences : [])
-      const hasPendingHumanWait =
-        Boolean(snap.project_paused_all) ||
-        (snap.pending_proposals || []).length > 0 ||
-        (snap.active_arrangements || []).some((a) => a.ends_on_kind !== 'MANUAL') ||
-        (snap.pending_effects_count || 0) > 0 ||
-        (snap.operation_receipts || []).some((op) => op.status === 'DRAINING') ||
-        (snap.operator_slot_ledger?.draining?.length || 0) > 0 ||
-        (snap.operator_slot_ledger?.hibernated_or_human?.length || 0) > 0 ||
-        (snap.human_paused_nodes || []).length > 0 ||
-        activeConfs.some((c) => String(c?.status || '') === 'PENDING_HUMAN_APPROVAL')
-
+      const activeConfs = Array.isArray(snap.active_wave_conferences) ? snap.active_wave_conferences : (Array.isArray(snap.active_conferences) ? snap.active_conferences : [])
+      const hasPendingHumanWait = Boolean(snap.project_paused_all)
+        || (snap.pending_proposals || []).length > 0
+        || (snap.active_arrangements || []).some((a) => a.ends_on_kind !== 'MANUAL')
+        || (snap.pending_effects_count || 0) > 0
+        || (snap.operation_receipts || []).some((op) => op.status === 'DRAINING')
+        || (snap.operator_slot_ledger?.draining?.length || 0) > 0
+        || (snap.operator_slot_ledger?.hibernated_or_human?.length || 0) > 0
+        || (snap.human_paused_nodes || []).length > 0
+        || activeConfs.some((c) => String(c?.status || '') === 'PENDING_HUMAN_APPROVAL')
       if (!dispatchedSomething && this._runningExplorers.size === 0 && this._runningGov.size === 0 && !hasCoolingGov) {
-        if (hasPendingHumanWait) {
-          idleStreak = 0
-          await this._waitWakeOrTimeout(1000)
-          continue
-        }
-        idleStreak += 1
-        if (idleStreak >= 3) break
-      } else {
-        idleStreak = 0
-      }
-
+        if (hasPendingHumanWait) { idleStreak = 0; await this._waitWakeOrTimeout(1000); continue }
+        if (++idleStreak >= 3) break
+      } else { idleStreak = 0 }
       await this._waitWakeOrTimeout(250)
     }
   }

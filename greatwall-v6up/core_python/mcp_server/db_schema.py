@@ -147,6 +147,7 @@ def resolve_storage_paths(workspace_root: str = "", *, create_dirs: bool = True)
     ruling_revisions_dir = data_dir / "ruling_revisions"
     frozen_deliveries_dir = data_dir / "frozen_deliveries"
     library_capsules_dir = data_dir / "library_capsules"
+    conference_sandboxes_dir = data_dir / "conference_sandboxes"
 
     if create_dirs:
         for d in (
@@ -161,6 +162,7 @@ def resolve_storage_paths(workspace_root: str = "", *, create_dirs: bool = True)
             ruling_revisions_dir,
             frozen_deliveries_dir,
             library_capsules_dir,
+            conference_sandboxes_dir,
         ):
             d.mkdir(parents=True, exist_ok=True)
 
@@ -178,6 +180,7 @@ def resolve_storage_paths(workspace_root: str = "", *, create_dirs: bool = True)
         "ruling_revisions_dir": ruling_revisions_dir,
         "frozen_deliveries_dir": frozen_deliveries_dir,
         "library_capsules_dir": library_capsules_dir,
+        "conference_sandboxes_dir": conference_sandboxes_dir,
     }
 
 

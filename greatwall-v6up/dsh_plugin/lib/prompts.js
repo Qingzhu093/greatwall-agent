@@ -71,10 +71,9 @@ export function resolvePlatformShellTool(platform = process.platform) {
  * 平台感知的 8 角色原生 DSH 工具允许清单：
  * - `explorer` / `works_engineer`: 读写 fs + search + 平台 Shell
  * - `library_verifier`: 只读 submission/ + 受限可写 reviewer_scratch/ + 平台 Shell
- * - `lineage_companion` / `gw_chief`: 只读 fs + search
+ * - `lineage_companion` / `gw_chief` / `conference_chair`: 只读 fs + search（零写、零 Shell）
  * - `external_surveyor`: 仅 web_search / web_fetch（唯一联网，零本地 fs 防院内泄露）
- * - `library_chronicler`: `[]`（物理 0 原生工具；MCP 侧授权 get_chronicler_snapshot 与 publish_archive_map 等馆藏窄工具）
- * - `conference_chair`: `[]`（物理 0 原生工具）
+ * - `library_chronicler`: `[]`（物理 0 原生工具；MCP 侧授权 get_chronicler_snapshot 与 publish_topic_survey 等馆藏窄工具）
  */
 export function resolvePlatformAllowedTools(role, platform = process.platform) {
   const shell = resolvePlatformShellTool(platform)
@@ -86,11 +85,11 @@ export function resolvePlatformAllowedTools(role, platform = process.platform) {
       return ['read', 'write', 'edit', 'glob', 'grep', shell]
     case 'lineage_companion':
     case 'gw_chief':
+    case 'conference_chair':
       return ['read', 'glob', 'grep']
     case 'external_surveyor':
       return ['web_search', 'web_fetch']
     case 'library_chronicler':
-    case 'conference_chair':
     default:
       return []
   }

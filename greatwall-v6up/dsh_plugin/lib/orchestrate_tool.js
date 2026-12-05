@@ -28,6 +28,11 @@ export const ORCHESTRATE_TOOL_SCHEMA = Object.freeze({
     goal_md: { type: 'string', description: 'goal_and_completion_md 兼容字段' },
     subquestions: { type: 'array', items: { type: 'string' }, description: '必答子题列表，如 ["Q1","Q2"]' },
     required_questions: { type: 'array', items: { type: 'string' }, description: 'subquestions 兼容字段' },
+    question_goals_by_id: {
+      type: 'object',
+      additionalProperties: { type: 'string' },
+      description: '可选：各子题独立完成判据映射（如 {"Q1":"...","Q2":"..."}），覆盖总目标并精确注入各子题 question_goal_md',
+    },
     question_order: { type: 'array', items: { type: 'string' }, description: '可选：跨题推进顺序' },
     initial_instruments: {
       type: 'array',
@@ -78,7 +83,9 @@ export const ORCHESTRATE_TOOL_SCHEMA = Object.freeze({
     delivery_spec_md: { type: 'string', description: '可选：最终交付规范' },
     shared_inputs_rel_paths: { type: 'array', items: { type: 'string' }, description: '可选：公开输入相对路径' },
     autonomy_mode: { type: 'string', enum: ['AUTOPILOT', 'WAVE_CONFIRM'], description: '可选：自主档位（默认 AUTOPILOT 自动签发研讨会公报适合长期无人值守，也可切为 WAVE_CONFIRM 逐波人工签字）' },
-    max_concurrent_workers: { type: 'integer', description: '可选：并发探索者普通槽位数（仅 start 时生效；默认 6，硬上限 10，不含 +1 人类保留槽；留空自动沿用默认 6）' },
+    max_concurrent_workers: { type: 'integer', description: '可选：并发探索者普通主线槽位数（仅 start 时生效；默认 6，硬上限 10，不含人类保留槽与退修短槽）' },
+    max_revise_per_family: { type: 'integer', description: '可选：每棵活跃学派树并发按需退修短槽上限（0–5，默认 1；独立短槽桶，不挤占主线槽）' },
+    human_reserve_slots: { type: 'integer', description: '可选：总预备队保留槽配额（默认 1；独立保留桶，保障人类新开支线或人工介入即时启动）' },
   },
   required: ['action', 'workspace_root'],
 })

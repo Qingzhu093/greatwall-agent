@@ -139,7 +139,7 @@ export async function runBlindReviewWithSandbox(port, rev, sig, reviewFp = '') {
         shortTransaction: true,
         signal: sig,
         taskContextText: `### Stage 1 编辑部价值横评（零沙箱 · 零原生工具 · 纯 MCP 分页）\n- review_id: \`${reviewId}\` | question_id: \`${rev.question_id || ''}\``,
-        prompt: `请执行审稿单 ${reviewId} (${rev.question_id}) 的 Stage 1 编辑部价值横评：先调 get_triage_manuscript_and_peers(review_id="${reviewId}")（若 paper_has_more=true 请按 next_paper_offset 翻页读全；如需翻阅完整/历史馆藏轻索引或精读条目请调 get_library_overview / get_library_entry）。严守 Assume-True 价值假设、原题因果相关性与反先例级联，调 submit_stage1_triage_decision 锁定 PASS_TO_VERIFY（指定 CORE_L3 或 TREE_VERIFIED 及 1–3 条 claims_to_verify）或 REJECT_DUPLICATE / REJECT_LOW_VALUE 轻结案，调用后本会话立即结束。`,
+        prompt: `请执行审稿单 ${reviewId} (${rev.question_id}) 的 Stage 1 编辑部价值横评：先调 get_triage_manuscript_and_peers(review_id="${reviewId}")（若 paper_has_more=true 请按 next_paper_offset 翻页读全；同时审阅内置的 peer_core_l3_catalog / peer_l2_catalog / peer_surveys，如需展开旧版或精读条目请调 get_library_overview / get_library_entry）。请严格区分 Assume-True 技术假设（不猜代码有 bug）与编辑部科学价值把关（即便全部数字为真，自我套娃审计、换词复述已知/综述既定事实、无新机制的边角微调也必须果断 REJECT_LOW_VALUE / REJECT_DUPLICATE，严禁将 TREE_VERIFIED 当垃圾免拒通道！），调 submit_stage1_triage_decision 锁定裁决并结束本回合。`,
       })
     } finally {
       await port.evaluateBreakerAfterTask('library_verifier', items, buildReviewItemFingerprints).catch(() => {})
@@ -164,7 +164,7 @@ export async function runBlindReviewWithSandbox(port, rev, sig, reviewFp = '') {
       shortTransaction: true,
       signal: sig,
       taskContextText: `### Stage 2 独立空白真双盲沙箱目录（作者/学派/源树与 Stage 1 评分分档已物理盲化；允许只读查脱敏已发表馆藏与工具手册）\n- sandbox_abs_path: \`${sandboxPath}\``,
-      prompt: `请对审稿单 ${reviewId} (${rev.question_id}) 执行 Stage 2 盲化定向红队沙箱验真：先调 get_blind_verify_sandbox(review_id="${reviewId}")，对照 claims_to_verify（退修重投请重点核对 previous_revision_requests 与 submission/INCREMENTAL_DIFF.md；如稿件引用了已发表 L3/L2/R### 前置定理，可调 get_library_overview / get_library_entry 只读核查其脱敏轻索引与成立域是否被越界滥用）在双区沙箱独立复验后，调 submit_stage2_verify_verdict 提交四态实证裁决（VERIFIED_FULL | VERIFIED_NARROWED | NEEDS_CRITICAL_FIX [1–3条硬伤] | REFUTED [必填 salvage_assessment_md，有局部严密定理先调 propose_salvaged_lemma]）。`,
+      prompt: `请对审稿单 ${reviewId} (${rev.question_id}) 执行 Stage 2 盲化定向红队沙箱验真：先调 get_blind_verify_sandbox(review_id="${reviewId}")，对照 claims_to_verify（退修重投请重点核对 previous_revision_requests 与 submission/INCREMENTAL_DIFF.md；如稿件引用了已发表 L3/L2/R### 前置定理，可调 get_library_overview / get_library_entry 只读核查其脱敏轻索引与成立域是否被越界滥用）在双区沙箱独立复验后，调 submit_stage2_verify_verdict 提交四态实证裁决（VERIFIED_FULL | VERIFIED_NARROWED | NEEDS_CRITICAL_FIX [1–3条硬伤] | REFUTED [必填 salvage_assessment_md；若废稿含独立严密的局部引理，请先调 propose_salvaged_lemma(source_review_id="${reviewId}", ...) 另建新审稿单，绝勿猜测作者节点 ID]）。`,
     })
   } finally {
     await port.control('control_plane/cleanup_blind_sandbox', {
@@ -269,7 +269,7 @@ export async function dispatchStage2Step(port, snap, sig, maxConcurrentWorkers =
     if (port.isBreakerOpen(csKey, csFp) || typeof port.control !== 'function') continue
     const dormantFams = allFamilies.filter((f) => String(f?.question_id || '') === String(qid) && String(f?.family_status || 'ACTIVE') === 'ACTIVE')
     const agendaText = dormantFams.length > 0
-      ? `子题 ${qid} 当前所有既有学派树（${dormantFams.map((f) => f.family_id).join(', ')}）均处于休耕状态（活跃槽位为 0），请直入 ADJUDICATING 评估是否恢复既有树槽位（SET_TREE_SLOTS）、开辟新正交树（OPEN_NEW_TREE）或优雅止盈收敛（CONVERGE_SUBPROBLEM）。`
+      ? `子题 ${qid} 当前所有既有学派树（${dormantFams.map((f) => f.family_id).join(', ')}）均处于休耕状态（活跃槽位为 0），请按研讨会流程评估是否恢复既有树槽位（SET_TREE_SLOTS）、开辟新正交树（OPEN_NEW_TREE）或优雅止盈收敛（CONVERGE_SUBPROBLEM）。`
       : `子题 ${qid} 当前尚无活跃学派树，请作为 0 末端冷启动脉冲研讨会直入 ADJUDICATING 开拓首批 2–3 棵正交学派树（OPEN_NEW_TREE）。`
     if (port.launchGovTask(csKey, async () => {
       await port.control('control_plane/open_wave_conference', {
@@ -300,13 +300,14 @@ export async function dispatchStage2Step(port, snap, sig, maxConcurrentWorkers =
     }
   }
 
-  // 6) v0.4.2 脉冲研讨会推进（ROUND_1_OPEN_POSTS -> FREE_DISCUSSION(R2..Rk) -> CHAIR_MODERATION <-> FOLLOWUP_DEBATE -> ADJUDICATING）
+  // 6) v0.4.3-alpha.5 双大区脉冲研讨会推进（学术区 ROUND_1_OPEN_POSTS -> FREE_DISCUSSION -> CHAIR_MODERATION <-> FOLLOWUP_DEBATE -> 算力区 PORTFOLIO_DISCUSSION -> PORTFOLIO_MODERATION <-> PORTFOLIO_FOLLOWUP -> ADJUDICATING）
   const waveFpMap = buildWaveConferenceFingerprints(snap)
   const activeWaves = Array.isArray(snap.active_wave_conferences)
     ? snap.active_wave_conferences
     : (Array.isArray(snap.active_conferences) ? snap.active_conferences : [])
   const runnableWaveStatuses = new Set([
     'ROUND_1_OPEN_POSTS', 'FREE_DISCUSSION', 'ROUND_2_PEER_REPLIES', 'CHAIR_MODERATION', 'FOLLOWUP_DEBATE',
+    'PORTFOLIO_DISCUSSION', 'PORTFOLIO_MODERATION', 'PORTFOLIO_FOLLOWUP',
     'ROUND_1_CRITIQUE', 'ROUND_2_REBUTTAL', 'SURVEY_REFRESHING', 'ADJUDICATING',
   ])
   for (const conf of activeWaves) {

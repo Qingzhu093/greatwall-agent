@@ -16,6 +16,8 @@ export { LONG_RUNNING_MCP_TOOLS } from './prompts.js'
 export const LONG_RUNNING_CONTROL_METHODS = Object.freeze(new Set([
   'control_plane/recover_heavy_jobs',
   'control_plane/operator_finish_node_jobs',
+  'control_plane/stage_blind_sandbox',
+  'control_plane/cleanup_blind_sandbox',
 ]))
 
 function createAbortError(message = 'MCP 请求已取消') {

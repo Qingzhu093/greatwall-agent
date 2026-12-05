@@ -63,6 +63,8 @@ _ARRANGEMENT_SCHEMA = _schema(
         "priority_weight": {"type": "integer"},
         "max_active_branches": {"type": "integer"},
         "max_concurrent_workers": {"type": "integer"},
+        "max_revise_per_family": {"type": "integer"},
+        "human_reserve_slots": {"type": "integer"},
         "autonomy_mode": {"type": "string", "enum": ["AUTOPILOT", "WAVE_CONFIRM"]},
         "dispatch_policy": {"type": "string", "enum": ["NORMAL", "NO_NEW_DISPATCH", "PAUSED_ALL"]},
         "inflight_drain_mode": {"type": "string", "enum": ["FINISH_CURRENT_TURN", "FINISH_CURRENT_HANDOFF", "IMMEDIATE_YIELD"]},

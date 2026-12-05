@@ -25,7 +25,7 @@ from ..db_schema import (
 from ..mcp_core_helpers import core_python_root
 
 _SENSITIVE_COMMENT_RE = re.compile(
-    r"\b(?:branch|node|session|explorer|author)_[a-zA-Z0-9_-]+\b"
+    r"\b(?:branch|node|session|explorer|author|fam|family)_[a-zA-Z0-9_-]+\b"
 )
 
 _PUBLIC_INPUT_DEFAULT_DIRS = (
@@ -551,31 +551,54 @@ def _safe_copy_file(src: str | Path, dst: str | Path) -> str:
     return str(out)
 
 
-def hardlink_or_copy_readonly_tree(
+_REPO_MAX_FILES = 128
+_REPO_MAX_TOTAL_BYTES = 32 * 1024 * 1024
+_REPO_MAX_SINGLE_DATA_BYTES = 2 * 1024 * 1024
+_REPO_MAX_SINGLE_ANY_BYTES = 8 * 1024 * 1024
+_REPO_OMITTABLE_DATA_EXTS = frozenset(
+    {
+        ".log",
+        ".csv",
+        ".tsv",
+        ".json",
+        ".jsonl",
+        ".npy",
+        ".npz",
+        ".pkl",
+        ".pickle",
+        ".pt",
+        ".pth",
+        ".ckpt",
+        ".bin",
+        ".dat",
+        ".h5",
+        ".hdf5",
+        ".parquet",
+        ".arrow",
+        ".feather",
+        ".tar",
+        ".gz",
+        ".zip",
+        ".zst",
+        ".zstd",
+    }
+)
+_REPO_ALWAYS_SKIP_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules"})
+
+
+def copy_tree_clean(
     src_dir: str | Path,
     dst_dir: str | Path,
     *,
+    readonly: bool = False,
     skip_names: frozenset[str] = frozenset(),
 ) -> int:
-    """使用同卷硬链接 `os.link`（跨卷自动回退文件拷贝）将源目录树挂载为 `0o444` 只读抽屉（兼容 fs.realpathSync 沙箱且毫秒级完成）。"""
+    """独立拷贝目录树（彻底废除硬链接，绝不在同卷下反向污染远端不可变原件或活工作树权限）。"""
     src = Path(os.path.realpath(str(src_dir)))
     dst = Path(dst_dir)
     if not src.is_dir():
         return 0
-    default_skip = frozenset(
-        {
-            ".git",
-            "__pycache__",
-            ".venv",
-            "venv",
-            "node_modules",
-            "inputs",
-            ".parent_archive",
-            ".greatwall_donors",
-            ".greatwall_intra_donors",
-            ".greatwall_library",
-        }
-    ) | skip_names
+    default_skip = _REPO_ALWAYS_SKIP_DIRS | frozenset({"inputs"}) | skip_names
     dst.mkdir(parents=True, exist_ok=True)
     count = 0
     for root, dirs, files in os.walk(src):
@@ -588,22 +611,35 @@ def hardlink_or_copy_readonly_tree(
                 continue
             s_fp = Path(root) / fname
             d_fp = out_root / fname
-            if d_fp.exists():
+            _safe_copy_file(s_fp, d_fp)
+            if readonly:
                 try:
-                    os.chmod(d_fp, stat.S_IWRITE | stat.S_IREAD)
-                    d_fp.unlink()
+                    os.chmod(d_fp, 0o444)
                 except OSError:
                     pass
-            try:
-                os.link(s_fp, d_fp)
-            except OSError:
-                shutil.copy2(s_fp, d_fp)
-            try:
-                os.chmod(d_fp, 0o444)
-            except OSError:
-                pass
             count += 1
     return count
+
+
+def list_snapshot_repo_files(snapshot_abs_path: str | Path, *, max_items: int = 48) -> list[str]:
+    """列出节点不可变微仓库中真实入库的文件清单（排除合成 README.md 与省略说明，源码/论文优先于纯数据/日志排序）。"""
+    snap = Path(os.path.realpath(str(snapshot_abs_path or "")))
+    if not snap.is_dir():
+        return []
+    candidates: list[tuple[int, str]] = []
+    for fp in snap.rglob("*"):
+        if not fp.is_file() or "__pycache__" in fp.parts or fp.suffix.lower() == ".pyc":
+            continue
+        rel = fp.relative_to(snap).as_posix()
+        if rel in ("README.md", "OMITTED_LARGE_DATA.md"):
+            continue
+        is_data = 1 if fp.suffix.lower() in _REPO_OMITTABLE_DATA_EXTS else 0
+        candidates.append((is_data, rel))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return [rel for _, rel in candidates[:max_items]]
+
+
+from .worktree_inventory import summarize_worktree_inventory  # noqa: F401, E402
 
 
 def backup_retained_candidate_snapshot(
@@ -613,93 +649,127 @@ def backup_retained_candidate_snapshot(
     worktree_abs_path: str,
     candidate_rel_path: str | None = None,
     review_id: str | None = None,
+    curated_packages: list[str] | None = None,
+    submitted_paper_dirs: list[str] | None = None,
+    repo_readme_md: str | None = None,
 ) -> str:
-    """将分支当前最佳候选、`<worktree>/tools/`、`papers/` 及受控 `runs/` 文本摘要（<=5MB）单次轻量快照至受控快照目录。
+    """将伴随导师自主核定的资产铸造为不可变类 GitHub 节点微仓库快照。
 
-    v0.4 性能优化（根治 B-05）：
-    1. 显式跳过 `.parent_archive` 与各类挂载抽屉，永不跨代套娃膨胀；
-    2. 消除对 `tools/` 与 `papers/` 的重复二次遍历拷贝，支持同卷硬链接极速归档。
+    v0.4.3-alpha.3 第一性原理契约（The Bitter Lesson）：
+    1. 彻底废除系统越俎代庖自动盲扫 tools/*.py 与人类先验 .gitignore 业务黑名单；
+    2. 微仓库收录内容完全遵从：伴随显式选定的 curated_packages + 本次送审论文目录 submitted_paper_dirs + candidate_rel_path；
+    3. 内核仅守两道纯物理底线：① 防 .. 越界与防重复打包官方 inputs/；② 物理防爆优雅省略（超 32MB / 128 文件时保留源码与文档，跳过超量纯数据/日志并自动生成 OMITTED_LARGE_DATA.md）；
+    4. 自动落盘唯一完整 README.md。
     """
     paths = resolve_storage_paths(workspace_root)
+    safe_branch = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(branch_id or "default").strip()) or "default"
     if review_id:
         safe_rev = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(review_id).strip())
-        snap_dir = paths["snapshots_dir"] / branch_id / "reviews" / safe_rev
+        snap_dir = paths["snapshots_dir"] / safe_branch / "reviews" / safe_rev
     else:
-        snap_dir = paths["snapshots_dir"] / branch_id / "retained_candidate"
+        snap_dir = paths["snapshots_dir"] / safe_branch / "retained_candidate"
     if snap_dir.exists():
         _force_remove_tree(snap_dir)
     snap_dir.mkdir(parents=True, exist_ok=True)
 
-    skip_top = frozenset(
-        {
-            ".git",
-            "__pycache__",
-            ".venv",
-            "venv",
-            "node_modules",
-            "inputs",
-            "runs",
-            ".parent_archive",
-            ".greatwall_donors",
-            ".greatwall_intra_donors",
-            ".greatwall_library",
-        }
-    )
-
     wt = Path(os.path.realpath(worktree_abs_path))
+    omitted: list[tuple[str, int, str]] = []
     if wt.is_dir():
-        if candidate_rel_path:
-            src = safe_resolve_in_worktree(worktree_abs_path, candidate_rel_path)
-            if src.is_file():
-                dst = snap_dir / Path(candidate_rel_path)
-                _safe_copy_file(src, dst)
-            for sub_name in ("tools", "papers"):
-                sub_src = wt / sub_name
-                if sub_src.is_dir():
-                    shutil.copytree(
-                        sub_src,
-                        snap_dir / sub_name,
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"),
-                        copy_function=_safe_copy_file,
-                        dirs_exist_ok=True,
-                    )
-        else:
-            for item in wt.iterdir():
-                if item.name in skip_top:
-                    continue
-                dst = snap_dir / item.name
-                if item.is_dir():
-                    shutil.copytree(
-                        item,
-                        dst,
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"),
-                        copy_function=_safe_copy_file,
-                        dirs_exist_ok=True,
-                    )
-                elif item.is_file():
-                    _safe_copy_file(item, dst)
+        explicit_rels: list[str] = []
+        seen_req: set[str] = set()
 
-        runs_src = wt / "runs"
-        if runs_src.is_dir():
-            runs_total = 0
-            for fp in sorted(runs_src.rglob("*")):
-                if not fp.is_file():
-                    continue
-                if fp.suffix.lower() not in _SNAPSHOT_RUNS_TEXT_EXTS:
-                    continue
-                try:
-                    sz = fp.stat().st_size
-                except OSError:
-                    continue
-                if sz > _SNAPSHOT_RUNS_MAX_FILE_BYTES or runs_total + sz > _SNAPSHOT_RUNS_MAX_TOTAL_BYTES:
-                    continue
-                rel_sub = fp.relative_to(runs_src)
-                dst_fp = snap_dir / "runs" / rel_sub
-                try:
-                    _safe_copy_file(fp, dst_fp)
-                    runs_total += sz
-                except OSError:
-                    continue
+        def _push_rel(raw_rel: str | None) -> None:
+            clean = str(raw_rel or "").strip().replace("\\", "/").strip("/")
+            if not clean or clean in seen_req:
+                return
+            parts = Path(clean).parts
+            if ".." in parts or not parts:
+                return
+            # 物理安全底线：官方只读 inputs/ 每个节点开局自带，不重复塞入微仓库
+            if parts[0].lower() == "inputs":
+                return
+            seen_req.add(clean)
+            explicit_rels.append(clean)
+
+        for pdir in submitted_paper_dirs or []:
+            _push_rel(pdir)
+        _push_rel(candidate_rel_path)
+        for p_rel in curated_packages or []:
+            _push_rel(p_rel)
+
+        # 收集候选真实文件列表（源码/文档优先于纯数据/日志，确保防爆省略时永远保留核心代码与正文）
+        collected: dict[str, Path] = {}
+        for clean_rel in explicit_rels:
+            try:
+                src = safe_resolve_in_worktree(worktree_abs_path, clean_rel)
+            except FailClosedError:
+                continue
+            if src.is_file():
+                rel_posix = src.relative_to(wt).as_posix()
+                if rel_posix.split("/", 1)[0].lower() != "inputs" and src.suffix.lower() != ".pyc":
+                    collected[rel_posix] = src
+            elif src.is_dir():
+                for root, dirs, files in os.walk(src):
+                    dirs[:] = [d for d in dirs if d not in _REPO_ALWAYS_SKIP_DIRS and d.lower() != "inputs"]
+                    for fname in sorted(files):
+                        if fname.endswith(".pyc"):
+                            continue
+                        fp = Path(root) / fname
+                        rel_posix = fp.relative_to(wt).as_posix()
+                        collected[rel_posix] = fp
+
+        def _sort_priority(item: tuple[str, Path]) -> tuple[int, int, str]:
+            rel_p, fp = item
+            ext = fp.suffix.lower()
+            is_data = 1 if ext in _REPO_OMITTABLE_DATA_EXTS else 0
+            try:
+                sz = fp.stat().st_size
+            except OSError:
+                sz = 0
+            return (is_data, sz, rel_p)
+
+        total_bytes = 0
+        copied_count = 0
+        for rel_posix, fp in sorted(collected.items(), key=_sort_priority):
+            try:
+                fsize = fp.stat().st_size
+            except OSError:
+                continue
+            ext = fp.suffix.lower()
+            is_omittable_data = ext in _REPO_OMITTABLE_DATA_EXTS
+            if is_omittable_data and fsize > _REPO_MAX_SINGLE_DATA_BYTES:
+                omitted.append((rel_posix, fsize, f"单个纯数据/日志文件超过 {_REPO_MAX_SINGLE_DATA_BYTES // (1024 * 1024)} MB 物理上限"))
+                continue
+            if fsize > _REPO_MAX_SINGLE_ANY_BYTES:
+                omitted.append((rel_posix, fsize, f"单个文件超过 {_REPO_MAX_SINGLE_ANY_BYTES // (1024 * 1024)} MB 物理上限"))
+                continue
+            if copied_count >= _REPO_MAX_FILES:
+                omitted.append((rel_posix, fsize, f"微仓库文件总数达到 {_REPO_MAX_FILES} 物理熔断上限"))
+                continue
+            if total_bytes + fsize > _REPO_MAX_TOTAL_BYTES:
+                omitted.append((rel_posix, fsize, f"微仓库总大小达到 {_REPO_MAX_TOTAL_BYTES // (1024 * 1024)} MB 物理熔断上限"))
+                continue
+            _safe_copy_file(fp, snap_dir / Path(rel_posix))
+            total_bytes += fsize
+            copied_count += 1
+
+    if omitted:
+        om_lines = [
+            "# OMITTED_LARGE_DATA.md（节点微仓库物理防爆省略说明）",
+            "",
+            "以下纯数据/日志或超量文件在节点微仓库 Push 封存时触发物理体量熔断被优雅省略（核心源码、论文与配置已完整保留）：",
+            "",
+        ]
+        for rel_p, sz, reason in omitted[:120]:
+            om_lines.append(f"- `{rel_p}` ({sz:,} B) — {reason}")
+        if len(omitted) > 120:
+            om_lines.append(f"- ... 其余 {len(omitted) - 120} 个超量文件一并省略")
+        (snap_dir / "OMITTED_LARGE_DATA.md").write_text("\n".join(om_lines) + "\n", encoding="utf-8")
+
+    if str(repo_readme_md or "").strip():
+        readme_fp = snap_dir / "README.md"
+        readme_fp.write_text(str(repo_readme_md).rstrip() + "\n", encoding="utf-8")
+
     return str(snap_dir)
 
 

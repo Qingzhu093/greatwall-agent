@@ -166,29 +166,32 @@ export async function deliverBranchNote({ host, bridge, workspaceRoot, runningSe
   if (!queued?.ok) throw new Error(queued?.error || '便签入队失败')
 }
 
-/** `RUN_TOPIC_SURVEY` / `REFRESH_ARCHIVE_MAP`：双路径（按需专题 / 研讨会后汇流）拉起无状态 `library_chronicler` 发布独立专题综述 `SURVEY-###`。 */
+/** `RUN_TOPIC_SURVEY` / `REFRESH_ARCHIVE_MAP`：双路径（按需专题 / 研讨会后自动全景地形图）拉起无状态 `library_chronicler` 发布独立专题综述 `SURVEY-###`。 */
 export async function runArchiveMapRefresh(spawnAndRunAgent, effect, payload = {}, { signal } = {}) {
   const targetId = String(payload.question_id || effect?.target_id || '').trim()
   if (!targetId) throw new Error('RUN_TOPIC_SURVEY 缺少目标子题 target_id')
   const surveyKind = String(payload.survey_kind || (payload.request_id ? 'ON_DEMAND_TOPIC' : 'POST_CONFERENCE_SYNTHESIS')).toUpperCase()
-  const topicSlug = String(payload.topic_slug || 'wave_overview').trim() || 'wave_overview'
+  const topicSlug = String(payload.topic_slug || 'global_landscape').trim() || 'global_landscape'
   const trigger = String(payload.trigger_reason || payload.reason || 'WAVE_ADJUDICATED')
   const confId = String(payload.conference_id || '').trim()
   const reqId = String(payload.request_id || '').trim()
   const focusMd = String(payload.focus_md || '').trim()
   const confArg = confId ? `, conference_id="${confId}"` : ''
   const reqArg = reqId ? `, request_id="${reqId}"` : ''
-  const labelPrefix = surveyKind === 'ON_DEMAND_TOPIC' ? `[按需专题综述:${topicSlug}]` : `[会后汇流综述:${topicSlug}]`
-  const focusHint = focusMd ? `本次按需专题焦点：${focusMd}。` : ''
+  const isOnDemand = surveyKind === 'ON_DEMAND_TOPIC'
+  const labelPrefix = isOnDemand ? `[按需专题综述:${topicSlug}]` : `[会后全景地形图:${topicSlug}]`
+  const writingGuidance = isOnDemand
+    ? `本次为【第二类 · 按需专题综述】（焦点：${focusMd || topicSlug}）。请围绕该具体科学子问题深度对读相关在役 L3 / L2 / 外藏 [R###] 与已有综述，澄清不同推导路径的精确前提边界、等价归约与未闭合缺口；严守纯客观测绘、零路线指令。`
+    : '本次为【第一类 · 研讨会后自动全景地形图】（面向 37%+ 前线探索者的《全域机理地形图与跨学派等价字典》，严禁写成给管理层看的“第 N 波会议汇报/流水账”！不要在开头罗列会议号、帖子数或“L3 从 X 篇涨到 Y 篇”）。请专门写透单篇 L3 目录看不出来的四件事：①【跨学派等价字典】不同学派私有术语/符号实际对应的共同数学量与等价转换关系；②【已锁死可复用积木】哪些常数、定理界、判据与胶囊代码已被严格证实可直接拿来拼装（标注精确条目编号）；③【L2 证伪禁区的精确成立前提】哪些死路仅在特定假设下失效，防止后人误判全局死路；④【距原题完整闭合尚缺的关键拼图】按在役 L3 与未解承重缺口客观标出空白矿脉（含外藏 [R###] 尚未被探索的线索）。严守纯客观测绘、零路线指令。'
   const result = await spawnAndRunAgent({
     role: 'library_chronicler',
     questionId: targetId,
     uiLabel: `${labelPrefix} ${targetId}`,
     shortTransaction: true, archiveOnComplete: true, signal,
-    prompt: `请先调用 get_chronicler_snapshot(question_id="${targetId}"${confArg}) 获取已发布专题综述目录、待办按需请求、本波 Delta、全量无截断紧凑索引与外藏 [R###] 覆盖度矩阵；${focusHint}` +
-      `随后按需调用 read_chronicler_items(question_id="${targetId}", kind="L3"|"L2"|"R"|"SURVEY"|"POSTS", ids=[...]) 分批精读关键条目全文。` +
-      `最后调用 publish_topic_survey(question_id="${targetId}", topic_slug="${topicSlug}", survey_kind="${surveyKind}", title="...", one_line_summary="...", body_md="...", cited_entry_ids=[...]${confArg}${reqArg}, trigger_reason="${trigger}") 发布本篇独立专题综述（倡导 1500–8000 字，宽松熔断 24000 字；同子题允许并存多篇不同专题，互不覆盖；标题与一句话摘要将自动进入图书馆轻索引）：` +
-      '清晰呈现已确立定理/构造底座、跨学派机理对比与 L2 证伪禁区、外藏 [R###] 覆盖度与未探空白矿脉；逐条标注真实条目编号，严守纯客观测绘、零路线指令。',
+    prompt: `请先调用 get_chronicler_snapshot(question_id="${targetId}"${confArg}) 获取已发布专题综述目录、待办按需请求、本波 Delta、全量无截断紧凑索引与外藏 [R###] 覆盖度矩阵；` +
+      `随后按需调用 read_chronicler_items(question_id="${targetId}", kind="L3"|"L2"|"R"|"GAP"|"SURVEY", ids=[...]) 分批精读关键条目全文（如需精读研讨会帖流请调 read_conference_posts）。` +
+      `最后调用 publish_topic_survey(question_id="${targetId}", topic_slug="${topicSlug}", survey_kind="${surveyKind}", title="...", one_line_summary="...", body_md="...", cited_entry_ids=[...]${confArg}${reqArg}, trigger_reason="${trigger}") 发布本篇独立专题综述（倡导 1,500–8,000 字，宽松防爆熔断 24,000 字；不同专题多篇并存互不覆盖，标题与一句话摘要将自动进入图书馆轻索引）：\n` +
+      writingGuidance,
   })
   const published = (result?.turnSignals || []).some(
     ({ toolName, receipt }) => (toolName === 'publish_topic_survey' || toolName === 'publish_archive_map') && receipt?.ok !== false,

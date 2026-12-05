@@ -32,6 +32,31 @@ _TEXT_SANITIZE_EXTS = frozenset(
 )
 _AUTO_OMIT_LARGE_DATA_EXTS = frozenset({".json", ".jsonl", ".csv", ".tsv", ".log", ".out", ".err", ".ndjson", ".npz", ".npy", ".parquet", ".h5", ".hdf5", ".pkl", ".pt", ".pth", ".bin"})
 _SANDBOX_LARGE_DATA_LIMIT_BYTES = 2 * 1024 * 1024
+_FALLBACK_RUNS_MAX_FILES = 200
+
+
+def _hardlink_or_copy_tree_exact(src: Path, dst: Path) -> None:
+    """同沙箱内同卷极速硬链接兼容视图（零重复正则/零重复字节拷贝，跨卷自动回退 copy2）。"""
+    if not src.is_dir():
+        return
+    dst.mkdir(parents=True, exist_ok=True)
+    for root, _dirs, files in os.walk(src):
+        rel_root = Path(root).relative_to(src)
+        out_root = dst / rel_root
+        out_root.mkdir(parents=True, exist_ok=True)
+        for fname in files:
+            s_fp = Path(root) / fname
+            d_fp = out_root / fname
+            if d_fp.exists():
+                try:
+                    os.chmod(d_fp, 0o666)
+                    d_fp.unlink()
+                except OSError:
+                    pass
+            try:
+                os.link(s_fp, d_fp)
+            except OSError:
+                shutil.copy2(s_fp, d_fp)
 
 
 def _copy_sanitized_tree(
@@ -42,15 +67,32 @@ def _copy_sanitized_tree(
     staged_files: list[str],
     omitted_large_data: list[dict[str, Any]] | None = None,
     rel_prefix: str = "",
+    max_files: int | None = None,
+    skip_dirs: frozenset[str] = frozenset(),
 ) -> None:
     if not src.is_dir():
         return
+    copied = 0
     for tf in sorted(src.rglob("*")):
         if not tf.is_file() or "__pycache__" in tf.parts or tf.suffix.lower() == ".pyc":
             continue
         if tf.name.startswith("PUBLISHED_AS_"):
             continue
         rel_sub = tf.relative_to(src)
+        if skip_dirs and any(part in skip_dirs for part in rel_sub.parts[:-1]):
+            continue
+        if max_files is not None and copied >= max_files:
+            if omitted_large_data is not None:
+                rel_key = f"{rel_prefix.rstrip('/')}/{rel_sub.as_posix()}" if rel_prefix else rel_sub.as_posix()
+                omitted_large_data.append(
+                    {
+                        "rel_path": rel_key,
+                        "size_bytes": 0,
+                        "reason": f"exceeds_fallback_runs_file_cap_{max_files}",
+                        "source_location": "保留在源节点归档快照（retained_snapshot_abs_path）同相对路径下",
+                    }
+                )
+            break
         # v0.4.2-alpha.2：沙箱与胶囊 100% 口径一致——超过 2MB 的纯数据/日志文件不硬链接也不打入沙箱（防破盲与膨胀），仅记录位置指引
         try:
             fsize = tf.stat().st_size
@@ -78,6 +120,7 @@ def _copy_sanitized_tree(
         else:
             shutil.copy2(tf, out_fp)
         staged_files.append(out_fp.relative_to(sandbox_root).as_posix())
+        copied += 1
 
 
 def _stage_cited_premises_blind(
@@ -300,7 +343,14 @@ def _stage_parent_baseline_and_diff(
     parent_dst = submission_dir / "parent_baseline_readonly"
     parent_dst.mkdir(parents=True, exist_ok=True)
     if baseline_dir is not None:
-        _copy_sanitized_tree(baseline_dir, parent_dst, sandbox_root=sandbox_dir, staged_files=staged_files)
+        # 严禁将父节点 retained_candidate/runs/ 内成千上万中间跑测碎文件灌入盲审基线（防止拖爆 60s 装填超时）
+        _copy_sanitized_tree(
+            baseline_dir,
+            parent_dst,
+            sandbox_root=sandbox_dir,
+            staged_files=staged_files,
+            skip_dirs=frozenset({"runs", "inputs", ".parent_archive", ".greatwall_donors", ".greatwall_intra_donors", ".greatwall_library"}),
+        )
     else:
         bfp = parent_dst / "baseline_paper.md"
         bfp.write_text(baseline_text, encoding="utf-8")
@@ -480,16 +530,9 @@ def stage_blind_review_sandbox(
                 staged_files.append(dst_art.relative_to(sandbox_dir).as_posix())
         if (src_base / "tools").is_dir():
             _copy_sanitized_tree(src_base / "tools", submission_dir / "appendix" / "tools", sandbox_root=sandbox_dir, staged_files=staged_files)
-            _copy_sanitized_tree(src_base / "tools", sandbox_dir / "tools", sandbox_root=sandbox_dir, staged_files=staged_files)
-        if (src_base / "runs").is_dir() and not (submission_dir / "supporting").exists():
-            _copy_sanitized_tree(
-                src_base / "runs",
-                submission_dir / "supporting" / "runs",
-                sandbox_root=sandbox_dir,
-                staged_files=staged_files,
-                omitted_large_data=omitted_large_data,
-                rel_prefix="supporting/runs",
-            )
+            # 顶层兼容 tools/ 视图直接复用已脱敏的 submission/appendix/tools（同卷零拷贝硬链接）
+            _hardlink_or_copy_tree_exact(submission_dir / "appendix" / "tools", sandbox_dir / "tools")
+        # v0.4.3-alpha.2：废除旧版兜底拷贝根目录 runs/ 逻辑，论文胶囊须严格自包含于 papers/<slug>/{appendix/,supporting/} 与 tools/
 
     if omitted_large_data:
         omit_lines = [
@@ -625,19 +668,22 @@ def stage_blind_review_sandbox(
     )
     for rel_m in mounted_inputs:
         staged_files.append(f"submission/{rel_m}")
-    # 同步兼容顶层 inputs/ 只读视图
-    sync_approved_public_inputs(
-        workspace_root,
-        sandbox_dir,
-        shared_rels,
-        spec_revision=rev_spec,
-        question_id=str(rev["question_id"] or "") or None,
-    )
+    # 同步兼容顶层 inputs/ 只读视图（同卷零拷贝硬链接 submission/inputs，避免 870+ 文件双倍写入与二次 chmod）
+    if (submission_dir / "inputs").is_dir():
+        _hardlink_or_copy_tree_exact(submission_dir / "inputs", sandbox_dir / "inputs")
+    else:
+        sync_approved_public_inputs(
+            workspace_root,
+            sandbox_dir,
+            shared_rels,
+            spec_revision=rev_spec,
+            question_id=str(rev["question_id"] or "") or None,
+        )
 
-    # 仅锁死 submission/ 与顶层兼容文件为只读，保持 reviewer_scratch/ 可写！
+    # 仅锁死 submission/ 与顶层兼容文件为只读，保持 reviewer_scratch/ 可写（跳过已锁的 submission/ 防二次全树 chmod）
     _set_tree_readonly(submission_dir, True)
     for top_item in sandbox_dir.iterdir():
-        if top_item.name == "reviewer_scratch":
+        if top_item.name in ("reviewer_scratch", "submission"):
             continue
         if top_item.is_file():
             try:

@@ -46,9 +46,9 @@ function stripTextFromBlocks(blocks) {
  * 提取黑匣子行为轨迹摘要（严格不含 reasoning/thinking）。
  * @param {object} ctx DSH Cordis Context（需含或可选含 `sessionQuery`）
  * @param {string} sessionId
- * @param {number} [maxChars=4800]
+ * @param {number} [maxChars=8000]
  */
-export async function buildBlackboxTrajectorySummary(ctx, sessionId, maxChars = 4800, session = null) {
+export async function buildBlackboxTrajectorySummary(ctx, sessionId, maxChars = 8000, session = null) {
   if (!sessionId && !session) {
     return '(无可用 sessionId 黑匣子投影)'
   }
@@ -62,7 +62,7 @@ export async function buildBlackboxTrajectorySummary(ctx, sessionId, maxChars = 
       const surfaceSnap = await ctx.sessionQuery.readSurface(sessionId)
       msgs = surfaceSnap?.surface?.messages || surfaceSnap?.messages || []
     }
-    const tail = Array.isArray(msgs) ? msgs.slice(-20) : []
+    const tail = Array.isArray(msgs) ? msgs.slice(-28) : []
     for (const m of tail) {
       if (!m || typeof m !== 'object') continue
       const role = String(m.role || 'unknown')

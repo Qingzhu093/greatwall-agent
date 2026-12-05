@@ -133,7 +133,7 @@ test('1. 8套Preset、8角色路由与平台感知原生工具白名单', () => 
   assert.equal(resolvePlatformShellTool('linux'), 'bash')
   assert.deepEqual(resolvePlatformAllowedTools('gw_chief', 'win32'), ['read', 'glob', 'grep'])
   assert.deepEqual(resolvePlatformAllowedTools('library_chronicler', 'linux'), [])
-  assert.deepEqual(resolvePlatformAllowedTools('conference_chair', 'win32'), [])
+  assert.deepEqual(resolvePlatformAllowedTools('conference_chair', 'win32'), ['read', 'glob', 'grep'])
   assert.deepEqual(resolvePlatformAllowedTools('library_verifier', 'win32'), ['read', 'write', 'edit', 'glob', 'grep', 'pwsh'])
   assert.deepEqual(resolvePlatformAllowedTools('library_verifier', 'linux'), ['read', 'write', 'edit', 'glob', 'grep', 'bash'])
 
@@ -160,7 +160,10 @@ test('1. 8套Preset、8角色路由与平台感知原生工具白名单', () => 
   assert.notEqual(verPlugins.find((p) => p.id === 'tool-fs')?.config?.write, false)
   assert.equal(verPlugins.find((p) => p.id === 'tool-pwsh')?.disabled, false)
   assert.equal(verPlugins.find((p) => p.id === 'tool-bash')?.disabled, true)
-  assert.deepEqual(winDefs['greatwall-db-only'].plugins.map((p) => p.id), ['persona', 'tool-executor-native'])
+  assert.deepEqual(
+    winDefs['greatwall-db-only'].plugins.map((p) => p.id),
+    ['persona', 'tool-executor-native', 'tool-fs', 'tool-fs-search'],
+  )
 })
 
 test('2. 平台感知原生工具挂载强断言 (assertRequiredNativeTools)', () => {
@@ -168,8 +171,9 @@ test('2. 平台感知原生工具挂载强断言 (assertRequiredNativeTools)', (
   assert.throws(() => assertRequiredNativeTools('explorer', ['read', 'write', 'bash'], 'win32'), /pwsh/)
   assert.doesNotThrow(() => assertRequiredNativeTools('library_verifier', ['read', 'write', 'edit', 'glob', 'grep', 'bash'], 'linux'))
   assert.throws(() => assertRequiredNativeTools('library_verifier', ['read', 'glob', 'grep', 'bash'], 'linux'), /缺少关键原生工具/)
-  assert.doesNotThrow(() => assertRequiredNativeTools('conference_chair', [], 'win32'))
-  assert.throws(() => assertRequiredNativeTools('conference_chair', ['read'], 'win32'), /纯 DB 治理/)
+  assert.doesNotThrow(() => assertRequiredNativeTools('conference_chair', ['read', 'glob', 'grep'], 'win32'))
+  assert.throws(() => assertRequiredNativeTools('conference_chair', [], 'win32'), /缺少.*read.*glob.*grep/)
+  assert.throws(() => assertRequiredNativeTools('conference_chair', ['read', 'glob', 'grep', 'write'], 'win32'), /严禁挂载写工具.*write/)
   assert.throws(() => assertRequiredNativeTools('gw_chief', [], 'win32'), /缺少.*read.*glob.*grep/)
 })
 
@@ -256,10 +260,22 @@ test('3. 双隔离沙箱 Guard：探索Worktree + 动态只读遗嘱 + 空白盲
     )
     assert.match(String(evalWorks({ name: 'write', arguments: { file_path: path.join(wt1, 'cand.py') } })), /严禁修改探索者分支工作树/)
 
-    // 3.4 纯 DB 角色（conference_chair）：拒一切原生工具，放行窄工具
-    const evalChair = createSandboxCallEvaluator({ role: 'conference_chair', workspaceRoot: ws })
-    assert.match(String(evalChair({ name: 'read', arguments: { file_path: path.join(ws, 'a.txt') } })), /物理零原生工具/)
-    assert.equal(evalChair({ name: 'get_conference_dossier', arguments: {} }), undefined)
+    // 3.4 研讨会主席（conference_chair）：专属只读沙箱放行 read/glob/grep，缺沙箱 Fail-Closed，禁写禁终端禁越界
+    const evalChairNoSb = createSandboxCallEvaluator({ role: 'conference_chair', workspaceRoot: ws })
+    assert.match(String(evalChairNoSb({ name: 'read', arguments: { file_path: path.join(ws, 'a.txt') } })), /缺少有效专属只读研讨会工作区路径/)
+    assert.equal(evalChairNoSb({ name: 'get_conference_dossier', arguments: {} }), undefined)
+    const chairSb = path.join(pluginDataDir, 'conference_sandboxes', 'wc_q1_w1_test')
+    fs.mkdirSync(path.join(chairSb, 'inputs'), { recursive: true })
+    const evalChair = createSandboxCallEvaluator({
+      role: 'conference_chair',
+      workspaceRoot: ws,
+      sandboxAbsPath: chairSb,
+      protectedDirs: [pluginDataDir],
+    })
+    assert.equal(evalChair({ name: 'read', arguments: { file_path: path.join(chairSb, 'inputs', 'problem.md') } }), undefined)
+    assert.match(String(evalChair({ name: 'write', arguments: { file_path: path.join(chairSb, 'x.py') } })), /SANDBOX_VIOLATION/)
+    assert.match(String(evalChair({ name: 'pwsh', arguments: { command: 'ls' } })), /SANDBOX_VIOLATION/)
+    assert.match(String(evalChair({ name: 'read', arguments: { file_path: path.join(pluginDataDir, 'greatwall.db') } })), /SANDBOX_VIOLATION/)
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }

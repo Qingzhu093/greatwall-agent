@@ -31,11 +31,12 @@ class TestP0ContractsAndCleanroom(unittest.TestCase):
         self.assertNotIn("cost_note_enable", clk)
         self.assertTrue(clk["reflection_sequential_turn_boundary"])
         self.assertTrue(clk["handoff_explorer_final_summary_turn"])
-        self.assertEqual(clk["reflection_max_pointer_hints"], 2)
+        self.assertNotIn("reflection_max_pointer_hints", clk)
         self.assertEqual(clk["reflection_max_turns"], 2)
 
         orch = cfg["orchestration_and_eval"]
         self.assertEqual(orch["version"], "0.4.3")
+        self.assertEqual(orch["max_revise_per_family"], 1)
         self.assertTrue(orch["require_explicit_model_binding"])
         self.assertTrue(orch["stage1_always_verify_initial_instruments"])
         self.assertEqual(orch["governance_item_circuit_breaker_max_stalled_runs"], 2)

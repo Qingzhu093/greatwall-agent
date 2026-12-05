@@ -174,7 +174,7 @@ sequenceDiagram
 借鉴 *The Red Queen Gödel Machine (RQGM)* 与 *Audit the Scaffold* 思想，仪器科在保持开放的同时守牢三条科学底线：
 
 1. **纯粹科学边界门禁**：`submit_works_ticket` 自动拦截要求编写“论文排版检查器、字数统计器、manifest 打包辅助脚本”等非科学文书伪工单，确保仪器科的算力 100% 投入到真实的科学测量工具与社区科学插件工程中；
-2. **运行期基准稳定性契约**：进入 `STAGE2_EVOLVE` 后，已被标为 `BENCHMARK_GATE` 且处于 `HEALTHY` 状态的官方基准尺（或全院共用的稳定主评测器），**唯当存在真实 `INSTRUMENT_ERROR`（故障）或 `EXPLOIT`（作弊漏洞）工单时方可升版**，防止运行中途随意晃动标尺破坏跨代可比性；日常新增的分析探针、社区插件适配或共享工具库以独立 `RESEARCH_TOOL` 自由注册上线，互不干扰；
+2. **运行期基准稳定性契约**：进入 `STAGE2_EVOLVE` 后，**仅对 `authority_level == 'BENCHMARK_GATE'` 且处于 `HEALTHY` 状态的官方必过基准尺**锁死无故障升版（唯当绑定真实 `INSTRUMENT_ERROR` 或 `EXPLOIT` 工单时方可升版），防止运行中途随意晃动基准标尺破坏跨代可比性；普通 `RESEARCH_TOOL`（不论 `VERIFIER / ENV / ANALYZER / TOOLKIT`）均可响应 `PAIN_POINT` 正常升版或以独立新工具注册上线，互不误杀；
 3. **版本域隔离与 Stage B 诚实重评**：
    - 每条 `[Obs-###]` 永久绑定 `(instrument_id, instrument_version)`，不同版本工具跑出的结果严禁混为一谈；
    - 当工具因修故障或封漏洞升版至 `v(N+1)` 时，旧版本观测由内核在同一写事务内置为 `PENDING_REVALIDATION` 并入队 `pending_revalidation_queue`（受触发器 `trg_obs_pending_reval_require_queue` 强制一致）；
@@ -208,7 +208,7 @@ flowchart LR
 1. **五类标准化工程工单（`submit_works_ticket`）**：
    - 全院 8 个角色共享提交入口，支持五类工单：`INSTRUMENT_ERROR`（工具脚本或插件故障）、`EXPLOIT`（盲审或探索抓获的评测漏洞）、`DISCRIMINATOR`（跨分支判别对拍）、`PAIN_POINT`（影响多树的领域工具需求或社区插件接入请求）与 `DUPLICATE_TOOL`（重复工具整合）；
    - **防洪流控**：单会话最多提交 2 张工单，相同 `(question_id, ticket_type, instrument_id)` 自动合并递增 `report_count`；当全院 `OPEN` 工单总数 $\ge 8$ 时，拦截非总控/非人类发起的低优工单（`PAIN_POINT / DUPLICATE_TOOL`），保证 `INSTRUMENT_ERROR / EXPLOIT / DISCRIMINATOR` 永远畅通；
-   - **队列信息保真**：`get_works_engineering_queue` 完整呈现工单 `description` 与结构化 `payload`，每单结案必须附带明确 `resolution_note`，严禁静默关单。
+   - **轻索引队列与安全查阅边界**：`get_works_engineering_queue` 默认返回轻索引单行摘要（根治大队列 50 KB Spill），传入 `ticket_id` 可按需直查单张工单完整无截断 `description`、结构化 `payload` 与关联冻结快照路径；每单结案必须附带明确 `resolution_note`，严禁静默关单；`works_engineer` 查阅探索分支 `worktrees/` 代码仅通过原生只读工具 `read / glob / grep`，Shell 严禁触碰 `worktrees/`。
 2. **自动熔断机制**：同一工具连续触发 `INSTRUMENT_ERROR` 达到 **3 次**（`instrument_unhealthy_consecutive_error_threshold = 3`）时，内核自动置 `health_status = 'UNHEALTHY'` 熔断，阻止后续探索者继续踩坑，直至 `works_engineer` 修复升版并通过自检后恢复 `HEALTHY`。
 3. **共享代码库注册表统一**：原平行维护的 `update_skill_ledger` 工具已正式退役，共享领域代码库统一通过 `register_question_instrument(tool_kind="TOOLKIT", authority_level="RESEARCH_TOOL")` 纳入 `instruments` 表与图书馆轻索引，彻底消除“仪器表”与“技能台账”两张皮。
 
