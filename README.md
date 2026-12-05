@@ -3,58 +3,56 @@
 [English](./README_EN.md) | **简体中文**
 
 > **面向长周期、多学派并发自主科学发现的开源多智能体实验基座**  
-> **当前版本**：`v0.4.0`（净室全栈升级定稿：8 角色 × 46 内核窄工具、JSON 严进 × Markdown 雅出、类 GitHub 节点微仓库、纯净三书架与四出口盲审、NGT 背靠背研讨会与通用科学共同体提示词体系；已完成全栈 CLI 排雷与第六轮 54 节点真实数据回放验证，非开箱即用的生产工具）  
-> **开源协议**：[Apache License 2.0](./LICENSE) + [DCO 1.1](./CONTRIBUTING.md#三许可证与-dcodeveloper-certificate-of-origin签署要求) ｜ **运行底座**：[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `>= 0.2.2-rc.5` × Python `3.11+` × [MCP](https://modelcontextprotocol.io)
+> **当前版本**：`v0.4.3-alpha.5`（8 类物理隔离角色 × 43 个内核窄 MCP 工具 · 四大核心工程 · 颠倒双盲审 · 双大区真自由研讨会 · 开放科研插件三层正交底座 · 类 GitHub 节点微仓库；持续演进的开放实验基座，非开箱即用的生产工具）  
+> **开源协议**：[Apache License 2.0](./LICENSE) + [DCO 1.1](./CONTRIBUTING.md#三许可证与-dcodeveloper-certificate-of-origin签署要求) ｜ **运行底座**：[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `>= 0.2.2-rc.3`（推荐 `0.2.2-rc.5`）× Python `3.11+` × [MCP](https://modelcontextprotocol.io)
 
 ---
 
 > ⚠️ **坦诚的前置说明**  
-> GreatWall Agent 处于持续实测与迭代阶段。`v0.4.0` 是结合前六轮真实长程桌面测试暴露出的 14 项底层硬伤（`B-01 ~ B-14`）与 20 项中层实测缺陷（`M-01 ~ M-20`）开展的一次**零妥协净室升级**，已通过全栈自动化回归与真实 54 节点回放验证（Python 核心套件 **50+** 项全绿、Node 全栈 **64/64** 含零费用端到端沙盘、`doctor` **8/8**、8 大机制 CLI 探针 **5/5**、第六轮 54 节点独立迁移副本全栈 **6/6**）。  
-> 同时我们保持客观克制：整套多智能体科研制度在等预算受控基线下相对单智能体裸跑的净收益，仍需更多跨学科课题的真机对照实验验证；本地直跑沙箱目前仍属应用层软防线（尚未接入 Docker / WSL2 容器级内核隔离）。  
-> 我们以 **Apache 2.0 + DCO** 完全开源，希望把前沿自主科研与长程多智能体方向的关键制度与工程机制整合成一座透明、稳健、可拆改的开放实验基座。
+> GreatWall Agent 仍处于持续长程实战与快速演进阶段。历经多轮数小时桌面/CLI 真实压测与净室重构，当前 `v0.4.3-alpha.5` 已具备完整的单写者状态内核、无损热迁移与跨层自动化契约/回归测试护航（包含全仓单文件 `< 900` 行架构守卫、Python 全量回归、Node 编排与沙箱单测及 `doctor` 健康自检）。  
+> 同时我们保持清醒克制：整套多智能体科研制度在相同算力预算下相对单智能体基线的净收益，仍需更多跨学科课题的受控对照实验验证；本地执行目前仍属应用层软沙箱（尚未接入 Docker / WSL2 容器级内核隔离）；而无客观标量分数的开放科学探索本身，依然存在尚未解决的梯度缺失难题。  
+> 我们以 **Apache 2.0 + DCO** 完全开源，希望把前沿自主科研方向的核心思路整合成一座透明、稳健、可拆改的开放实验基座。
 
 ---
 
 ## 一、为什么做 GreatWall Agent？
 
-把大语言模型直接投入持续十余小时、多路线并发的纯数学证明、算法构造或开放科学探索中，单智能体或朴素蜂群框架很快会撞上五堵结构性高墙：
+近两年，OpenAI（大规模多智能体协作攻关圈双覆盖猜想与流体方程难题）、Google DeepMind（自动定理证明 *Cogentic* 与量子算法发现 *Quantum Swarm*）以及 *The Station* 等前沿工作，已经展现出长周期多智能体自主科学发现的巨大潜力。但这类系统大多闭源，而直接把大模型或通用多智能体框架投入持续十余小时的数学证明、算法构造或开放机理探索，很快就会撞上五堵结构性高墙：
 
-1. **长上下文退化与局部吸引子内卷**：上下文膨胀至数十万 Token 后，模型不仅推理变钝，还会被早期局部报错与微调轨迹牢牢锚定，反复在低价值局部极值里打转。
-2. **高并发下的多样性坍塌（Diversity Collapse）**：多条探索分支若过早共享未经核验的草稿或主观综述，或在研讨会里抢先发言锚定他人，并发算力会迅速坍缩为昂贵的同质重复。
-3. **路灯效应（Streetlight Effect）、馆藏灌水与过度声称**：模型天然偏向容易写代码、容易出图表的边角修补，或将有限计算下的未命中夸大为普遍不可能定理；若常规推进与突破性成果混杂入馆，中央知识库很快会被噪音淹没。
-4. **工程摩擦反噬科学思考**：旧版长篇八股交班、千余文件目录反复拷贝超时、把评测脚本文书故障算到探索者头上、把 JSON 大对象整坨灌进模型上下文，会把探索者拖成“填表打包苦力”。
-5. **人类注意力过载**：人类研究者同时最多有效跟进 3–5 个焦点；把十几个后台会话与长篇账本直接摊在界面上，很快会把 PI 拖成疲惫的人工调度员。
+1. **长上下文退化与局部吸引子内卷**：单会话拉长到数十万 Token 后，模型不仅推理变钝，还会被早期局部直觉与边角修补牢牢锚定，用流畅的学术辞令自我合理化并停止实质探索。
+2. **高并发下的群体多样性坍塌（Diversity Collapse）**：多个分支若在初期共享未审定草稿，或在研讨会上按先后顺序可见发言，先发言者的观点会迅速引发锚定级联与盲从，把并发算力坍缩为昂贵的同质重复。
+3. **路灯效应、馆藏灌水与过度声称**：模型天然偏向挑选“容易写代码、容易出表格”的边角副题，或把有限特例下的观测夸大为普遍定理；若常规推进与真正改变研究格局的突破混杂入馆，公共知识库很快就会被水文淹没。
+4. **工具生态封闭与工程摩擦反噬科学思考**：把评测环境焊死成单一学科的 Python 打分机，或把平台报错冤枉成科学失败、在死板门禁与大目录拷贝上空耗算力，会让系统寸步难行、更无法拓展到纯理论证明或开放社区科学工具。
+5. **宏观难以收敛与人类注意力过载**：缺乏客观停滞与开放题收敛机制、缺少低噪音的人机治理界面，很快会把人类首席科学家（PI）拖成疲惫的人工调度员。
 
-**GreatWall Agent `v0.4.0` 的回答很纯粹**：遵循 **DeepSeek Super-agent**、**The Bitter Lesson** 与 **`The Station` / `Cogentic` / `OpenAI CDC`** 的共同精神——**把校验、隔离、保洁、快照与状态机彻底下沉进确定性 Python/SQLite 代码内核；将 8 份角色提示词完全解放出来，用任务无关的高品味学术宪章塑造独立学者人格、科学品味与批判性交锋**，同等优雅地驾驭纯数学定理证明、形式化验证、复杂系统建模与无标量分数的开放机理发现。
+**GreatWall Agent 的思路很朴素**：不把大模型当成全知全能的神，而是定位为**服务一线科研探索者的学术共同体**——把并发隔离、状态持久化、防篡改与轻索引下沉为确定性程序，将角色提示词彻底解放为任务无关的高品味科学宪章，通过**四大正交核心工程**同等支撑纯数学定理证明、形式化验证（Lean 4）、复杂系统建模与跨学科开放发现。
 
 ---
 
-## 二、系统全景与四大核心工程（`v0.4.0`）
+## 二、系统全景与四大核心工程（`v0.4.3`）
 
 ![GreatWall Agent 系统架构全景图](./docs/assets/greatwall_architecture.svg)
 
-整座系统采用 **「JSON 严进（SQLite 事实源）× Python 确定性渲染 Markdown 给模型雅出」** 的读写分离设计，由后台并发科研引擎与常驻总控 **`gw_chief`** + 右侧指挥舱协同运转：
-
 ```mermaid
 flowchart LR
-    H["人类首席科学家 (PI)"] <-->|"自然语言指挥 / 只读指挥舱巡检"| SA["人机协同入口\n常驻总控 gw_chief (只读审码 · 当面直执)\n+ 生态地图 & 节点微仓库只读面板"]
-    SA -.->|"立项 / 调树 / 点穴 / 批公报 / 45%直连"| CORE
-    subgraph CORE["后台并行科研共同体 (8 角色 × 46 内核窄工具)"]
+    H["人类首席科学家 (PI)"] <-->|"对话式立项 / 低噪音巡检 / 收敛拍板"| SA["人机协同入口\n常驻只读总控 gw_chief（全景审码 · 当面直执）\n+ 右侧只读指挥舱（三问信号灯 · 专题综述 · 微仓库）"]
+    SA -.->|"立项 / 调槽 / 总预备队点穴 / 批公报"| CORE
+    subgraph CORE["后台并行科研共同体（8 物理隔离角色 × 43 内核窄工具）"]
         direction LR
-        M1["1. 谱系微仓库与有界接力\n0%单题聚焦 -> 37%双镜头元反思\n-> 62%夜科学 -> 85% HANDOFF_SEAL\n.parent_archive 硬链接保洁 (<1s)"] --> M2["2. 四出口双盲评审与纯净三书架\n10MB自愈胶囊包 -> 双区空白沙箱\nCORE L3 / VERIFIED_IN_TREE / REVISE / L2\n外JSON元数据壳 + 内纯净 overview_md"]
-        M2 --> M3["3. NGT 脉冲研讨会与《公报》\n递归CTE祖先去重 -> 置顶<6KB三卡\nR1背靠背盲发 -> R2盲点交锋 -> 追辩\n休耕让槽 / 跨树合体 / 组合或饱和收敛"]
-        M3 -.->|"可逆休耕 · 开拓新树 · 跨树合体 · 解锁下题"| M1
+        M1["1. 多学派演化树与微仓库\n空白桌面 × 伴随自主 Push/Clone\n0% 深潜 → 37% 11维反思 → 62% 夜科学 → 85% 交班\n退修任务纯叶子短槽隔离"] --> M2["2. 颠倒双盲审与纯净三书架\nStage 1 零沙箱价值横评 → Stage 2 真双盲红队验真\nCORE L3 / Tree-Verified / REVISE / L2+打捞\n轻索引 + 双路径多篇专题综述"]
+        M2 --> M3["3. 双大区真自由脉冲研讨会\n专属只读工作区 + 全院只读 Clone\n学术区 × 算力区（R1 NGT 盲发 → 真自由深辩）\n11 类正交公报动作 · 收敛硬需人类审批"]
+        M3 -.->|"调槽 · 可逆休耕 · 开新树 · 跨树合体 · 一次性判别器"| M1
     end
 ```
 
-全院严格划分为 **四大正交工程 × 8 个物理最小权限隔离角色 × 46 个内核窄工具**：
+整座系统收口为 **四大正交核心工程**，覆盖 **8 个职责与权限物理隔离的角色 × 43 个内核窄 MCP 工具**：
 
-| 四大子系统 | 一句话定位 | `v0.4.0` 核心机制 |
+| 四大核心工程 | 核心使命 | `v0.4.3` 关键运转机制 |
 | :--- | :--- | :--- |
-| **1. 设施工程**<br>（运行底座与人机总控） | **确定性并发底座 + 低噪音主任级总控** | **向内托底**：Node 薄插件 + Python 快慢双池单写者 SQLite 净室底座（33 业务表 + 2 FTS5 + 2 视图 + 4 防篡改硬触发器 + 1 纪元触发器），事务后 Outbox（含真实派发 `REFRESH_ARCHIVE_MAP`）、`host.lock`、`epoch_id` 与双向 `realpathSync` 沙箱守卫。<br>**向外接人**：常驻总控 **`gw_chief`** 拥有全景只读审码（含外置胶囊/快照）与六大当面直执权，配合树感知置顶锚点卡、`Executive Diff` 审批卡与 `AUTOPILOT` 档位硬契约，严格保护人类注意力。 |
-| **2. 仪器科学工程**<br>（评测与可观测性） | **纯粹科学边界的隔离测量部门** | 极薄通用容器支持 `VERDICT / PROBE / ENV` 与 `probe / official / heavy` 三档同码调用（纯理论题允许 0 判定器开局）；强制交付《仪器使用手册》（`purpose_one_liner` + `usage_manual_md`）；观测瞬间冻结代码快照（`frozen_code_snapshot_path`）；判别器对冻结快照直测零谱系污染；**`v0.4` 新增纯粹科学边界门禁（硬拒非科学文书伪工单）与运行期主仪器稳定性契约**。 |
-| **3. 后勤与谱系工程**<br>（探索节律与微仓库） | **类 GitHub 节点微仓库 × 弹性并发学派树** | 学派谱系树 DAG 与动态并发槽位 `slot_quota` 彻底解耦（无债守恒 $\sum k_i \le M$ + 可逆休耕 `slot_quota=0`）；探索者与伴随导师按 **`0%(<3.5KB 单题聚焦) → 37%(Station 原版 9 维外部专家双镜头) → 62%(夜科学) → 85%(HANDOFF_SEAL)`** 推进（独立退修短槽豁免水位强推，修完即交班重投）；废除 8000 字八股看板与 A/B 栏，改用 `save_spawn_guidance(<=600字)` + 节点微仓库（`about_md / topics / readme_md / headline_summary / packages`）+ **`pull_lineage`（`tree <4KB / readme / filter / checkout`）**；`.parent_archive/` 同卷硬链接保洁 + 温和退场四前缀防木乃伊。 |
-| **4. 图书馆与评审工程**<br>（纯净三书架、盲审与研讨） | **决策改变级典藏 × 四出口盲审 × NGT 研讨会** | 物理分权 **4 角色**：`external_surveyor`（唯一联网 + `query_academic_sources` 学术引擎，单卡单源）、`library_verifier`（双区空白沙箱四出口：`CORE L3`、`VERIFIED_IN_TREE` 回写本树徽章、`REVISE` 独立短槽含自动 `REVISION_TASK.md` 与 `INCREMENTAL_DIFF.md`、`L2` 避坑雷达 + 沉船打捞）、`library_chronicler`（维护单正文客观《馆藏生态地图》`publish_archive_map`、按需专题综述与 Stage 3 终稿，支持 `PAUSED_SATURATED` 合法直通结项）、`conference_chair`（递归 CTE 祖先去重 + 置顶 `<6KB` 三卡首屏 + **R1 NGT 背靠背盲发** + 通用科学共同体交锋 + 三段式《研讨会公报》）；`get_library_overview` 返回纯净 Markdown 阅读视图（完整保留题面原文与生态地图）。 |
+| **1. 设施工程**<br>（运行底座与人机协同） | **确定性单写者底座 + 低噪音实验室主任总控** | Node.js 薄编排插件 × Python 快慢双池单写者 SQLite WAL 内核（34 纯净业务表 + 2 只读视图 + 5 防篡改触发器），事务后 Outbox、`host.lock`、`epoch_id` 与双向 `realpathSync` 沙箱守卫；采用「JSON 严进 × Markdown 雅出」读写分离，并清晰二分宿主 50KB 物理约束与业务弹性缓冲；提供**主线槽 / 总预备队突发槽 / 退修短槽**三通道调度与温和退场；常驻只读总控 **`gw_chief`** 搭配右侧只读指挥舱保护人类注意力。 |
+| **2. 仪器科学工程**<br>（开放科研工具底座） | **面向开放社区插件的三层正交实验台** | 统一工具注册表 + 强制《工具使用手册》+ 四类原生执行适配器（`python_eval`、`cli_runner`、`mcp_plugin`、`toolkit_lib`），承接自造脚本、Lean 4、C++/Rust/Julia、领域仿真器与开源社区科学插件；**四维正交解耦工具功能与验收权威**（默认 `RESEARCH_TOOL` 自由共建，仅显式登记项为 `BENCHMARK_GATE`，纯理论题支持 0 判定器开局）；死守“判不了绝不判负”四态隔离、观测瞬间冻结代码快照与一次性判别器自动退役。 |
+| **3. 后勤与谱系工程**<br>（并发探索与微仓库） | **只追加学派演化树 × 类 GitHub 节点微仓库** | 学派树（DAG）与并发配额彻底解耦（支持 `slot_quota=0` 可逆休耕）；每代节点抽象为带 `about / topics / README / packages` 的类 GitHub 微仓库，全院统一轻索引 View + 本地可写 Clone；所有新节点从洁净空白工作台起步，由伴随导师在开局按需 `Clone`、交班时按类 `git status` 清单自主 `Push` 快照；遵循 **`0% 独立深潜 → 37% 11 维外部专家双镜头反思与范式体检 → 62% 夜科学停码漫游 → 85% 清醒交班与零凑数前沿`**；审稿退修任务限定为纯叶子短槽隔离（绝不限制人类总预备队）。 |
+| **4. 图书馆与评审工程**<br>（馆藏、双盲审与研讨） | **轻索引多专题综述 × 颠倒双盲审 × 双大区研讨会** | 物理分权 4 角色：`external_surveyor`（全院唯一联网、单卡单源采编经典外藏 `[R###]`）、`library_chronicler`（断网按需与会后双路径撰写多篇独立专题综述 `SURVEY-###` 及 Stage 3 冻结五件套）、`library_verifier`（**颠倒双盲审**：Stage 1 零沙箱 Assume-True 价值横评过滤水文 → Stage 2 全新空白双区沙箱隐去身份与初评分、开放查阅脱敏已发表馆藏与工具手册做对抗红队验真，确定性合流 `CORE L3 / VERIFIED_IN_TREE / REVISE / L2 + 沉船打捞`）、`conference_chair`（配专属只读工作区与全院只读 Clone，主持 **`ACADEMIC` 学术区 × `PORTFOLIO` 算力区** R1 NGT 盲发 + 免陪跑真自由深辩，签发 11 类正交公报动作，凡涉及子题收敛一律强制挂起待人类拍板）。 |
 
 ---
 
@@ -62,13 +60,13 @@ flowchart LR
 
 | 文档 | 内容定位 |
 | :--- | :--- |
-| **[`ARCHITECTURE.md`](./ARCHITECTURE.md)** | **`v0.4.0` 系统架构总说明（推荐首读）**：通用科学共同体哲学、JSON 严进 × Markdown 雅出、8 角色 × 46 窄工具全貌、四大子系统深度拆解与坦诚局限 |
-| **[`docs/agent_kb_v0_3/`](./docs/agent_kb_v0_3/README.md)** | **四大子系统独立架构白皮书与精确 SQLite DDL（已全量升级至 `v0.4.0`）**：零前提自然语言详述每个子系统的状态机、表结构、迁移契约与边界红线 |
-| **[`greatwall-v6up/MODULE_MAP.md`](./greatwall-v6up/MODULE_MAP.md)** | **`v0.4.0` 源码模块单源地图**：目录边界、单文件 `< 900` 行红线与全栈一键验收命令 |
-| **[`ROADMAP.md`](./ROADMAP.md)** | **演进路线图与问题清账本**：`v0.3.x → v0.4.0` 净室清账记录，以及真机对照实验、容器强隔离与异构模型群规划 |
-| **[`docs/dsh_development_handbook.md`](./docs/dsh_development_handbook.md)** | **DSH `0.2.2-rc.5` 插件开发手册**：Cordis Bundle、Preset、RC5 Schema、会话托管与 Windows 排坑规范 |
-| **[`docs/paper_study/README.md`](./docs/paper_study/README.md)** | **前沿文献研读库**：影响本项目设计的 37+ 篇论文与工程报告中文研读笔记 |
-| **[`docs/archive/README.md`](./docs/archive/README.md)** | **历史演进与设计归档总馆**：开源后时间线与未开源历史演进对照归档 |
+| **[`ARCHITECTURE.md`](./ARCHITECTURE.md)** | **`v0.4.3` 系统架构白皮书（推荐首读）**：设计哲学与开源初心、钱学森《工程控制论》核心张力、八角色分权与四大核心工程自然语言深度拆解 |
+| **[`ROADMAP.md`](./ROADMAP.md)** | **问题清账本与开放研究议题（`v0.4.3`）**：`v0.1 → v0.4.3` 完整演进清账、P0–P3 优先级、容器强隔离、等预算对照实验、*Harness²* 双轨库、ACP 与异构模型群构想 |
+| **[`docs/agent_kb_v0_3/`](./docs/agent_kb_v0_3/README.md)** | **四大子系统零前提权威白皮书与精确 SQLite DDL**：完整状态机、数据表结构、热迁移契约与 43 工具规范 |
+| **[`greatwall-v6up/MODULE_MAP.md`](./greatwall-v6up/MODULE_MAP.md)** | **`v0.4.3` 一页源码模块地图**：代码目录边界、单文件 `< 900` 行红线与全栈一键验收命令 |
+| **[`docs/dsh_development_handbook.md`](./docs/dsh_development_handbook.md)** | **DSH 插件开发手册**：Cordis Bundle、Preset、Schema、会话托管与 Windows 排坑规范 |
+| **[`docs/paper_study/README.md`](./docs/paper_study/README.md)** | **前沿文献深度研读库**：影响本项目设计的 37+ 篇自主科研论文与工程报告中文研读笔记 |
+| **[`docs/archive/README.md`](./docs/archive/README.md)** | **历史演进与设计归档总馆**：开源后发布时间线与早期手稿/审计归档 |
 | **[`REFERENCES.md`](./REFERENCES.md)** & **[`CONTRIBUTING.md`](./CONTRIBUTING.md)** | 完整学术与工程溯源索引、开源协作指南（Apache 2.0 + DCO 1.1） |
 
 ---
@@ -76,7 +74,7 @@ flowchart LR
 ## 四、快速上手与本地验证
 
 ### 1. 环境依赖
-- **DeepSeek Harness (DSH)**：`>= 0.2.2-rc.5 < 0.3.0-0`
+- **DeepSeek Harness (DSH)**：`>= 0.2.2-rc.3 < 0.3.0-0`（推荐 `0.2.2-rc.5`）
 - **Node.js**：`>= 22.19.0` 或 `>= 24.0.0`
 - **Python**：`>= 3.11`（控制面内核仅依赖 Python 标准库；具体科研课题按需安装 `numpy` / `scipy` / `sympy` / `lean` 等）
 
@@ -86,7 +84,7 @@ flowchart LR
 git clone https://github.com/Qingzhu093/greatwall-agent.git
 ```
 
-在 `~/.dsh/profiles/desktop/package.json`（或对应 Web Profile）中以本地软链挂载 `greatwall-v6up/dsh_plugin` 并加入 `dsh.profile.bundles`：
+在 `~/.dsh/profiles/desktop/package.json`（或对应 Web / CLI Profile）中以本地软链挂载 `greatwall-v6up/dsh_plugin` 并加入 `dsh.profile.bundles`：
 
 ```json
 {
@@ -101,15 +99,15 @@ git clone https://github.com/Qingzhu093/greatwall-agent.git
 }
 ```
 
-挂载完成后，在 DSH 左侧栏选择 **`长城 · 科研总控 (gw-chief)`** Preset 对话式协同立项（或通过薄入口 `greatwall_orchestrate` 执行 `init -> start`），打开右侧科研指挥舱即可开展长程协同科研。
+挂载完成后，在 DSH 中选择 **`长城 · 科研总控 (gw-chief)`** Preset 进行对话式协同立项（或通过薄入口 `greatwall_orchestrate` 执行无头自动化调度），打开右侧科研指挥舱即可开始长程自主探索。
 
 ### 3. 本地一键全栈验证
 
 ```powershell
-# 1. Python 核心与 v0.4.0 净室全量回归（含 1800 文件保洁、四出口盲审、M-16~M-20 永久守卫、900 行红线与 v0.2.0 无损迁移）
-pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m unittest tests/test_v04_cleanroom_and_replay.py tests/test_architecture_contracts.py tests/test_v03_migration_and_infra.py tests/test_phase2_concurrency_and_cancel.py tests/test_v032_upgrade.py tests/test_p1_db_and_runner.py -v"
+# 1. Python 核心与 v0.4.3 全量回归（含双大区研讨会、颠倒双盲审、三通道槽位、900 行红线与旧库无损热迁移）
+pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m unittest discover -s tests -v"
 
-# 2. 跨层契约构建、前端打包、Node 全量单测（64 项含双剧本零费用端到端沙盘）与 Doctor 8 项体检
+# 2. 跨层契约构建、前端打包、全量 Node 单测与 Doctor 健康体检
 pwsh -NoProfile -Command "Set-Location greatwall-v6up/dsh_plugin; node tools/build_contracts.mjs; npm run build:client; npm test; npm run doctor"
 ```
 
@@ -119,30 +117,30 @@ pwsh -NoProfile -Command "Set-Location greatwall-v6up/dsh_plugin; node tools/bui
 
 ```text
 greatwall-agent/
-├── README.md                       # 项目总览与快速入口（本文档 · v0.4.0）
-├── README_EN.md                    # English Overview (v0.4.0)
-├── ARCHITECTURE.md                 # v0.4.0 系统架构总说明
-├── ROADMAP.md                      # 问题清账本与中长期演进路线图
+├── README.md                       # 中文总览（本文档 · v0.4.3-alpha.5）
+├── README_EN.md                    # English Overview (v0.4.3-alpha.5)
+├── ARCHITECTURE.md                 # v0.4.3 系统架构白皮书（设计哲学 + 四大核心工程深度拆解）
+├── ROADMAP.md                      # 问题清账本与中长期开放研究路线图
 ├── REFERENCES.md                   # 学术论文、工程报告与开源生态完整溯源
 ├── CONTRIBUTING.md                 # 贡献指南与 DCO 1.1 签署规约
 ├── LICENSE & NOTICE                # Apache License 2.0 协议正文与第三方归属声明
-├── greatwall-v6up/                 # v0.4.0 核心可运行源码（全仓单文件严格 < 900 行）
+├── greatwall-v6up/                 # v0.4.3 核心可运行源码（全仓单文件严格 < 900 行）
 │   ├── MODULE_MAP.md               # 源码模块边界、工程红线与验收命令
-│   ├── core_python/                # Python 单写者内核（33 业务表 + 2 FTS5、无环控制面子域、8 角色 46 窄工具、9 维专家反思与通用科学宪章）
+│   ├── core_python/                # Python 单写者内核（34 纯净表 + 2 视图、无环控制面子域、8 角色 43 窄工具、11 维反思题库与通用科学宪章）
 │   ├── dsh_plugin/                 # DSH Cordis 插件（8 套 Preset、runtime/、sessions/、host/、orchestrator/、client_src/）
-│   └── tests/                      # Python 全量回归套件与 replay_v04 跨范式黄金物料库
+│   └── tests/                      # Python 架构契约、净室热迁移与 v0.4.3 全量回归套件
 └── docs/
-    ├── agent_kb_v0_3/              # 四大子系统独立架构白皮书与精确 SQLite DDL（已全量同步至 v0.4.0）
-    ├── dsh_development_handbook.md # DSH 0.2.2-rc.5 插件开发手册
-    ├── paper_study/                # 前沿文献与工程报告深度研读库
+    ├── agent_kb_v0_3/              # 四大子系统权威白皮书与精确 SQLite DDL（已全量同步至 v0.4.3）
+    ├── dsh_development_handbook.md # DSH 插件开发手册
+    ├── paper_study/                # 37+ 篇自主科研前沿文献中文深度研读库
     ├── assets/                     # 系统架构图资产
-    └── archive/                    # 历史演进与设计归档（开源后时间线 + 未开源手稿与历轮审计）
+    └── archive/                    # 历史演进与设计归档（开源后时间线 + 早期手稿与历轮审计）
 ```
 
 ---
 
 ## 六、参与贡献与开源协议
 
-欢迎任何形式的 Issue、讨论与 PR——无论是真实长程实测反馈、容器强隔离沙箱、指挥舱 UI 打磨、新学科 MCP / Skill 插件，还是关于多智能体科研方法论的受控实证研究。提交前请阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 并使用 `git commit -s` 完成 DCO 签署。
+欢迎任何形式的 Issue、Discussion 与 PR——无论是跨领域真机长程实测、Docker / WSL2 容器级强隔离沙箱、Lean 4 / 领域 MCP 科研插件、指挥舱 UI 美学打磨，还是关于自主科研多智能体机制的等预算受控消融研究。提交前请阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 并使用 `git commit -s` 完成 DCO 签署。
 
 本项目基于 **[Apache License 2.0](./LICENSE)** 开源，第三方引用与归属声明见 **[`NOTICE`](./NOTICE)**。
