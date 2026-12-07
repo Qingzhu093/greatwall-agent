@@ -47,6 +47,8 @@ from .mcp_core_helpers import (
     build_tool_receipt,
     enforce_role_tool_permission,
     load_runtime_config,
+    load_subproblem_constitution,
+    next_prefixed_id,
 )
 
 _DEFAULT_MAX_ARCHIVE_MAP_CHARS = 24000
@@ -105,15 +107,21 @@ def tool_get_survey_requests(
             ).fetchall()
         ]
 
+    constitution = load_subproblem_constitution(conn, qf, max_goal_chars=2400, max_ruling_chars=1800)
     return build_tool_receipt(
         conn=conn,
         tool_name="get_survey_requests",
         question_id=qf,
         next_step_guidance=(
             f"现有 {len(reqs)} 条待采编外部查新请求与 {len(ext_cards)} 张外藏 [R###] 索引（严格物理隔离院内成果）。"
-            " 请优先调用 query_academic_sources 检索 OpenAlex/arXiv/Crossref/Wikipedia，确保单卡对应单一权威文献。"
+            "请先核对 question_goal_md 与 latest_ruling_summary_md 中的时间线/资料边界红线，再调用 query_academic_sources 检索权威文献，确保单卡对应单一文献。"
         ),
-        data={"pending_requests": reqs, "existing_external_cards": ext_cards},
+        data={
+            "question_goal_md": constitution["question_goal_md"],
+            "latest_ruling_summary_md": constitution["latest_ruling_summary_md"],
+            "pending_requests": reqs,
+            "existing_external_cards": ext_cards,
+        },
     )
 
 
@@ -182,12 +190,12 @@ def tool_publish_external_literature_card(
         )
 
     rid = str(ref_id or "").strip()
+    if not rid:
+        rid = next_prefixed_id(conn, "external_literature_cards", "ref_id", "R")
     abs_clean = str(abstract_md or "").strip()
     pre_clean = str(exact_preconditions_md or "").strip()
     form_clean = str(formulas_or_operators_md or "").strip()
     cit_clean = str(source_citation or "").strip()
-    if not rid:
-        raise FailClosedError(ERR_INVALID_INPUT, "ref_id 不能为空")
     if len(abs_clean) < 60 or len(abs_clean) > 1500:
         raise FailClosedError(ERR_INVALID_INPUT, f"abstract_md 长度须在 60–1500 字之间（实收 {len(abs_clean)} 字）")
     if not pre_clean or not form_clean:
@@ -433,7 +441,7 @@ def tool_submit_conference_statement(
     statement_md: str,
     target_node_ids: list[str] | None = None,
     reply_to_post_nos: list[int] | None = None,
-    speech_act: str = "PROPOSE_AND_SELF_AUDIT",
+    speech_act: str = "",
     unverified_ideas: list[str] | None = None,
     ready_to_converge: bool = False,
 ) -> dict[str, Any]:

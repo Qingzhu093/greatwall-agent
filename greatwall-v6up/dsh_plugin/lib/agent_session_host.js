@@ -22,10 +22,11 @@ import {
   archiveSessionOp,
   attachAndNameSessionOp,
   canonicalizeForWorkspaceMatch,
+  inheritParentPermissionStateOp,
   isCrossWorkspaceCwd,
   unarchiveSessionOp,
 } from './host/session_registry_ops.js'
-import { runWithTransientRetry } from './runtime/transient_retry.js'
+import { isTransientProviderError, runWithTransientRetry } from './runtime/transient_retry.js'
 import {
   assertRequiredNativeTools,
   createAbortGraceRace,
@@ -36,6 +37,7 @@ import {
   resolveAuthoritativeModelBinding,
   resolveEffectiveContextWindow,
 } from './host/model_binding.js'
+import { resolveHostSessionModelAndWindow } from './host/model_routing.js'
 
 export {
   assertRequiredNativeTools,
@@ -142,6 +144,7 @@ export class AgentSessionHost {
       if (agent.session?.id) this._setupHandledAgentIds.add(agent.session.id)
       this.mountCapabilitiesOnAgent(agent.ctx, agent, {
         role: ident.role,
+        promptKey: ident.promptKey || '',
         nodeId: ident.nodeId,
         cwd: ident.worktreeAbsPath || this.workspaceRoot,
         sandboxAbsPath: ident.sandboxAbsPath,
@@ -334,52 +337,8 @@ export class AgentSessionHost {
     this.telemetry.recordEvent('model_content_refused', { sessionId, role, code: turnEndReason.error.code })
   }
 
-  /**
-   * 不可触碰工程红线 1：同步父会话权限预设 / sandbox/mode，防 Windows headless 跑 pwsh 报 0xC0000142。
-   */
   _inheritParentPermissionState(childSession) {
-    const parentSession = this.parentAgent?.session
-    if (!parentSession || !childSession || parentSession === childSession) return
-    try {
-      const permSvc =
-        (typeof this.ctx?.get === 'function' ? this.ctx.get('permissionPresets') : null) ||
-        (typeof this.ctx?.root?.get === 'function' ? this.ctx.root.get('permissionPresets') : null)
-      if (permSvc && typeof permSvc.current === 'function' && typeof permSvc.set === 'function') {
-        const parentPreset = permSvc.current(parentSession)
-        const childPreset = permSvc.current(childSession)
-        if (parentPreset && parentPreset !== 'custom' && parentPreset !== 'auto' && parentPreset !== childPreset) {
-          permSvc.set(childSession, parentPreset)
-          return
-        }
-      }
-    } catch {}
-
-    try {
-      let parentMode = ''
-      const sbSvc =
-        (typeof this.ctx?.get === 'function' ? this.ctx.get('sandboxPolicy') : null) ||
-        (typeof this.ctx?.root?.get === 'function' ? this.ctx.root.get('sandboxPolicy') : null)
-      if (sbSvc && typeof sbSvc.resolve === 'function') {
-        parentMode = String(sbSvc.resolve({ session: parentSession })?.mode || '').trim()
-      }
-      let parentApproval = ''
-      if (typeof parentSession.snapshotEvents === 'function') {
-        const evs = parentSession.snapshotEvents() || []
-        for (let i = evs.length - 1; i >= 0; i--) {
-          const ev = evs[i]
-          if (!parentMode && ev?.type === 'sandbox/mode' && ev?.data?.mode) parentMode = String(ev.data.mode).trim()
-          if (!parentApproval && ev?.type === 'approval/policy' && ev?.data?.policy) parentApproval = String(ev.data.policy).trim()
-          if (parentMode && parentApproval) break
-        }
-      }
-      if (parentMode && typeof childSession.append === 'function') {
-        const curMode = sbSvc && typeof sbSvc.resolve === 'function' ? String(sbSvc.resolve({ session: childSession })?.mode || '').trim() : ''
-        if (curMode !== parentMode) childSession.append('sandbox/mode', { mode: parentMode })
-      }
-      if (parentApproval && typeof childSession.append === 'function') {
-        childSession.append('approval/policy', { policy: parentApproval })
-      }
-    } catch {}
+    inheritParentPermissionStateOp(this.ctx, this.parentAgent, childSession)
   }
 
   async _resolveRoleModelOverride(role) {
@@ -394,9 +353,11 @@ export class AgentSessionHost {
       const mod = String(ov.model || '').trim()
       if (!prov || !mod) return null
       const llmSvc = typeof this.ctx?.get === 'function' ? this.ctx.get('llm') : this.ctx?.llm
-      const catalog = typeof llmSvc?.listModels === 'function' ? await llmSvc.listModels().catch(() => null) : null
+      const catalog = typeof llmSvc?.listModels === 'function'
+        ? await llmSvc.listModels(prov).catch(() => llmSvc.listModels().catch(() => null))
+        : null
       if (Array.isArray(catalog) && catalog.length > 0) {
-        const exists = catalog.some((m) => String(m?.provider || '') === prov && String(m?.id || m?.model || '') === mod)
+        const exists = catalog.some((m) => String(m?.provider || prov) === prov && String(m?.id || m?.model || '') === mod)
         if (!exists) {
           this.telemetry?.recordEvent?.('role_model_override_skipped', { role, provider: prov, model: mod, reason: 'model_not_registered_in_profile' })
           return null
@@ -424,6 +385,7 @@ export class AgentSessionHost {
 
   async spawnAndRunAgent({
     role,
+    promptKey = '',
     prompt,
     sessionId = '',
     nodeId = '',
@@ -478,12 +440,29 @@ export class AgentSessionHost {
     let liveHandleRef = null
     let thresholdCancelled = false
 
-    const roleOverride = await this._resolveRoleModelOverride(role)
+    const routedModel = await resolveHostSessionModelAndWindow(this, {
+      role,
+      sessionId: effSid,
+      nodeId,
+      reviewId,
+      questionId,
+      preferResume,
+    })
+    const roleOverride = routedModel
+      ? {
+          provider: routedModel.provider,
+          model: routedModel.model,
+          ...(routedModel.reasoningEffort ? { reasoningEffort: routedModel.reasoningEffort } : {}),
+        }
+      : null
+    const sessionEffectiveWindow = Number(routedModel?.effectiveContextWindow || 0) > 0
+      ? Number(routedModel.effectiveContextWindow)
+      : this.effectiveContextWindow
     const mergedAgentOptions = { ...this.defaultAgentOptions, ...(roleOverride || {}), ...agentOptions }
     delete mergedAgentOptions.contextWindowTokens
     delete mergedAgentOptions.effectiveContextWindow
     const effEffort = await this._resolveSafeReasoningEffort(
-      agentOptions?.reasoningEffort || ROLE_EFFORT_MAP[role],
+      agentOptions?.reasoningEffort || routedModel?.reasoningEffort || ROLE_EFFORT_MAP[role],
       mergedAgentOptions.provider,
       mergedAgentOptions.model,
     )
@@ -512,6 +491,7 @@ export class AgentSessionHost {
       }
       this.mountCapabilitiesOnAgent(agentCtx, agent, {
         role,
+        promptKey,
         nodeId,
         reviewId,
         conferenceId,
@@ -527,11 +507,12 @@ export class AgentSessionHost {
         allowedNativeOverride,
         cleanupFns,
         turnSignals,
+        sessionEffectiveContextWindow: sessionEffectiveWindow,
         onNativeThresholdHit: (ev) => {
           // v0.4.3-alpha.4 蚁穴 #2 双保险：只读相位（37% 问诊 / 62% 夜科学 / 85% 只读遗嘱）绝不被时钟钩子误杀
           if (ev.trigger !== 'NODE_TERMINATED' && this.isSessionReadonly(effSid)) return
           nativeThresholds.push(ev)
-          if (ev.trigger === 'HOLIDAY_52') this.setSessionReadonly(effSid, true, 'HOLIDAY_52')
+          if (ev.trigger === 'HOLIDAY_52') this.setSessionReadonly(effSid, true, 'HOLIDAY_BUFFER')
           if (['REFLECT_37', 'HOLIDAY_52', 'HANDOFF_SEAL', 'NODE_TERMINATED'].includes(ev.trigger)) {
             thresholdCancelled = true
             try { liveHandleRef?.agent?.cancel?.({ kind: 'hook', reason: ev.trigger }) } catch {}
@@ -605,9 +586,20 @@ export class AgentSessionHost {
       }
     }
     const crossCwd = this._isCrossCwd(metaCwd)
+    const assignedModelSnapshot = mergedAgentOptions.provider && mergedAgentOptions.model
+      ? {
+          modelId: routedModel?.modelId || `${mergedAgentOptions.provider}/${mergedAgentOptions.model}`,
+          provider: String(mergedAgentOptions.provider),
+          model: String(mergedAgentOptions.model),
+          effectiveContextWindow: sessionEffectiveWindow,
+          routingReason: routedModel?.routingReason || 'default_binding',
+          strategy: routedModel?.strategy || 'DEFAULT',
+        }
+      : null
     this.telemetry.recordSessionStart({
       sessionId: effSid,
       role,
+      promptKey: promptKey || '',
       questionId,
       nodeId,
       branchId,
@@ -622,6 +614,23 @@ export class AgentSessionHost {
       resumedFromDisk,
       title: sessionTitle,
     })
+    if (assignedModelSnapshot && this.telemetry?.state?.sessions?.[effSid]) {
+      this.telemetry.state.sessions[effSid].assignedModel = assignedModelSnapshot
+      this.telemetry.flush?.()
+    }
+    if (
+      assignedModelSnapshot
+      && nodeId
+      && (role === 'explorer' || role === 'lineage_companion')
+      && typeof this.bridge?.control === 'function'
+    ) {
+      await this.bridge.control('control_plane/record_node_model_binding', {
+        workspace_root: this.workspaceRoot,
+        node_id: nodeId,
+        role,
+        binding: assignedModelSnapshot,
+      }).catch(() => {})
+    }
 
     await this.attachAndNameSession(handle.agent.session, sessionTitle, { crossCwd })
 
@@ -664,6 +673,7 @@ export class AgentSessionHost {
       nodeId,
       questionId,
       uiLabel: sessionTitle,
+      effectiveContextWindow: sessionEffectiveWindow,
       startedAt: Date.now(),
       turnSignals,
       nativeThresholds,
@@ -676,8 +686,14 @@ export class AgentSessionHost {
     })
 
     try {
+      let beforeCount = null
+      if (resumedFromDisk && prompt && !readonly) {
+        const beforeMsgs = await this._readSessionMessages(effSid, handle?.agent?.session)
+        if (Array.isArray(beforeMsgs)) beforeCount = beforeMsgs.length
+      }
+      let followupMeta = { transientNetworkFailure: false }
       if (prompt && !readonly) {
-        await this._runFollowupTurn(effSid, handle, prompt, signal, role)
+        followupMeta = await this._runFollowupTurn(effSid, handle, prompt, signal, role)
       }
 
       if (signal?.aborted) {
@@ -693,16 +709,23 @@ export class AgentSessionHost {
       thresholdCancelled = false
 
       if (role === 'explorer' && nodeId) {
-        await syncLivePressureToDb(this.ctx, handle.agent, this.bridge, this.workspaceRoot, nodeId, this.effectiveContextWindow)
+        await syncLivePressureToDb(this.ctx, handle.agent, this.bridge, this.workspaceRoot, nodeId, sessionEffectiveWindow)
       }
 
-      const blackboxSummary = role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, effSid, 8000, handle?.agent?.session) : ''
-      const lastAssistantText = await this._readLastAssistantText(effSid, handle?.agent?.session)
+      const blackboxSummary = role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, effSid, 12000, handle?.agent?.session) : ''
+      let lastAssistantText = ''
+      if (beforeCount !== null) {
+        const afterMsgs = await this._readSessionMessages(effSid, handle?.agent?.session)
+        lastAssistantText = extractDeltaTurnMetrics(afterMsgs, beforeCount).lastAssistantText
+      } else {
+        lastAssistantText = await this._readLastAssistantText(effSid, handle?.agent?.session)
+      }
 
       if (!keepAliveAfterIdle) {
         await disposeAll(isAbnormalEnd ? 'interrupted_unclaimed' : 'completed', turnEndReason)
       }
 
+      const transientNetFail = Boolean(followupMeta?.transientNetworkFailure || (isAbnormalEnd && isTransientProviderError(turnEndReason)))
       return {
         sessionId: effSid,
         role,
@@ -712,6 +735,7 @@ export class AgentSessionHost {
         nativeThresholds,
         turnEndReason,
         isAbnormalEnd: Boolean(isAbnormalEnd),
+        transientNetworkFailure: transientNetFail,
         blackboxSummary,
         lastAssistantText,
         handle: keepAliveAfterIdle ? handle : null,
@@ -744,11 +768,15 @@ export class AgentSessionHost {
       if (signal.aborted) onAbortSignal()
       else signal.addEventListener('abort', onAbortSignal, { once: true })
     }
+    let transientNetworkFailure = false
     try {
+      let sentPromptOnce = false
       await runWithTransientRetry(
         async () => {
           if (signal?.aborted) return
-          handle.agent.followup(createUserTextMessage(promptText, 'user'))
+          const msgToSend = sentPromptOnce ? '上一回合因瞬时网络/限流抖动中断，请继续完成上一条指令。' : promptText
+          sentPromptOnce = true
+          handle.agent.followup(createUserTextMessage(msgToSend, 'user'))
           await createAbortGraceRace(signal, handle.agent.whenIdle())
           const reason = await this.inspectLastTurnEndReason(sessionId, handle?.agent?.session)
           if (!signal?.aborted && reason?.kind !== 'aborted' && reason?.kind !== 'error' && notes.length) {
@@ -773,13 +801,20 @@ export class AgentSessionHost {
           },
         },
       ).catch((err) => {
+        if (isTransientProviderError(err)) transientNetworkFailure = true
         if (err?.code !== 'CONTENT_REFUSED') {
-          this.telemetry?.recordEvent?.('followup_turn_error', { sessionId, role, error: String(err?.message || err) })
+          this.telemetry?.recordEvent?.('followup_turn_error', {
+            sessionId,
+            role,
+            transientNetworkFailure,
+            error: String(err?.message || err),
+          })
         }
       })
     } finally {
       if (signal) signal.removeEventListener('abort', onAbortSignal)
     }
+    return { transientNetworkFailure }
   }
 
   /** 查询指定会话的当前上下文占用比例（0..1），供研讨会 78% 伴随保护阀使用。 */
@@ -797,27 +832,28 @@ export class AgentSessionHost {
     }
     const beforeMsgs = await this._readSessionMessages(sessionId, entry.handle?.agent?.session)
     const beforeCount = Array.isArray(beforeMsgs) ? beforeMsgs.length : null
-    await this._runFollowupTurn(sessionId, entry.handle, promptText, signal, entry.role)
+    const followupMeta = await this._runFollowupTurn(sessionId, entry.handle, promptText, signal, entry.role)
     if (signal?.aborted) {
       const err = new Error('GREATWALL_RUN_ABORTED')
       err.code = 'GREATWALL_RUN_ABORTED'
       throw err
     }
     let pressurePct = null
+    const entryWindow = Number(entry.effectiveContextWindow || 0) || this.effectiveContextWindow
     if (entry.role === 'explorer' && entry.nodeId) {
-      const syncRes = await syncLivePressureToDb(this.ctx, entry.handle.agent, this.bridge, this.workspaceRoot, entry.nodeId, this.effectiveContextWindow)
+      const syncRes = await syncLivePressureToDb(this.ctx, entry.handle.agent, this.bridge, this.workspaceRoot, entry.nodeId, entryWindow)
       const rowData = syncRes?.data ?? syncRes ?? {}
       if (typeof rowData.pressure_pct === 'number' && Number.isFinite(rowData.pressure_pct)) {
         pressurePct = rowData.pressure_pct
       } else {
-        const s = sampleAgentContextPressure(this.ctx, entry.handle.agent, this.effectiveContextWindow)
-        if (s.pressureTokens > 0) pressurePct = s.pressureTokens / Math.max(1, s.contextWindow || this.effectiveContextWindow)
+        const s = sampleAgentContextPressure(this.ctx, entry.handle.agent, entryWindow)
+        if (s.pressureTokens > 0) pressurePct = s.pressureTokens / Math.max(1, s.contextWindow || entryWindow)
       }
     }
     const turnEndReason = await this.inspectLastTurnEndReason(sessionId, entry.handle?.agent?.session)
     this._recordContentRefusal(sessionId, entry.role, turnEndReason)
     const wasThresholdCancel = Boolean(entry.consumeThresholdCancel?.())
-    const blackbox = entry.role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, sessionId, 8000, entry.handle?.agent?.session) : ''
+    const blackbox = entry.role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, sessionId, 12000, entry.handle?.agent?.session) : ''
     let lastAssistantText = ''
     let hasNewAssistantReply = false
     let turnToolCallCount = null
@@ -841,6 +877,7 @@ export class AgentSessionHost {
       nativeThresholds: entry.nativeThresholds || [],
       turnEndReason,
       isAbnormalEnd: Boolean(!wasThresholdCancel && turnEndReason && (turnEndReason.kind === 'error' || turnEndReason.kind === 'aborted')),
+      transientNetworkFailure: Boolean(followupMeta?.transientNetworkFailure || isTransientProviderError(turnEndReason)),
     }
   }
 

@@ -32,7 +32,7 @@ class TestP0ContractsAndCleanroom(unittest.TestCase):
         self.assertTrue(clk["reflection_sequential_turn_boundary"])
         self.assertTrue(clk["handoff_explorer_final_summary_turn"])
         self.assertNotIn("reflection_max_pointer_hints", clk)
-        self.assertEqual(clk["reflection_max_turns"], 2)
+        self.assertEqual(clk["reflection_max_turns"], 3)
 
         orch = cfg["orchestration_and_eval"]
         self.assertEqual(orch["version"], "0.4.3")
@@ -94,8 +94,10 @@ class TestP0ContractsAndCleanroom(unittest.TestCase):
         yaml_path = ROOT_DIR / "core_python" / "prompts" / "holiday_prompts.yaml"
         text = yaml_path.read_text(encoding="utf-8")
         ids = [int(m) for m in re.findall(r"^\s*-\s*id:\s*(\d+)\s*$", text, re.MULTILINE)]
-        self.assertEqual(ids, list(range(1, 30)))
+        # v0.4.3-alpha.7：精炼为 24 条高密度思想实验卡（1..24）+ 3 条导师视角卡（25..27）
+        self.assertEqual(ids, list(range(1, 28)))
         self.assertIn("supervisor_only", text)
+        self.assertIn("holiday_52", text)
 
     def test_skill_ledger_v3_and_artifacts_exist(self) -> None:
         ledger_path = ROOT_DIR / "core_python" / "skills" / "SKILL_LEDGER.json"
@@ -113,7 +115,7 @@ class TestP0ContractsAndCleanroom(unittest.TestCase):
 
     def test_43_tools_schema_consistency_and_enums(self) -> None:
         defs = mcp.TOOL_DEFINITIONS
-        self.assertEqual(len(defs), 43)
+        self.assertEqual(len(defs), 42)
         def_names = {d["name"] for d in defs}
         self.assertEqual(def_names, set(mcp._TOOL_REGISTRY.keys()))
         self.assertEqual(def_names, set(helpers.ALL_TOOL_NAMES))

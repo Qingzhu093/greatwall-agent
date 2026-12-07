@@ -1092,6 +1092,125 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         self.assertNotIn("2400", str(err_over.exception))
         self.assertIn("内容过长", str(err_over.exception))
 
+    def test_8_parse0_per_question_max_active_branches_and_seed_prompt(self) -> None:
+        """Hotfix #R4-1/2：Parse 0 支持显式单题上限且按 seed_families slot_quota 之和自动撑开不静默砍槽，同时兼容 seed_prompt。"""
+        from core_python.mcp_server.control_plane import init_parse0_contract
+        from core_python.mcp_server.control_plane.tree_frontier import ensure_parse0_seed_trees
+
+        # 1) 不传 max_active_branches_per_question，但显式给 3 棵树 2/2/2（总和 6）-> 自动撑开单题上限至 6，不静默砍成 1/1/1
+        with tempfile.TemporaryDirectory(prefix="gw_a5_p0_slots_") as td:
+            ws = Path(td)
+            c = open_rw_connection(ws / "gw.db", init_schema=True)
+            try:
+                init_parse0_contract(
+                    c,
+                    goal_and_completion_md="# Q3 Goal",
+                    subquestions=["Q3"],
+                    seed_families=[
+                        {"family_id": "fam_a", "question_id": "Q3", "mechanism_signature": "A", "slot_quota": 2, "seed_prompt": "蓝图A专属内容"},
+                        {"family_id": "fam_b", "question_id": "Q3", "mechanism_signature": "B", "slot_quota": 2, "seed_prompt": "蓝图B专属内容"},
+                        {"family_id": "fam_c", "question_id": "Q3", "mechanism_signature": "C", "slot_quota": 2, "seed_prompt": "蓝图C专属内容"},
+                    ],
+                )
+                m_auto = int(c.execute("SELECT max_active_branches FROM subproblem_runtime_state WHERE question_id='Q3'").fetchone()["max_active_branches"])
+                self.assertEqual(m_auto, 6, "显式 2/2/2 不得被默认上限 3 静默砍成 1/1/1")
+
+                # 2) alpha.6 支柱 4 严格数学守恒：默认 max_concurrent_workers=6 时单题配 7 必须 Fail-Closed 拦截；
+                #    显式声明 max_concurrent_workers=7 后才精确生效 7（2/2/2 + 1 机动槽）
+                with self.assertRaises(FailClosedError):
+                    init_parse0_contract(
+                        c,
+                        goal_and_completion_md="# Q3 Goal",
+                        subquestions=["Q3"],
+                        max_active_branches_by_question={"Q3": 7},
+                        seed_families=[
+                            {"family_id": "fam_a", "question_id": "Q3", "mechanism_signature": "A", "slot_quota": 2, "seed_prompt": "蓝图A专属内容"},
+                            {"family_id": "fam_b", "question_id": "Q3", "mechanism_signature": "B", "slot_quota": 2, "seed_prompt": "蓝图B专属内容"},
+                            {"family_id": "fam_c", "question_id": "Q3", "mechanism_signature": "C", "slot_quota": 2, "seed_prompt": "蓝图C专属内容"},
+                        ],
+                    )
+                init_parse0_contract(
+                    c,
+                    goal_and_completion_md="# Q3 Goal",
+                    subquestions=["Q3"],
+                    max_concurrent_workers=7,
+                    max_active_branches_by_question={"Q3": 7},
+                    seed_families=[
+                        {"family_id": "fam_a", "question_id": "Q3", "mechanism_signature": "A", "slot_quota": 2, "seed_prompt": "蓝图A专属内容"},
+                        {"family_id": "fam_b", "question_id": "Q3", "mechanism_signature": "B", "slot_quota": 2, "seed_prompt": "蓝图B专属内容"},
+                        {"family_id": "fam_c", "question_id": "Q3", "mechanism_signature": "C", "slot_quota": 2, "seed_prompt": "蓝图C专属内容"},
+                    ],
+                )
+                m_exp = int(c.execute("SELECT max_active_branches FROM subproblem_runtime_state WHERE question_id='Q3'").fetchone()["max_active_branches"])
+                self.assertEqual(m_exp, 7)
+
+                ensure_parse0_seed_trees(c, workspace_root=str(ws))
+                quotas = {
+                    r["family_id"]: int(r["slot_quota"])
+                    for r in c.execute("SELECT family_id, slot_quota FROM method_families WHERE question_id='Q3'").fetchall()
+                }
+                self.assertEqual(quotas, {"fam_a": 2, "fam_b": 2, "fam_c": 2})
+                lead_goals = [r["goal_md"] for r in c.execute("SELECT goal_md FROM tree_frontier_leads WHERE question_id='Q3'").fetchall()]
+                self.assertTrue(any("蓝图A专属内容" in g for g in lead_goals), "seed_prompt 必须正确透传写入首代工单")
+            finally:
+                c.close()
+
+    def test_9_raw_file_closed_loop_policy_snapshot_and_reval(self) -> None:
+        """Hotfix #R4-3：多文件子目录闭环策略（raw_file）冻结快照保留相对路径与同包导入，且支持 Stage B 重评。"""
+        from core_python.evaluators.isolated_runner import run_isolated_instrument, run_stage_b_revaluation
+
+        with tempfile.TemporaryDirectory(prefix="gw_a5_raw_loop_") as td:
+            root = Path(td)
+            wt = root / "wt"
+            (wt / "code").mkdir(parents=True, exist_ok=True)
+            (wt / "code" / "helper.py").write_text("FACTOR = 21\n", encoding="utf-8")
+            (wt / "code" / "policy.py").write_text(
+                "import helper\n"
+                "class Policy:\n"
+                "    def step(self, obs):\n"
+                "        return helper.FACTOR * obs['x']\n",
+                encoding="utf-8",
+            )
+            inst = root / "env_inst.py"
+            inst.write_text(
+                "import importlib.util\n"
+                "def evaluate(artifact, spec, tier='official'):\n"
+                "    p = artifact['artifact_path']\n"
+                "    ms = importlib.util.spec_from_file_location('_cand_pol', p)\n"
+                "    mod = importlib.util.module_from_spec(ms)\n"
+                "    ms.loader.exec_module(mod)\n"
+                "    val = mod.Policy().step({'x': 2})\n"
+                "    return {'status': 'OK', 'verdict': None, 'score': float(val), 'tracks': {'val': float(val)}, 'details': 'ok'}\n",
+                encoding="utf-8",
+            )
+            snap_dir = root / "snap"
+            stage_a_json = root / "stage_a.json"
+            res = run_isolated_instrument(
+                instrument_path=inst,
+                instrument_role="ENV",
+                artifact_path=wt / "code" / "policy.py",
+                spec={},
+                tier="official",
+                artifact_schema="raw_file",
+                worktree_root=str(wt),
+                persist_stage_a_path=str(stage_a_json),
+                code_snapshot_path=snap_dir,
+            )
+            self.assertEqual(res["status"], "OK", f"冻结多文件闭环策略应正常导入同目录模块: {res}")
+            self.assertEqual(res["tracks"]["val"], 42.0)
+
+            # 验证基于持久化 stage_a.json + snap_dir 的 Stage B 重评同样命中 code/policy.py 且可导入 helper
+            res2 = run_stage_b_revaluation(
+                instrument_path=inst,
+                instrument_role="ENV",
+                stage_a_output_path=stage_a_json,
+                spec={},
+                tier="official",
+                code_snapshot_path=str(snap_dir),
+            )
+            self.assertEqual(res2["status"], "OK", f"Stage B 重评应正常恢复子目录路径与同包导入: {res2}")
+            self.assertEqual(res2["tracks"]["val"], 42.0)
+
 
 if __name__ == "__main__":
     unittest.main()

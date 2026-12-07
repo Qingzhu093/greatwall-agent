@@ -220,16 +220,27 @@ def _open_bounties(
     *,
     blind_sanitized: bool = False,
 ) -> list[dict[str, Any]]:
+    """返回全部 LOAD_BEARING 承重必破悬赏 + 最新 `limit` 条 NON_BLOCKING 开放启发备忘（避免高数量非阻塞项挤掉承重项或漏展示）。"""
     out: list[dict[str, Any]] = []
-    for r in conn.execute(
+    lb_rows = conn.execute(
         """
         SELECT gap_id, gap_tier, blocked_family_id, formal_statement_md
         FROM open_lemma_gaps
-        WHERE question_id = ? AND status = 'OPEN'
-        ORDER BY CASE WHEN gap_tier = 'LOAD_BEARING' THEN 0 ELSE 1 END, created_at DESC LIMIT ?
+        WHERE question_id = ? AND status = 'OPEN' AND gap_tier = 'LOAD_BEARING'
+        ORDER BY created_at DESC
+        """,
+        (question_id,),
+    ).fetchall()
+    nb_rows = conn.execute(
+        """
+        SELECT gap_id, gap_tier, blocked_family_id, formal_statement_md
+        FROM open_lemma_gaps
+        WHERE question_id = ? AND status = 'OPEN' AND COALESCE(gap_tier, 'NON_BLOCKING') != 'LOAD_BEARING'
+        ORDER BY created_at DESC LIMIT ?
         """,
         (question_id, max(1, int(limit))),
-    ).fetchall():
+    ).fetchall()
+    for r in (*lb_rows, *nb_rows):
         item: dict[str, Any] = {
             "gap_id": str(r["gap_id"]),
             "gap_tier": str(r["gap_tier"] or "NON_BLOCKING"),
@@ -298,15 +309,13 @@ def build_library_overview(
     q_filter = str(filter_text or "").strip()
     blind_sanitized = str(access_tier) == "TIER_VERIFIER_BLIND_VERIFY"
 
-    sub = conn.execute("SELECT * FROM subproblem_runtime_state WHERE question_id = ?", (qid,)).fetchone()
-    p0 = conn.execute(
-        "SELECT goal_and_completion_md, delivery_spec_md, latest_ruling_summary_md FROM parse0_contract WHERE contract_id = 'active'"
-    ).fetchone()
-    active_rev = get_subproblem_active_spec_revision(conn, qid)
+    from ..mcp_core_helpers import load_subproblem_constitution
 
-    question_goal_md = str(sub["question_goal_md"] or "").strip() if sub is not None else ""
-    if not question_goal_md:
-        question_goal_md = str(p0["goal_and_completion_md"] or "").strip() if p0 is not None else ""
+    sub = conn.execute("SELECT * FROM subproblem_runtime_state WHERE question_id = ?", (qid,)).fetchone()
+    constitution = load_subproblem_constitution(conn, qid, max_goal_chars=2400, max_ruling_chars=1800)
+    active_rev = max(get_subproblem_active_spec_revision(conn, qid), int(constitution.get("active_spec_revision") or 0))
+    question_goal_md = str(constitution.get("question_goal_md") or "")
+    latest_ruling_summary_md = str(constitution.get("latest_ruling_summary_md") or "")
 
     insts_all = _active_instrument_roster(conn, qid)
     if q_filter and scope_u in ("ALL", "INSTRUMENTS"):
@@ -337,7 +346,8 @@ def build_library_overview(
         "filter_text": q_filter,
         "full_overview_unlocked": bool(allow_full_overview),
         "active_spec_revision": active_rev,
-        "question_goal_md": (question_goal_md[:1800] if (scope_u == "ALL" and not allow_full_overview) else ""),
+        "question_goal_md": (question_goal_md if scope_u == "ALL" else ""),
+        "latest_ruling_summary_md": (latest_ruling_summary_md if scope_u == "ALL" else ""),
         "dispatch_state": str(sub["dispatch_state"]) if sub is not None else "DISPATCHING",
         "completed_nodes_since_last_l3": int(sub["completed_nodes_since_last_l3"] or 0) if sub is not None else 0,
         "active_instruments": insts,
@@ -419,11 +429,8 @@ def build_library_overview(
         payload["topic_surveys_menu"] = []
         payload["topic_surveys_total"] = 0
 
-    payload["open_lemma_gaps"] = _open_bounties(conn, qid, 8, blind_sanitized=blind_sanitized) if scope_u == "ALL" else []
+    payload["open_lemma_gaps"] = _open_bounties(conn, qid, 15, blind_sanitized=blind_sanitized) if scope_u == "ALL" else []
     payload["latest_archive_map"] = _latest_archive_map(conn, qid) if scope_u == "ALL" else None
-    payload["latest_ruling_summary_md"] = (
-        str(p0["latest_ruling_summary_md"] or "")[:400] if (p0 is not None and scope_u == "ALL") else ""
-    )
     if donor_family_ids and not blind_sanitized:
         payload["synthesis_donor_family_ids"] = sorted(donor_family_ids)
     return payload

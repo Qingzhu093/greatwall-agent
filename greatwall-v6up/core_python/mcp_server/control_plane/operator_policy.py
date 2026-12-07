@@ -26,6 +26,7 @@ OCCUPIED_BRANCHES = """
     WHERE n.question_id = ?
       AND COALESCE(n.is_pruned, 0) = 0
       AND COALESCE(n.is_revise_leaf, 0) = 0
+      AND COALESCE(n.is_human_reserve, 0) = 0
       AND (
         s.node_id IS NOT NULL OR (
             n.node_status IN ('EXPLORING','ACTIVE_REVISING','AWAITING_TRIAGE','PENDING_REVIEW')
@@ -99,10 +100,44 @@ def effective_policy(
         key: (base[key] if (base is not None and key in base and base[key] is not None) else default)
         for key, default in DEFAULT_POLICY.items()
     }
+    if base is not None and base.get("max_concurrent_workers") is not None:
+        result["max_concurrent_workers"] = int(base["max_concurrent_workers"])
     for row in arrangements:
         if scoped_to(row, question_id, node_id):
             result.update(row["patch"])
     return result
+
+
+def load_effective_question_policy(
+    conn: sqlite3.Connection,
+    question_id: str = "",
+    node_id: str = "",
+    *,
+    arrangements: list[dict[str, Any]] | None = None,
+    state_row: sqlite3.Row | dict[str, Any] | None = None,
+    contract_row: sqlite3.Row | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """单源策略读取入口：自动合并 parse0_contract + subproblem_runtime_state + 生效运行安排，杜绝调用方漏拼字段被 DEFAULT_POLICY 架空。"""
+    p0 = contract_row
+    if p0 is None:
+        p0 = conn.execute(
+            "SELECT max_concurrent_workers, max_revise_per_family, human_reserve_slots FROM parse0_contract WHERE contract_id='active'"
+        ).fetchone()
+    st = state_row
+    if st is None and question_id:
+        st = conn.execute("SELECT * FROM subproblem_runtime_state WHERE question_id=?", (question_id,)).fetchone()
+    merged_base: dict[str, Any] = {}
+    if p0 is not None:
+        p0_d = dict(p0)
+        for col in ("max_concurrent_workers", "max_revise_per_family", "human_reserve_slots"):
+            if col in p0_d and p0_d[col] is not None:
+                merged_base[col] = p0_d[col]
+    if st is not None:
+        for k, v in dict(st).items():
+            if v is not None:
+                merged_base[k] = v
+    arrs = active_arrangements(conn) if arrangements is None else arrangements
+    return effective_policy(arrs, question_id, node_id, base=merged_base)
 
 
 def worker_slot_cap(policy: dict, requested: int | None = None) -> int:

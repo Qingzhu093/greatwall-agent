@@ -141,7 +141,7 @@ def tool_submit_node_handoff(
     now = utc_now_iso()
     fid = str(node["family_id"] or "")
     claimed_lead_row = conn.execute(
-        "SELECT lead_id, lead_kind, target_review_id FROM tree_frontier_leads WHERE claimed_by_node_id = ? LIMIT 1",
+        "SELECT lead_id, lead_kind, target_review_id, revision_mode FROM tree_frontier_leads WHERE claimed_by_node_id = ? LIMIT 1",
         (node_id,),
     ).fetchone()
     is_revise_leaf = (
@@ -150,6 +150,16 @@ def tool_submit_node_handoff(
         or (claimed_lead_row is not None and str(claimed_lead_row["lead_kind"] or "") == "REVISE_MANUSCRIPT")
     )
     target_revise_rid = str(claimed_lead_row["target_review_id"] or "").strip() if claimed_lead_row else ""
+    node_keys = set(node.keys())
+    node_revision_mode = (
+        (str(node["revision_mode"] or "").strip().upper() if "revision_mode" in node_keys else "")
+        or (str(claimed_lead_row["revision_mode"] or "").strip().upper() if claimed_lead_row else "")
+        or ("FIX" if is_revise_leaf else "")
+    )
+    origin_research_nid = (
+        (str(node["origin_research_node_id"] or "").strip() if "origin_research_node_id" in node_keys else "")
+        or node_id
+    )
 
     if bool(is_empty_crash):
         scratch = _loads_list(node["scratch_log_json"])
@@ -176,8 +186,9 @@ def tool_submit_node_handoff(
                     target_review_id=target_revise_rid,
                     is_passive_interruption=True,
                     is_empty_crash=True,
-                    reason_md=str(about_md or readme_md or "杂务铲子空崩溃中断"),
+                    reason_md=str(about_md or readme_md or "退修专员空崩溃中断"),
                     now=now,
+                    revision_mode=node_revision_mode or "FIX",
                 )
             else:
                 conn.execute(
@@ -247,14 +258,12 @@ def tool_submit_node_handoff(
             blocking_gap_formal_statement = readme[:600]
 
     bound_obs_rows = _handoff_observations(conn, node_id, clean_obs_ids)
+    # v0.4.3-alpha.7：解除上古单文件/强官方 Obs 硬拦截——支持非仪器直接自验/理论推导/复合脚本节点正常封存
+    measured_without_official_obs = False
     if grade == "MEASURED":
         valid_rows = [row for row in bound_obs_rows if row["obs_status"] in _VALID_FORMAL_OBSERVATIONS]
         if not valid_rows:
-            raise FailClosedError(ERR_INVALID_INPUT, "MEASURED 交班必须绑定至少一条有效正式观测")
-        if node["artifact_dirty_since_last_obs"] and candidate_rel_path:
-            current = safe_resolve_in_worktree(str(node["worktree_abs_path"]), candidate_rel_path)
-            if current.is_file() and sha256_file(current) not in {row["candidate_entry_sha256"] for row in valid_rows}:
-                raise FailClosedError(ERR_LOCKED, "人工修改后的候选尚无对应实测，旧观测仍可作为历史证据绑定")
+            measured_without_official_obs = True
 
     clean_dead_ends: list[dict[str, Any]] = []
     transient_env_logs: list[dict[str, Any]] = []
@@ -310,7 +319,15 @@ def tool_submit_node_handoff(
         if raw_out not in ("", "UNTESTED"):
             raise FailClosedError(ERR_INVALID_INPUT, "本节点没有待核销的夜科学赌注")
 
-    clean_lemmas = _prepare_manuscripts(conn, node, manuscript_submissions or [])
+    valid_node_obs_ids = [str(row["obs_id"]) for row in bound_obs_rows if row["obs_status"] in _VALID_FORMAL_OBSERVATIONS]
+    clean_lemmas = _prepare_manuscripts(
+        conn,
+        node,
+        manuscript_submissions or [],
+        is_salvage_leaf=bool(is_revise_leaf and node_revision_mode == "SALVAGE"),
+        target_revise_rid=target_revise_rid,
+        default_obs_ids=valid_node_obs_ids,
+    )
     omitted_large_data_files: list[dict[str, Any]] = []
     for lm in clean_lemmas:
         omitted_large_data_files.extend(lm.get("omitted_large_data_files") or [])
@@ -366,10 +383,20 @@ def tool_submit_node_handoff(
     for lm in clean_lemmas:
         lm["snapshot_abs_path"] = node_snap_path
 
+    # 根治 code_diff=0 低级 Bug：previous_snapshot_abs_path 查真实父节点 parent_node_id 的 retained_snapshot_abs_path
+    parent_snap_abs: str | None = None
+    parent_nid_str = str(node["parent_node_id"] or "").strip()
+    if parent_nid_str:
+        prow_snap = conn.execute(
+            "SELECT retained_snapshot_abs_path FROM lineage_nodes WHERE node_id = ?",
+            (parent_nid_str,),
+        ).fetchone()
+        if prow_snap is not None and str(prow_snap["retained_snapshot_abs_path"] or "").strip():
+            parent_snap_abs = str(prow_snap["retained_snapshot_abs_path"]).strip()
     sanitized_diff = extract_sanitized_code_diff_md(
         worktree_abs_path=str(node["worktree_abs_path"]),
         candidate_rel_path=candidate_rel_path,
-        previous_snapshot_abs_path=node["retained_snapshot_abs_path"],
+        previous_snapshot_abs_path=parent_snap_abs or node["retained_snapshot_abs_path"],
     )
 
     is_pruned_drain = bool(int(node["is_pruned"] or 0)) or str(node["pending_handoff_reason"] or "").startswith(
@@ -507,15 +534,20 @@ def tool_submit_node_handoff(
             inh_s1_json: str | None = None
             inh_s1_locked: str | None = None
             eff_supersedes = list(lm["declared_supersedes"])
+            eff_salvaged_from = str(lm.get("salvaged_from_review_id") or "")
             if lm["revises_review_id"]:
                 prow = conn.execute(
                     """
                     SELECT candidate_tier, novelty_score, significance_score,
-                           stage1_ledger_json, stage1_locked_at, declared_supersedes_json
+                           stage1_ledger_json, stage1_locked_at, declared_supersedes_json,
+                           salvaged_from_review_id
                     FROM review_queue WHERE review_id = ?
                     """,
                     (lm["revises_review_id"],),
                 ).fetchone()
+                if prow is not None and not eff_salvaged_from and str(prow["salvaged_from_review_id"] or "").strip():
+                    # SALVAGE 新稿经 FIX 退修重投时继承源头 salvaged_from_review_id，防再次被拒时绕过禁止套娃打捞红线
+                    eff_salvaged_from = str(prow["salvaged_from_review_id"]).strip()
                 if (
                     prow is not None
                     and str(prow["stage1_locked_at"] or "").strip()
@@ -535,7 +567,8 @@ def tool_submit_node_handoff(
             conn.execute(
                 """
                 INSERT INTO review_queue(
-                    review_id, question_id, source_node_id, source_type, proposer_session_id,
+                    review_id, question_id, source_node_id, origin_research_node_id, salvaged_from_review_id,
+                    source_type, proposer_session_id,
                     review_status, candidate_tier, novelty_score, significance_score,
                     stage1_ledger_json, stage1_locked_at,
                     manuscript_title, spec_revision, column_a_snapshot_md, column_b_snapshot_md,
@@ -543,12 +576,14 @@ def tool_submit_node_handoff(
                     manuscript_dir_rel_path, supporting_rel_paths_json, revises_review_id, manuscript_lineage_key,
                     declared_supersedes_json, capsule_api_md, sanitized_code_diff_md, non_blocking,
                     declared_citations_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     lrev_id,
                     question_id,
                     node_id,
+                    origin_research_nid,
+                    eff_salvaged_from,
                     lm["source_type"],
                     session_id or f"comp_{node_id}",
                     init_rev_status,
@@ -579,21 +614,54 @@ def tool_submit_node_handoff(
             )
             created_review_ids.append(lrev_id)
 
-        # 杂务铲子纯事实三态收尾（不增冗余参数）：带匹配重投 -> 直降 Stage 2；未带重投 -> 被动中断接盘(至多1次) / 正常空手放弃沉 L2
+        # 退修专员收尾（区分 FIX 重投直通 Stage 2 vs SALVAGE 独立打捞重走 Stage 1，及主动放弃/被动中断）
         if is_revise_leaf and target_revise_rid:
-            has_match_resubmit = any(lm["revises_review_id"] == target_revise_rid for lm in clean_lemmas)
-            if has_match_resubmit:
-                revise_leaf_outcome = {"outcome": "RESUBMITTED", "target_review_id": target_revise_rid, "new_review_ids": list(created_review_ids)}
-            else:
-                revise_leaf_outcome = _finalize_revise_leaf_without_resubmit(
-                    conn,
-                    node=node,
-                    target_review_id=target_revise_rid,
-                    is_passive_interruption=is_passive_interrupt,
-                    is_empty_crash=False,
-                    reason_md=readme,
-                    now=now,
+            if node_revision_mode == "SALVAGE":
+                has_salvage_submit = any(
+                    str(lm.get("salvaged_from_review_id") or "") == target_revise_rid for lm in clean_lemmas
                 )
+                if has_salvage_submit:
+                    conn.execute(
+                        "UPDATE review_queue SET feedback_consumed_at = COALESCE(feedback_consumed_at, ?), updated_at = ? WHERE review_id = ?",
+                        (now, now, target_revise_rid),
+                    )
+                    revise_leaf_outcome = {
+                        "outcome": "SALVAGE_SUBMITTED",
+                        "revision_mode": "SALVAGE",
+                        "target_review_id": target_revise_rid,
+                        "new_review_ids": list(created_review_ids),
+                    }
+                else:
+                    revise_leaf_outcome = _finalize_revise_leaf_without_resubmit(
+                        conn,
+                        node=node,
+                        target_review_id=target_revise_rid,
+                        is_passive_interruption=is_passive_interrupt,
+                        is_empty_crash=False,
+                        reason_md=readme,
+                        now=now,
+                        revision_mode="SALVAGE",
+                    )
+            else:
+                has_match_resubmit = any(lm["revises_review_id"] == target_revise_rid for lm in clean_lemmas)
+                if has_match_resubmit:
+                    revise_leaf_outcome = {
+                        "outcome": "RESUBMITTED",
+                        "revision_mode": "FIX",
+                        "target_review_id": target_revise_rid,
+                        "new_review_ids": list(created_review_ids),
+                    }
+                else:
+                    revise_leaf_outcome = _finalize_revise_leaf_without_resubmit(
+                        conn,
+                        node=node,
+                        target_review_id=target_revise_rid,
+                        is_passive_interruption=is_passive_interrupt,
+                        is_empty_crash=False,
+                        reason_md=readme,
+                        now=now,
+                        revision_mode="FIX",
+                    )
 
         auto_fallowed_family = False
         if (not is_revise_leaf) and (not gentle_exit) and fid:
@@ -601,7 +669,7 @@ def tool_submit_node_handoff(
                 # v0.4.3-alpha.5：proposed_frontier_leads 改为 0..2 条按实填报；
                 # 显式传 [] 绝不硬塞兜底工单（仅兼容未传 None 时自动延续 1 条）
                 if proposed_frontier_leads is None:
-                    raw_leads = [{"lead_kind": "EXTEND", "anchor_node_id": node_id, "goal_md": readme[:600], "priority": 75}]
+                    raw_leads = [{"lead_kind": "EXTEND", "anchor_node_id": node_id, "goal_md": readme[:600], "priority": 50}]
                 else:
                     raw_leads = list(proposed_frontier_leads)[:2]
                 for ld in raw_leads:
@@ -632,7 +700,7 @@ def tool_submit_node_handoff(
                             secondary_node_ids=sec_ids,
                             target_review_id=ld.get("target_review_id"),
                             goal_md=str(ld.get("goal_md") or readme[:600]).strip(),
-                            priority=int(ld.get("priority", 75) or 75),
+                            priority=int(ld.get("priority", 50) or 50),
                             clean_slate=bool(ld.get("clean_slate", False)),
                         )
                     )
@@ -668,16 +736,17 @@ def tool_submit_node_handoff(
                     conn.execute(
                         """
                         INSERT INTO review_queue(
-                            review_id, question_id, source_node_id, source_type, proposer_session_id,
+                            review_id, question_id, source_node_id, origin_research_node_id, source_type, proposer_session_id,
                             review_status, manuscript_title, spec_revision, column_a_snapshot_md, column_b_snapshot_md,
                             bound_obs_ids_json, artifact_rel_path, artifact_snapshot_abs_path, manuscript_lineage_key,
                             non_blocking, created_at, updated_at
-                        ) VALUES (?, ?, ?, 'LEVEL4A_BARRIER', ?, 'STAGE1_TRIAGE', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                        ) VALUES (?, ?, ?, ?, 'LEVEL4A_BARRIER', ?, 'STAGE1_TRIAGE', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                         """,
                         (
                             brev_id,
                             question_id,
                             node_id,
+                            origin_research_nid,
                             session_id or f"comp_{node_id}",
                             f"Barrier Proof ({fid})",
                             node_spec_rev,
@@ -744,6 +813,11 @@ def tool_submit_node_handoff(
             metadata={"role": caller_role, "evidence_grade": grade, "tree_next_action": next_act},
         )
 
+    # v0.4.3-alpha.7：节点微仓库封存落库成功后，安全瘦身 GC 清理 runs/__pycache__/旧抽屉（保留核心源码与硬链接 inputs/ 供参会伴随秒查）
+    from .control_plane.workspace_sync import cleanup_worktree_post_seal
+
+    gc_summary = cleanup_worktree_post_seal(str(node["worktree_abs_path"]))
+
     # 退修纯叶子不递增波次计数；若其放弃重投结案（未生成新审稿单），复查一次全树休耕自然开会条件以防死锁
     opened_conf = (
         check_and_open_wave_conference(conn, question_id=question_id)
@@ -780,6 +854,8 @@ def tool_submit_node_handoff(
         parts.append(
             f"子题 {question_id} 已达波次阈值，自动开启脉冲研讨会 {opened_conf['conference_id']} (Wave {opened_conf['wave_no']})"
         )
+    if measured_without_official_obs:
+        parts.append("提示：本次 MEASURED 交班未绑定当前有效官方 Obs 编号（已放行，请确保结论边界与可复现脚本已在 README 中写清）")
     if revise_leaf_outcome:
         parts.append(f"杂务退修收尾结果：{revise_leaf_outcome.get('outcome')}")
 
@@ -811,6 +887,7 @@ def tool_submit_node_handoff(
             "opened_wave_conference": opened_conf,
             "has_sanitized_diff": bool(sanitized_diff),
             "retained_snapshot_abs_path": node_snap_path,
+            "post_seal_gc": gc_summary,
         },
     )
 

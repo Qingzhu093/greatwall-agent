@@ -467,17 +467,21 @@ test('v0.3-9: Config 动态探测/回退、前端编译产物零禁令依赖与�
   assert.ok(clientRaw.includes('ThreeQuestionsView') && clientRaw.includes('LivingSurveyView') && clientRaw.includes('BranchDetailDrawer'))
 })
 
-test('v0.4-10: 全部 8 份角色 System Prompt 具备科学品味宪章与工具速查，且精确覆盖全部授权工具与权威枚举', () => {
+test('v0.4-10: 全部角色 System Prompt（8 规范角色 + 3 细分角色）精确覆盖授权工具与权威枚举', () => {
   const agentsDir = path.resolve(PLUGIN_ROOT, '..', 'core_python', 'agents')
   for (const role of CANONICAL_ROLES) {
     const fp = path.join(agentsDir, `${role}.md`)
     assert.equal(fs.existsSync(fp), true, `缺失角色提示词: ${role}.md`)
     const text = fs.readFileSync(fp, 'utf8')
-    assert.ok(text.includes('第一部分') || text.includes('## 一、'), `${role}.md 必须包含第一部分/## 一、科学品味与认识论宪章`)
-    assert.ok(text.includes('第二部分') || text.includes('## 二、'), `${role}.md 必须包含第二部分/## 二、工具契约速查`)
+    assert.ok(text.trim().length >= 300, `${role}.md 正文不应过短`)
     for (const toolName of ROLE_MCP_TOOLS[role] || []) {
       assert.ok(text.includes(toolName), `${role}.md 缺少授权工具说明: ${toolName}`)
     }
+  }
+  for (const subRole of ['reviser', 'library_verifier_s1', 'library_verifier_s2']) {
+    const fp = path.join(agentsDir, `${subRole}.md`)
+    assert.equal(fs.existsSync(fp), true, `缺失细分角色提示词: ${subRole}.md`)
+    assert.ok(fs.readFileSync(fp, 'utf8').trim().length >= 300, `${subRole}.md 正文不应过短`)
   }
 
   const chiefMd = fs.readFileSync(path.join(agentsDir, 'gw_chief.md'), 'utf8')

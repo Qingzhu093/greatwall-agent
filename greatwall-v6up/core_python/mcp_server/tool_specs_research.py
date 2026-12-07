@@ -190,16 +190,16 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="lineage_companion",
         access="write",
         concludes_turn=True,
-        description="[lineage_companion] 在完成真实外部专家视角苏格拉底问答后记录反思诊断结论，解锁 37%+ 跨树馆藏。",
+        description="[lineage_companion] 在完成真实外部专家视角苏格拉底问答后记录反思诊断结论，解锁 37%+ 跨树馆藏（本节点固定抽中的 2 个反思维度由内核自动固化绑定）。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
-                "selected_categories": {"type": "array", "items": {"type": "string"}},
+                "selected_categories": {"type": "array", "items": {"type": "string"}, "default": []},
                 "turns": {"type": "array", "items": {"type": "object"}},
                 "verdict_3state": {"type": "string"},
                 "diagnosis_summary_md": {"type": "string", "default": ""},
             },
-            ["node_id", "selected_categories", "turns", "verdict_3state"],
+            ["node_id", "turns", "verdict_3state"],
         ),
     ),
     _spec(
@@ -250,7 +250,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                             "target_review_id": {"type": ["string", "null"], "default": None},
                             "clean_slate": {"type": "boolean", "default": False},
                             "goal_md": {"type": "string"},
-                            "priority": {"type": "integer", "default": 100},
+                            "priority": {"type": "integer", "default": 50},
                         },
                         ["lead_kind", "goal_md"],
                     ),
@@ -311,7 +311,10 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "node_id": {"type": "string"},
                 "round_no": {"type": "integer"},
                 "statement_md": {"type": "string"},
-                "speech_act": {"type": "string", "default": "PROPOSE_AND_SELF_AUDIT"},
+                "speech_act": {
+                    "type": "string",
+                    "description": "发言类型：R1 首轮填 PROPOSE_AND_SELF_AUDIT；R2+ 自由讨论与追辩填 CRITIQUE_SEAM | WARN_STREETLIGHT | ENDORSE_AND_OFFER | CONFIRM_TAKEAWAY",
+                },
                 "unverified_ideas": {"type": "array", "items": {"type": "string"}, "default": []},
                 "target_node_ids": {"type": "array", "items": {"type": "string"}, "default": []},
                 "reply_to_post_nos": {"type": "array", "items": {"type": "integer"}, "default": []},
@@ -321,7 +324,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     # ========================================================================
-    # 3. library_verifier（5 个：Stage 1 编辑部价值横评 + Stage 2 盲化定向红队验真 + 沉船打捞）
+    # 3. library_verifier（4 个：Stage 1 编辑部价值横评 + Stage 2 盲化定向红队验真）
     # ========================================================================
     _spec(
         name="get_triage_manuscript_and_peers",
@@ -387,7 +390,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[library_verifier] Stage 2 盲化红队实证终裁（VERIFIED_FULL | VERIFIED_NARROWED | NEEDS_CRITICAL_FIX | REFUTED）及 Stage 3 冻结包终签：由内核与 Stage 1 已锁定 tier/N/S 原子合流入 CORE L3、VERIFIED_IN_TREE、杂务退修或 L2。",
+        description="[library_verifier] Stage 2 盲化红队实证终裁（VERIFIED_FULL | VERIFIED_NARROWED | NEEDS_CRITICAL_FIX | REFUTED）及 Stage 3 冻结包终签：由内核与 Stage 1 已锁定 tier/N/S 原子合流入 CORE L3、VERIFIED_IN_TREE、FIX/SALVAGE 退修轨或 L2（判 REFUTED 时可填 salvage_target_md 交由本树退修专员限 1 轮独立打捞）。",
         input_schema=_schema(
             {
                 "review_id": {"type": "string"},
@@ -407,6 +410,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "exact_refuted_scope_md": {"type": ["string", "null"], "default": None},
                 "narrowed_l2_title": {"type": ["string", "null"], "default": None},
                 "revision_requests": {"type": ["array", "null"], "items": {"type": "string"}, "default": None},
+                "salvage_target_md": {"type": "string", "default": ""},
                 "salvage_assessment_md": {"type": "string", "default": ""},
                 "reviewer_comment_md": {"type": "string", "default": ""},
                 "tags": {"type": "array", "items": {"type": "string"}, "default": []},
@@ -416,25 +420,6 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "ambiguous_spec_alert_md": {"type": "string", "default": ""},
             },
             ["review_id", "verify_verdict"],
-        ),
-    ),
-    _spec(
-        name="propose_salvaged_lemma",
-        roles="library_verifier",
-        access="write",
-        description="[library_verifier] 沉船引理打捞：从废稿或已归档节点中提取独立严密的局部引理创建新盲审单（强异会话复验）。Stage 2 双盲审稿官请直接传当前盲审单号 source_review_id（服务端安全反查绑定节点与冻结快照，回执绝不回显 source_node_id）；source_node_id 仅用于归档节点离线打捞兼容。",
-        input_schema=_schema(
-            {
-                "source_review_id": {"type": "string", "default": ""},
-                "source_node_id": {"type": "string", "default": ""},
-                "question_id": {"type": "string"},
-                "title": {"type": "string"},
-                "abstract_md": {"type": "string"},
-                "self_contained_proof_md": {"type": "string"},
-                "scope_notes_md": {"type": "string", "default": ""},
-                "bound_obs_ids": {"type": "array", "items": {"type": "string"}, "default": []},
-            },
-            ["question_id", "title", "abstract_md", "self_contained_proof_md"],
         ),
     ),
 )

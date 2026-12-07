@@ -40,6 +40,7 @@ from .mcp_core_helpers import (
     build_tool_receipt,
     core_python_root,
     enforce_role_tool_permission,
+    load_subproblem_constitution,
 )
 from .works_revalidation import execute_recompute_stage_b_only
 from .works_discriminator_eval import (
@@ -196,17 +197,20 @@ def tool_get_works_engineering_queue(
         tickets.append(d)
 
     unhealthy = [i for i in insts if str(i.get("health_status")) == "UNHEALTHY"]
+    constitution = load_subproblem_constitution(conn, qf, max_goal_chars=2400, max_ruling_chars=1800)
     return build_tool_receipt(
         conn=conn,
         tool_name="get_works_engineering_queue",
         question_id=qf,
         next_step_guidance=(
             f"已返回轻索引：现有 {len(insts)} 台活跃仪器（熔断 {len(unhealthy)} 台）、{len(tickets)} 张{'全部' if include_resolved else '待办'}工单、{len(revals)} 条待重评观测。"
-            "查阅任一工单完整正文与关联快照请传 ticket_id='<tkt_...>'；"
+            "请以 question_goal_md 与 latest_ruling_summary_md 为仪器口径最高准则；查阅单张工单完整正文与关联快照请传 ticket_id='<tkt_...>'；"
             + ("存在待重评队列，请逐条调 recompute_stage_b_only 重算。" if revals else "处置完每单后请调 resolve_works_ticket 结案。")
         ),
         data={
             "view_mode": "INDEX",
+            "question_goal_md": constitution["question_goal_md"],
+            "latest_ruling_summary_md": constitution["latest_ruling_summary_md"],
             "instruments": insts,
             "unhealthy_instruments": unhealthy,
             "engineering_tickets": tickets,
@@ -402,6 +406,12 @@ def tool_upgrade_instrument_with_calibration(
         "SELECT * FROM instruments WHERE instrument_id = ? AND is_active = 1 ORDER BY version DESC LIMIT 1",
         (instrument_id,),
     ).fetchone()
+    if cur is None:
+        # v0.4.3-alpha.7：支持对已停用（is_active=0，如一次性 DISCRIMINATOR）历史仪器直接校准升版并重新激活，消灭注册/升版死锁
+        cur = conn.execute(
+            "SELECT * FROM instruments WHERE instrument_id = ? ORDER BY version DESC LIMIT 1",
+            (instrument_id,),
+        ).fetchone()
     if cur is None:
         raise FailClosedError(ERR_NOT_FOUND, f"仪器 {instrument_id!r} 尚未注册，请先调 register_question_instrument")
     if str(cur["question_id"]) != str(question_id):

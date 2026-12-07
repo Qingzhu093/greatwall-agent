@@ -7,6 +7,7 @@
  * @module dsh-greatwall-v6up/orchestrator/dispatch_stage3
  */
 import crypto from 'node:crypto'
+import { STAGE2_VERIFY_MCP_TOOLS } from './dispatch_stage2.js'
 
 export function dispatchStage3Step(port, snap, sig) {
   if (snap.stage3_revision_pending) {
@@ -61,6 +62,8 @@ export function dispatchStage3Step(port, snap, sig) {
         try {
           await port.spawnAndRunAgent({
             role: 'library_verifier',
+            promptKey: 'library_verifier_s2',
+            allowedMcpOverride: STAGE2_VERIFY_MCP_TOOLS,
             sessionId: `gw_ver_s3_${crypto.randomUUID().slice(0, 6)}`,
             reviewId: auditRevId,
             deliveryId: latestDid,

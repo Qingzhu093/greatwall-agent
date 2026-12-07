@@ -402,6 +402,13 @@ export function registerScopedMcpTools({
       schemaDef.inputSchema || { type: 'object', properties: {} },
       { toolName },
     )
+    // 宿主 execute() 对已绑定 nodeId / conferenceId 的工具自动补注参数，同步放宽 DSH Schema required 防止省略被前置拦截
+    if (nodeId && Array.isArray(normalizedParams.required) && normalizedParams.required.includes('node_id')) {
+      normalizedParams.required = normalizedParams.required.filter((k) => k !== 'node_id')
+    }
+    if (conferenceId && Array.isArray(normalizedParams.required) && normalizedParams.required.includes('conference_id')) {
+      normalizedParams.required = normalizedParams.required.filter((k) => k !== 'conference_id')
+    }
     // DSH 工具定义级协作超时 >= 内层 bridge 分级最大合法超时，避免外层误杀合法 official/heavy 计算
     const declaredTimeoutMs = typeof bridge?.resolveToolTimeoutMs === 'function'
       ? bridge.resolveToolTimeoutMs(toolName, { tier: 'heavy' })
@@ -426,10 +433,20 @@ export function registerScopedMcpTools({
           })
         }
 
-        // 基础设施/RPC/取消/超时故障由 bridge.callTool 直接 throw，交由 DSH 管线如实记录工具失败；
-        // 科研/制度返回（{ ok: false, error_code, ... }）保留为结构化 JSON 收据供模型消费自纠。
-        const bindsNode = toolName === 'submit_holiday_bet'
-        const toolArgs = bindsNode && nodeId ? { ...args, node_id: nodeId } : args
+        // 宿主自动补注：对 Schema 声明了 node_id / conference_id 的工具缺省自动填入绑定值，消除高频 ACI 缺参摩擦；submit_holiday_bet 强制覆写 node_id 防伪造
+        const schemaProps = schemaDef?.inputSchema?.properties || {}
+        const schemaHasNodeId = Boolean(schemaProps.node_id)
+        const schemaHasConferenceId = Boolean(schemaProps.conference_id)
+        const needsForceNodeId = toolName === 'submit_holiday_bet'
+        const hasExplicitNodeId = typeof args?.node_id === 'string' && args.node_id.trim().length > 0
+        const hasExplicitConfId = typeof args?.conference_id === 'string' && args.conference_id.trim().length > 0
+        let toolArgs = args
+        if (nodeId && (needsForceNodeId || (schemaHasNodeId && !hasExplicitNodeId))) {
+          toolArgs = { ...(toolArgs || {}), node_id: nodeId }
+        }
+        if (conferenceId && schemaHasConferenceId && !hasExplicitConfId) {
+          toolArgs = { ...(toolArgs || {}), conference_id: conferenceId }
+        }
         let res = await bridge.callTool(toolName, toolArgs, {
           workspaceRoot,
           role,

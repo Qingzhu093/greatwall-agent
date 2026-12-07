@@ -104,14 +104,14 @@ const _STAGE1_TRIAGE_MCP_TOOLS = [
   'submit_stage1_triage_decision',
   'submit_works_ticket',
 ]
-const _STAGE2_VERIFY_MCP_TOOLS = [
+export const STAGE2_VERIFY_MCP_TOOLS = [
   'get_blind_verify_sandbox',
   'get_library_overview',
   'get_library_entry',
   'submit_stage2_verify_verdict',
-  'propose_salvaged_lemma',
   'submit_works_ticket',
 ]
+const _STAGE2_VERIFY_MCP_TOOLS = STAGE2_VERIFY_MCP_TOOLS
 
 /**
  * 颠倒双盲审物理异会话调度（v0.4.2-alpha.2）：
@@ -126,10 +126,12 @@ export async function runBlindReviewWithSandbox(port, rev, sig, reviewFp = '') {
   const items = [{ key, beforeFp }]
 
   if (status === 'STAGE1_TRIAGE') {
+    let s1Res = null
     try {
       const triageSid = `gw_tri_${reviewId}_${Math.random().toString(16).slice(2, 8)}`
-      await port.spawnAndRunAgent({
+      s1Res = await port.spawnAndRunAgent({
         role: 'library_verifier',
+        promptKey: 'library_verifier_s1',
         sessionId: triageSid,
         questionId: rev.question_id,
         reviewId,
@@ -139,38 +141,50 @@ export async function runBlindReviewWithSandbox(port, rev, sig, reviewFp = '') {
         shortTransaction: true,
         signal: sig,
         taskContextText: `### Stage 1 编辑部价值横评（零沙箱 · 零原生工具 · 纯 MCP 分页）\n- review_id: \`${reviewId}\` | question_id: \`${rev.question_id || ''}\``,
-        prompt: `请执行审稿单 ${reviewId} (${rev.question_id}) 的 Stage 1 编辑部价值横评：先调 get_triage_manuscript_and_peers(review_id="${reviewId}")（若 paper_has_more=true 请按 next_paper_offset 翻页读全；同时审阅内置的 peer_core_l3_catalog / peer_l2_catalog / peer_surveys，如需展开旧版或精读条目请调 get_library_overview / get_library_entry）。请严格区分 Assume-True 技术假设（不猜代码有 bug）与编辑部科学价值把关（即便全部数字为真，自我套娃审计、换词复述已知/综述既定事实、无新机制的边角微调也必须果断 REJECT_LOW_VALUE / REJECT_DUPLICATE，严禁将 TREE_VERIFIED 当垃圾免拒通道！），调 submit_stage1_triage_decision 锁定裁决并结束本回合。`,
+        prompt: `请执行审稿单 ${reviewId} (${rev.question_id}) 的 Stage 1 编辑部价值横评：先调 get_triage_manuscript_and_peers(review_id="${reviewId}")（若 paper_has_more=true 请按 next_paper_offset 翻页读全；同时对照 peer_core_l3_catalog / peer_l2_catalog / peer_surveys，如需展开精读请调 get_library_overview / get_library_entry）。按 Assume-True 原则暂假设文内数据与计算无误，专注评估科学价值与增量——若确有实质突破送核心审（CORE_L3），若属扎实的本树阶段性推进或重要反例送树级审（TREE_VERIFIED），若即便数字全真也只是复述已知、边角微调或自我审计则果断退稿（REJECT_LOW_VALUE / REJECT_DUPLICATE）；最后调 submit_stage1_triage_decision 锁定裁决。`,
       })
     } finally {
-      await port.evaluateBreakerAfterTask('library_verifier', items, buildReviewItemFingerprints).catch(() => {})
+      await port.evaluateBreakerAfterTask('library_verifier', items, buildReviewItemFingerprints, {
+        skipOnTransientNetwork: Boolean(s1Res?.transientNetworkFailure),
+      }).catch(() => {})
     }
     return
   }
 
+  let s2Res = null
+  let keepSandboxForResume = false
   try {
     const staged = await port.control('control_plane/stage_blind_sandbox', {
       workspace_root: port.workspaceRoot, review_id: reviewId,
     })
     const sandboxPath = assertValidBlindSandboxResult(staged, reviewId, port.workspaceRoot)
-    const uniqueVerifierSid = `gw_ver_${reviewId}_${Math.random().toString(16).slice(2, 8)}`
-    await port.spawnAndRunAgent({
+    const detVerifierSid = `gw_ver_${reviewId}`
+    const runner = typeof port.resumeOrSpawnAgent === 'function' ? port.resumeOrSpawnAgent : port.spawnAndRunAgent
+    s2Res = await runner({
       role: 'library_verifier',
-      sessionId: uniqueVerifierSid,
+      promptKey: 'library_verifier_s2',
+      sessionId: detVerifierSid,
       questionId: rev.question_id,
       reviewId,
       sandboxAbsPath: sandboxPath,
       allowedMcpOverride: _STAGE2_VERIFY_MCP_TOOLS,
       uiLabel: `[盲化红队验真] ${rev.question_id || ''} ${reviewId}`.trim(),
       shortTransaction: true,
+      archiveOnComplete: false,
       signal: sig,
       taskContextText: `### Stage 2 独立空白真双盲沙箱目录（作者/学派/源树与 Stage 1 评分分档已物理盲化；允许只读查脱敏已发表馆藏与工具手册）\n- sandbox_abs_path: \`${sandboxPath}\``,
-      prompt: `请对审稿单 ${reviewId} (${rev.question_id}) 执行 Stage 2 盲化定向红队沙箱验真：先调 get_blind_verify_sandbox(review_id="${reviewId}")，对照 claims_to_verify（退修重投请重点核对 previous_revision_requests 与 submission/INCREMENTAL_DIFF.md；如稿件引用了已发表 L3/L2/R### 前置定理，可调 get_library_overview / get_library_entry 只读核查其脱敏轻索引与成立域是否被越界滥用）在双区沙箱独立复验后，调 submit_stage2_verify_verdict 提交四态实证裁决（VERIFIED_FULL | VERIFIED_NARROWED | NEEDS_CRITICAL_FIX [1–3条硬伤] | REFUTED [必填 salvage_assessment_md；若废稿含独立严密的局部引理，请先调 propose_salvaged_lemma(source_review_id="${reviewId}", ...) 另建新审稿单，绝勿猜测作者节点 ID]）。`,
+      prompt: `请对审稿单 ${reviewId} (${rev.question_id}) 执行 Stage 2 真双盲沙箱实证验真：先调 get_blind_verify_sandbox(review_id="${reviewId}")，逐条核验 claims_to_verify（退修重投请重点核对 previous_revision_requests 与 submission/INCREMENTAL_DIFF.md；若稿件引用了已发表 L3/L2/R### 前置定理，可调 get_library_overview / get_library_entry 只读核查其成立域是否被越界使用）。独立复跑校验完毕后，调 submit_stage2_verify_verdict 给出实证裁决：VERIFIED_FULL / VERIFIED_NARROWED（直接过审）、NEEDS_CRITICAL_FIX（指出 1–3 条硬伤退回定向修补）、或 REFUTED（主结论证伪入 L2；若废稿中确含独立严密且有单独价值的局部引理/反例/方法，直接把打捞目标写进 \`salvage_target_md\` 字段，系统会自动派独立打捞单，无需再调其他工具）。`,
     })
+    keepSandboxForResume = Boolean(s2Res?.transientNetworkFailure || sig?.aborted)
   } finally {
-    await port.control('control_plane/cleanup_blind_sandbox', {
-      workspace_root: port.workspaceRoot, review_id: reviewId,
+    if (!keepSandboxForResume) {
+      await port.control('control_plane/cleanup_blind_sandbox', {
+        workspace_root: port.workspaceRoot, review_id: reviewId,
+      }).catch(() => {})
+    }
+    await port.evaluateBreakerAfterTask('library_verifier', items, buildReviewItemFingerprints, {
+      skipOnTransientNetwork: Boolean(s2Res?.transientNetworkFailure),
     }).catch(() => {})
-    await port.evaluateBreakerAfterTask('library_verifier', items, buildReviewItemFingerprints).catch(() => {})
   }
 }
 

@@ -147,9 +147,9 @@ test('alpha.4-3: 82%+ 临近交班带连续 2 轮零工具空转和平切入遗�
     },
     async continueAliveAgent(_sid, prompt) {
       sentPrompts.push(prompt)
-      if (prompt.includes('85% HANDOFF_SEAL 清醒交班')) {
+      if (prompt.includes('85% 终局第一拍')) {
         return {
-          lastAssistantText: '（1）核心洞见...（2）死胡同...（3）Top-1 主杠杆...（4）次要技术债',
+          lastAssistantText: '第一拍终生自省：看透底层瓶颈...',
           hasNewAssistantReply: true,
           turnToolCallCount: 0,
           turnSignals: [],
@@ -157,12 +157,23 @@ test('alpha.4-3: 82%+ 临近交班带连续 2 轮零工具空转和平切入遗�
           isAbnormalEnd: false,
         }
       }
+      if (prompt.includes('85% 终局第二拍') || prompt.includes('85% HANDOFF_SEAL 清醒交班')) {
+        return {
+          lastAssistantText: '（1）工作直觉与真知...（2）失败解剖...（3）Top-1 主杠杆构造性赌注...（4）未竟火种...（5）临别品味嘱托',
+          hasNewAssistantReply: true,
+          turnToolCallCount: 0,
+          turnSignals: [],
+          nativeThresholds: [],
+          isAbnormalEnd: false,
+        }
+      }
+      pressureTokens = 307000
       return {
         lastAssistantText: '本代实验已结束',
         hasNewAssistantReply: true,
         turnToolCallCount: 0,
         turnSignals: [],
-        nativeThresholds: [],
+        nativeThresholds: [{ trigger: 'HANDOFF_SEAL', pressurePct: 0.853, sourceHook: 'db_sync' }],
         isAbnormalEnd: false,
       }
     },
@@ -185,9 +196,8 @@ test('alpha.4-3: 82%+ 临近交班带连续 2 轮零工具空转和平切入遗�
     { maxExploreTurns: 10 },
   )
 
-  // 应只续推 2 轮零工具后就触发安全阀和平切入遗嘱（不空转到 10 轮）
-  assert.ok(recordedEvents.some((e) => e.kind === 'near_handoff_idle_seal'))
-  assert.equal(recordedHandoff?.reason, 'NEAR_HANDOFF_NATURAL_FINISH')
+  // 废除 82% 复杂安全阀后，凭粗相位提示推进并在 85% HANDOFF_SEAL 自然切入遗嘱
+  assert.equal(recordedHandoff?.reason, 'HANDOFF_SEAL')
   assert.ok(recordedHandoff?.explorer_summary_md.includes('Top-1 主杠杆'))
   // 续推横幅绝不能出现精确小数催命（如 82.8% / 剩余 2.2%）
   for (const p of sentPrompts) {
@@ -195,7 +205,7 @@ test('alpha.4-3: 82%+ 临近交班带连续 2 轮零工具空转和平切入遗�
   }
 })
 
-test('alpha.4-4: 37% 问诊第 2 拍完整透传 1500 字答辩（不截断在 480 字）且使用 S01–S10', async () => {
+test('alpha.4-4: 37% 问诊第 2 拍完整透传 1500 字答辩（不截断在 480 字）且不再诱导重选 S01–S11', async () => {
   const longAnswer = '探索者完整技术答辩：' + '反例与边界推导完整论述。'.repeat(110) + 'TAIL_MARKER_1500'
   const compPrompts = []
   const orch = {
@@ -221,12 +231,13 @@ test('alpha.4-4: 37% 问诊第 2 拍完整透传 1500 字答辩（不截断在 4
     null,
   )
   assert.equal(res.unlocked, true)
-  assert.ok(compPrompts[0].includes('S01–S11'))
-  assert.ok(compPrompts[1].includes('S01–S11'))
+  assert.ok(compPrompts[0].includes('博导反思视角'))
+  assert.ok(!compPrompts[1].includes('S01–S11'), '第 2 拍不再诱导伴随从 S01–S11 重选维度')
+  assert.ok(compPrompts[1].includes('固定抽中'), '第 2 拍明确提示由系统自动绑定本节点固定抽中的 2 维')
   assert.ok(compPrompts[1].includes('TAIL_MARKER_1500'), '探索者 1500 字真实答辩必须完整透传给伴随第 2 拍')
 })
 
-test('alpha.4-5: WaveConferenceRunner 主席两幕显式注入默认议题，且 R1 要求范式忠实度自白', async () => {
+test('alpha.4-5: WaveConferenceRunner 主席两幕显式注入默认议题，且 R1 要求诚实交代本派思路与瓶颈', async () => {
   const captured = {}
   const runner = new WaveConferenceRunner({
     async resumeOrSpawnAgent(opts) {
@@ -253,9 +264,9 @@ test('alpha.4-5: WaveConferenceRunner 主席两幕显式注入默认议题，且
   const modPrompt = captured['[研讨会主席] Q3 Wave 1 学术控场'] || captured['[研讨会主席] Q3 Wave 1 研判控场'] || ''
   const adjPrompt = captured['[研讨会主席] Q3 Wave 1 签发公报'] || ''
 
-  assert.ok(r1Prompt.includes('范式忠实度'), 'R1 必须要求交代范式忠实度')
+  assert.ok(r1Prompt.includes('本派独特思路') && r1Prompt.includes('破局火种'), 'R1 必须要求诚实审视本派思路并贡献破局火种')
   assert.ok(modPrompt.includes('议题二：反吸引子与隐性同构'), 'CHAIR_MODERATION 必须显式注入 agendaText')
-  assert.ok(modPrompt.includes('名实照妖'), 'CHAIR_MODERATION 必须引导名实照妖')
+  assert.ok(modPrompt.includes('pull_lineage(mode="checkout")'), 'CHAIR_MODERATION 必须提示按需抽查源码核实')
   assert.ok(adjPrompt.includes('议题三：延迟交叉授粉与算力治理'), 'ADJUDICATING 必须显式注入 agendaText')
-  assert.ok(adjPrompt.includes('把主线树异化为'), 'ADJUDICATING 必须禁止养审计树')
+  assert.ok(adjPrompt.includes('宁可休耕'), 'ADJUDICATING 必须强调宁可休耕不硬凑满槽')
 })

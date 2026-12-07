@@ -82,3 +82,51 @@ export async function archiveSessionOp({ ctx, telemetry, autoArchiveShortTx, ses
   } catch {}
   return { archived: true }
 }
+
+/**
+ * 不可触碰工程红线 1：同步父会话权限预设 / sandbox/mode，防 Windows headless 跑 pwsh 报 0xC0000142。
+ */
+export function inheritParentPermissionStateOp(ctx, parentAgent, childSession) {
+  const parentSession = parentAgent?.session
+  if (!parentSession || !childSession || parentSession === childSession) return
+  try {
+    const permSvc =
+      (typeof ctx?.get === 'function' ? ctx.get('permissionPresets') : null) ||
+      (typeof ctx?.root?.get === 'function' ? ctx.root.get('permissionPresets') : null)
+    if (permSvc && typeof permSvc.current === 'function' && typeof permSvc.set === 'function') {
+      const parentPreset = permSvc.current(parentSession)
+      const childPreset = permSvc.current(childSession)
+      if (parentPreset && parentPreset !== 'custom' && parentPreset !== 'auto' && parentPreset !== childPreset) {
+        permSvc.set(childSession, parentPreset)
+        return
+      }
+    }
+  } catch {}
+
+  try {
+    let parentMode = ''
+    const sbSvc =
+      (typeof ctx?.get === 'function' ? ctx.get('sandboxPolicy') : null) ||
+      (typeof ctx?.root?.get === 'function' ? ctx.root.get('sandboxPolicy') : null)
+    if (sbSvc && typeof sbSvc.resolve === 'function') {
+      parentMode = String(sbSvc.resolve({ session: parentSession })?.mode || '').trim()
+    }
+    let parentApproval = ''
+    if (typeof parentSession.snapshotEvents === 'function') {
+      const evs = parentSession.snapshotEvents() || []
+      for (let i = evs.length - 1; i >= 0; i--) {
+        const ev = evs[i]
+        if (!parentMode && ev?.type === 'sandbox/mode' && ev?.data?.mode) parentMode = String(ev.data.mode).trim()
+        if (!parentApproval && ev?.type === 'approval/policy' && ev?.data?.policy) parentApproval = String(ev.data.policy).trim()
+        if (parentMode && parentApproval) break
+      }
+    }
+    if (parentMode && typeof childSession.append === 'function') {
+      const curMode = sbSvc && typeof sbSvc.resolve === 'function' ? String(sbSvc.resolve({ session: childSession })?.mode || '').trim() : ''
+      if (curMode !== parentMode) childSession.append('sandbox/mode', { mode: parentMode })
+    }
+    if (parentApproval && typeof childSession.append === 'function') {
+      childSession.append('approval/policy', { policy: parentApproval })
+    }
+  } catch {}
+}

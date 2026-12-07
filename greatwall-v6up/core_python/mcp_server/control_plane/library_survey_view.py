@@ -247,10 +247,12 @@ def build_chronicler_compact_snapshot(
         f"""
         SELECT gap_id, question_id, blocked_family_id, gap_tier, formal_statement_md, created_at
         FROM open_lemma_gaps WHERE status = 'OPEN'{where_q}
-        ORDER BY CASE WHEN gap_tier = 'LOAD_BEARING' THEN 0 ELSE 1 END, created_at ASC
+        ORDER BY CASE WHEN gap_tier = 'LOAD_BEARING' THEN 0 ELSE 1 END, created_at DESC, gap_id DESC
         """,
         q_args,
     ).fetchall()
+    lb_gaps = [g for g in gap_rows if str(g["gap_tier"] or "NON_BLOCKING") == "LOAD_BEARING"]
+    nb_gaps = [g for g in gap_rows if str(g["gap_tier"] or "NON_BLOCKING") != "LOAD_BEARING"][:15]
     open_gaps = [
         {
             "gap_id": str(g["gap_id"]),
@@ -258,7 +260,7 @@ def build_chronicler_compact_snapshot(
             "family_id": str(g["blocked_family_id"] or "ANY"),
             "statement": _compact_one_line(g["formal_statement_md"], 110),
         }
-        for g in gap_rows
+        for g in (*lb_gaps, *nb_gaps)
     ]
 
     r_coverage = build_external_r_coverage_matrix(conn, qf)
@@ -470,11 +472,19 @@ def read_chronicler_items_batch(
             ).fetchall()
         items = [dict(r) for r in rows]
     else:
-        rows = conn.execute(
-            f"SELECT gap_id, question_id, blocked_node_id, blocked_family_id, created_by_source, gap_tier, status, formal_statement_md, verification_spec_md, created_at "
-            f"FROM open_lemma_gaps WHERE status = 'OPEN'{where_q} ORDER BY CASE WHEN gap_tier = 'LOAD_BEARING' THEN 0 ELSE 1 END, created_at ASC LIMIT ? OFFSET ?",
-            (*q_args, eff_limit, eff_offset),
-        ).fetchall()
+        if clean_ids:
+            ph = ",".join("?" for _ in clean_ids)
+            rows = conn.execute(
+                f"SELECT gap_id, question_id, blocked_node_id, blocked_family_id, created_by_source, gap_tier, status, formal_statement_md, verification_spec_md, created_at "
+                f"FROM open_lemma_gaps WHERE gap_id IN ({ph}) ORDER BY gap_id",
+                tuple(clean_ids),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"SELECT gap_id, question_id, blocked_node_id, blocked_family_id, created_by_source, gap_tier, status, formal_statement_md, verification_spec_md, created_at "
+                f"FROM open_lemma_gaps WHERE status = 'OPEN'{where_q} ORDER BY CASE WHEN gap_tier = 'LOAD_BEARING' THEN 0 ELSE 1 END, created_at ASC LIMIT ? OFFSET ?",
+                (*q_args, eff_limit, eff_offset),
+            ).fetchall()
         items = [dict(r) for r in rows]
 
     total_matching = len(items)
@@ -712,13 +722,16 @@ def render_library_overview_md_v042(overview: dict[str, Any], *, max_bytes: int 
         if gaps and scope_u == "ALL":
             lb_gaps = [g for g in gaps if str(g.get("gap_tier") or "") == "LOAD_BEARING"]
             idea_gaps = [g for g in gaps if str(g.get("gap_tier") or "") != "LOAD_BEARING"]
-            lines.extend(["", f"## 开放悬赏与高潜 Idea 备忘池（共 {len(gaps)} 条：承重必破 {len(lb_gaps)} / 启发备忘 {len(idea_gaps)}）"])
+            shown_ideas = idea_gaps[:15]
+            lines.extend(["", f"## 开放悬赏与高潜 Idea 备忘池（共 {len(gaps)} 条：承重必破 {len(lb_gaps)} / 启发备忘展示 {len(shown_ideas)}/{len(idea_gaps)}）"])
             for g in lb_gaps:
                 fam_seg = "" if blind else f" ({str(g.get('blocked_family_id') or 'ANY')})"
                 lines.append(f"- `[承重必破]` `{g.get('gap_id')}`{fam_seg}: {_compact_one_line(g.get('formal_statement_md'), 110)}")
-            for g in idea_gaps:
+            for g in shown_ideas:
                 fam_seg = "" if blind else f" ({str(g.get('blocked_family_id') or 'ANY')})"
                 lines.append(f"- `[开放备忘]` `{g.get('gap_id')}`{fam_seg}: {_compact_one_line(g.get('formal_statement_md'), 110)}")
+            if len(idea_gaps) > len(shown_ideas):
+                lines.append(f"- *（其余 {len(idea_gaps) - len(shown_ideas)} 条早期非阻塞启发备忘已折叠）*")
         ruling = str(overview.get("latest_ruling_summary_md") or "").strip()
         if ruling and scope_u == "ALL":
             lines.extend(["", "## 最新裁定摘要", ruling])

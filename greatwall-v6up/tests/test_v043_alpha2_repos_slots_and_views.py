@@ -340,12 +340,12 @@ class TestV043Alpha2Core(unittest.TestCase):
                     """
                     INSERT INTO internal_research_ledger(
                         entry_id, question_id, ledger_type, entry_tier, l3_entry_kind, goal_coverage,
-                        verified_spec_revision, author_family_id, title, abstract_md,
+                        verified_spec_revision, author_family_id, author_node_id, title, abstract_md,
                         exact_verified_scope_md, body_proof_or_code_md, capsule_dir_abs_path,
                         capsule_manifest_json, capsule_api_md, verified_review_id, is_active, created_at
                     ) VALUES (
                         'L3-001', 'Q1', 'L3_VERIFIED', 'CORE', 'POS_THEOREM', 'PARTIAL_OR_LEMMA',
-                        0, 'fam_alpha', '主定理', '严格证明了核心边界。', '适用于所有正整数 n。',
+                        0, 'fam_alpha', 'node_author', '主定理', '严格证明了核心边界。', '适用于所有正整数 n。',
                         ?, ?, ?, ?, 'rev_acc', 1, ?
                     )
                     """,
@@ -392,7 +392,8 @@ class TestV043Alpha2Core(unittest.TestCase):
                 sanitized_code = (sb2 / ".greatwall_library" / "L3-001" / "appendix" / "solver.py").read_text(encoding="utf-8")
                 self.assertNotIn("fam_alpha", sanitized_paper)
                 self.assertNotIn("node_author", sanitized_paper)
-                self.assertNotIn("fam_alpha", sanitized_code)
+                # alpha.6 支柱 3：可执行代码文件 100% 二进制原样拷贝零篡改（仅叙述文档脱敏）
+                self.assertEqual(sanitized_code, (cap_dir / "appendix" / "solver.py").read_text(encoding="utf-8"))
 
                 # 3) 无沙箱 Stage 1 初筛员 -> 自动投射无损分页纯文本视图
                 r_s1_p1 = tool_get_library_entry(
@@ -431,17 +432,20 @@ class TestV043Alpha2Core(unittest.TestCase):
                     mode="REFLECT_37",
                 )
                 self.assertNotIn("central_library_l3_l2_catalog_preview", ctx_ref["data"])
+                self.assertNotIn("available_category_keys", ctx_ref["data"])
+                sampled_keys = ctx_ref["data"]["sampled_category_keys"]
+                self.assertEqual(len(sampled_keys), 2)
                 rec = tool_record_reflection_and_unlock_pull(
                     conn,
                     caller_role="lineage_companion",
                     session_id="gw-comp-node_exp",
                     node_id="node_exp",
-                    selected_categories=[ctx_ref["data"]["available_category_keys"][0]],
                     turns=[{"question": "核心假设是什么？", "answer": "仅依赖凸性假设。"}],
                     verdict_3state="SUFFICIENT_EVIDENCE",
                     diagnosis_summary_md="假设清晰。",
                 )
                 self.assertNotIn("recommended_entry_ids", rec["data"])
+                self.assertEqual(rec["data"]["selected_categories"], sampled_keys)
             finally:
                 conn.close()
 
@@ -625,9 +629,9 @@ class TestV043Alpha2Core(unittest.TestCase):
             self.assertTrue(res_y["ok"])
 
     def test_11_blind_salvage_via_source_review_id_and_r_pull(self) -> None:
-        """验证 Stage 2 凭 source_review_id 零破盲沉船打捞（含非自审拦截与快照继承）及有沙箱 R### Pull 零崩溃。"""
+        """验证 Stage 2 极简三出口（REFUTED + salvage_target_md 零破盲挂 SALVAGE 退修单）及有沙箱 R### Pull 零崩溃。"""
         from core_python.mcp_server.tools_library_entry_pull import tool_get_library_entry
-        from core_python.mcp_server.tools_verifier_stage2 import tool_propose_salvaged_lemma
+        from core_python.mcp_server.tools_verifier_stage2 import tool_submit_stage2_verify_verdict
 
         with tempfile.TemporaryDirectory() as td:
             ws, conn = _setup_ws(Path(td))
@@ -649,12 +653,12 @@ class TestV043Alpha2Core(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO review_queue(
-                        review_id, question_id, source_node_id, source_type, proposer_session_id,
+                        review_id, question_id, source_node_id, origin_research_node_id, source_type, proposer_session_id,
                         review_status, spec_revision, stage1_ledger_json, stage1_locked_at,
                         manuscript_title, artifact_rel_path, artifact_snapshot_abs_path,
                         manuscript_lineage_key, created_at, updated_at
-                    ) VALUES ('rev_s2_blind', 'Q1', 'node_secret_99', 'LEVEL1_MANUSCRIPT', 'gw-comp-node_secret_99',
-                        'STAGE2_BLIND_VERIFY', 0, '{}', ?, '错误主定理', 'tools/x.py', ?, 'rev_s2_blind', ?, ?)
+                    ) VALUES ('rev_s2_blind', 'Q1', 'node_secret_99', 'node_secret_99', 'LEVEL1_MANUSCRIPT', 'gw-comp-node_secret_99',
+                        'STAGE2_BLIND_VERIFY', 0, '{"triage_tier": "CORE_L3", "goal_coverage": "STEP_ONLY"}', ?, '错误主定理', 'tools/x.py', ?, 'rev_s2_blind', ?, ?)
                     """,
                     (now, str(snap), now, now),
                 )
@@ -670,28 +674,34 @@ class TestV043Alpha2Core(unittest.TestCase):
                 )
                 conn.commit()
 
-                # 1. Stage 2 凭 source_review_id 打捞：成功建单、继承母单快照、且回执绝不回显 source_node_id
-                salv = tool_propose_salvaged_lemma(
+                # 1. Stage 2 极简三出口：REFUTED + salvage_target_md -> 先沉 L2，再自动挂 1 条 SALVAGE 退修单，回执零破盲
+                salv = tool_submit_stage2_verify_verdict(
                     conn,
+                    workspace_root=ws,
                     caller_role="library_verifier",
                     session_id="gw_ver_rev_s2_blind_111111",
+                    review_id="rev_s2_blind",
                     question_id="Q1",
-                    source_review_id="rev_s2_blind",
-                    title="独立偶数分块构造引理",
-                    abstract_md="对任意偶数阶 n=2k，构造 k 个 2x2 均匀块，严格证明其三对角对称双随机 PSD 且总迹为 n/2。",
-                    self_contained_proof_md="完整自包含证明正文。",
+                    verify_verdict="REFUTED",
+                    rigor_score=3,
+                    exact_verified_scope_md="仅偶数阶 2x2 分块构造引理独立严密成立。",
+                    exact_refuted_scope_md="主定理在奇数阶 n=5 上构造反例证伪。",
+                    reviewer_comment_md="主结论被奇数阶反例直接推翻，但附录中的偶数阶 2x2 均匀块构造与最小迹下界引理完全独立成立。",
+                    salvage_target_md="剥离并独立验证偶数阶 n=2k 的 k 个 2x2 均匀块双随机 PSD 构造及其精确迹 n/2 引理。",
+                    ledger_items=[{"claim_id": "C1", "claim": "主定理对任意 n 成立", "verdict": "REFUTED", "evidence_location_and_quote": "n=5 反例失败"}],
                 )
                 self.assertTrue(salv["ok"])
-                self.assertEqual(salv["data"]["source_review_id"], "rev_s2_blind")
-                self.assertNotIn("source_node_id", salv["data"])
                 self.assertNotIn("node_secret_99", json.dumps(salv, ensure_ascii=False))
-                created_row = conn.execute(
-                    "SELECT source_node_id, review_status, artifact_snapshot_abs_path FROM review_queue WHERE review_id = ?",
-                    (salv["data"]["created_review_id"],),
+                salv_lead = conn.execute(
+                    "SELECT lead_kind, revision_mode, target_review_id, anchor_node_id, priority FROM tree_frontier_leads WHERE target_review_id = 'rev_s2_blind'"
                 ).fetchone()
-                self.assertEqual(created_row["source_node_id"], "node_secret_99")
-                self.assertEqual(created_row["review_status"], "STAGE1_TRIAGE")
-                self.assertEqual(created_row["artifact_snapshot_abs_path"], str(snap))
+                self.assertIsNotNone(salv_lead)
+                self.assertEqual(salv_lead["lead_kind"], "REVISE_MANUSCRIPT")
+                self.assertEqual(salv_lead["revision_mode"], "SALVAGE")
+                self.assertEqual(salv_lead["anchor_node_id"], "node_secret_99")
+                self.assertGreaterEqual(int(salv_lead["priority"]), 300)
+                l2_cnt = int(conn.execute("SELECT COUNT(*) FROM internal_research_ledger WHERE ledger_type = 'L2_FAILURE_RECORD'").fetchone()[0])
+                self.assertEqual(l2_cnt, 1)
 
                 # 2. 有沙箱探索者 0% 拉取 R001 不崩且本地落盘可写
                 r_pull = tool_get_library_entry(

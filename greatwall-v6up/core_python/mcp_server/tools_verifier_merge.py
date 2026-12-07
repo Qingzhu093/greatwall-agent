@@ -39,6 +39,7 @@ from .tools_verifier_helpers import (
     archive_to_l2_and_seal,
     composite_entries,
     enqueue_exploit_ticket_if_present,
+    enqueue_salvage_revise_lead,
     fulfill_open_gaps_and_wake_branches,
     is_local_lemma_review,
     record_publication_citations,
@@ -227,6 +228,8 @@ def _merge_tree_verified(
         or str(exact_verified_scope_md or "").strip()
         or "已通过 Stage 2 独立盲化红队复验（归档本树 VERIFIED_IN_TREE 徽章）。"
     )
+    origin_nid = review_author(conn, rev)[0] or str(rev["source_node_id"])
+    src_nid = str(rev["source_node_id"])
     l2_id: str | None = None
     with rw_immediate_tx(conn):
         require_unclosed_stage2(conn, review_id)
@@ -239,6 +242,17 @@ def _merge_tree_verified(
             """,
             (rigor, stage2_ledger_json, now, now, review_id),
         )
+        # 多稿回执追加拼接不覆盖，归属写回 origin_research_node_id
+        orig_row = conn.execute(
+            "SELECT verifier_receipt_md FROM lineage_nodes WHERE node_id = ?",
+            (origin_nid,),
+        ).fetchone()
+        old_rcpt = str(orig_row["verifier_receipt_md"] or "").strip() if orig_row is not None else ""
+        tagged_rcpt = f"[{review_id}] {receipt}"
+        if old_rcpt and f"[{review_id}]" not in old_rcpt:
+            merged_rcpt = f"{old_rcpt}\n---\n{tagged_rcpt}"[-2000:]
+        else:
+            merged_rcpt = tagged_rcpt[:2000]
         conn.execute(
             """
             UPDATE lineage_nodes
@@ -246,8 +260,18 @@ def _merge_tree_verified(
                 tree_verified = 1, verifier_receipt_md = ?, verified_review_id = ?, updated_at = ?
             WHERE node_id = ?
             """,
-            (receipt[:2000], review_id, now, rev["source_node_id"]),
+            (merged_rcpt, review_id, now, origin_nid),
         )
+        if src_nid and src_nid != origin_nid:
+            conn.execute(
+                """
+                UPDATE lineage_nodes
+                SET node_status = CASE WHEN node_status = 'PENDING_REVIEW' THEN 'SEALED' ELSE node_status END,
+                    updated_at = ?
+                WHERE node_id = ?
+                """,
+                (now, src_nid),
+            )
         if bool(record_refuted_scope_to_l2) and clean_refuted:
             l2_id = archive_to_l2_and_seal(
                 conn,
@@ -276,7 +300,7 @@ def _merge_tree_verified(
         next_step_guidance=(
             f"审稿单 {review_id} 经红队盲审合流为 VERIFIED_IN_TREE"
             + ("（因收窄后缩水为局部特例自动降级）" if downgraded_from_core else "")
-            + f"：已原子回写 [✅ Tree-Verified] 徽章至源节点 {rev['source_node_id']}（不写入 CORE L3、不重置停滞计数）"
+            + f"：已原子回写 [✅ Tree-Verified] 徽章至源正线节点 {origin_nid}（不写入 CORE L3、不重置停滞计数）"
             + (f"，同步沉淀越界反例 {l2_id}" if l2_id else "")
             + "。"
         ),
@@ -284,7 +308,8 @@ def _merge_tree_verified(
             "review_id": review_id,
             "final_verdict": "VERIFIED_IN_TREE",
             "review_status": "CLOSED_TREE_VERIFIED",
-            "source_node_id": str(rev["source_node_id"]),
+            "source_node_id": src_nid,
+            "origin_research_node_id": origin_nid,
             "tree_verified": 1,
             "verifier_receipt_md": receipt[:600],
             "verified_review_id": review_id,
@@ -320,8 +345,9 @@ def merge_stage1_and_stage2_verdict(
     exact_refuted_scope_md: str | None,
     narrowed_l2_title: str | None,
     revision_requests: list[str] | None,
-    salvage_assessment_md: str,
-    reviewer_comment_md: str,
+    salvage_target_md: str = "",
+    salvage_assessment_md: str = "",
+    reviewer_comment_md: str = "",
     tags: list[str] | None,
     confirmed_citations: list[str] | None,
     edge_type_overrides: dict[str, str] | None,
@@ -343,19 +369,27 @@ def merge_stage1_and_stage2_verdict(
     clean_refuted = str(exact_refuted_scope_md or "").strip()
     clean_verified = str(exact_verified_scope_md or "").strip()
 
-    # 1. REFUTED -> CLOSED_REFUTED + L2(REFUTED)
+    # 1. REFUTED -> CLOSED_REFUTED + 立即沉淀 L2(REFUTED) + 条件挂载 SALVAGE 退修轨（限 1 轮，禁二次打捞）
     if verify_verdict == "REFUTED":
+        clean_salvage_target = str(salvage_target_md or "").strip()
+        salvage_info: dict[str, Any] = {"enqueued": False}
         with rw_immediate_tx(conn):
             require_unclosed_stage2(conn, review_id)
             conn.execute(
                 """
                 UPDATE review_queue
                 SET review_status = 'CLOSED_REFUTED', final_verdict = 'REFUTED',
-                    rigor_score = ?, stage2_ledger_json = ?, final_locked_at = ?, updated_at = ?
+                    rigor_score = ?, stage2_ledger_json = ?, salvage_target_md = ?,
+                    final_locked_at = ?, updated_at = ?
                 WHERE review_id = ?
                 """,
-                (rigor, stage2_ledger_json, now, now, review_id),
+                (rigor, stage2_ledger_json, clean_salvage_target[:2000], now, now, review_id),
             )
+            comment_parts = [str(reviewer_comment_md or "").strip()]
+            if clean_salvage_target:
+                comment_parts.append(f"[可打捞目标] {clean_salvage_target}")
+            elif salvage_assessment_md:
+                comment_parts.append(f"[沉船打捞自查] {salvage_assessment_md}")
             l2_id = archive_to_l2_and_seal(
                 conn,
                 rev=rev,
@@ -368,19 +402,28 @@ def merge_stage1_and_stage2_verdict(
                 rigor_score=rigor,
                 novelty_score=novelty,
                 significance_score=significance,
-                reviewer_comment_md=f"{reviewer_comment_md}\n\n[沉船打捞自查] {salvage_assessment_md}".strip(),
+                reviewer_comment_md="\n\n".join(p for p in comment_parts if p),
             )
+            if (not composite) and clean_salvage_target:
+                salvage_info = enqueue_salvage_revise_lead(
+                    conn, rev=rev, salvage_target_md=clean_salvage_target, now=now
+                )
             exploit_tid = enqueue_exploit_ticket_if_present(
                 conn, question_id=qid, review_id=review_id, exploit_ticket_payload=exploit_ticket_payload, now=now
             )
             ambig_aid = record_verifier_ambiguous_alert(
                 conn, question_id=qid, review_id=review_id, alert_md=ambiguous_spec_alert_md, now=now
             )
+        salvage_tail = (
+            f"；已同步向本树退修轨挂载 SALVAGE 打捞单 {salvage_info.get('created_salvage_lead_id')}（限 1 轮独立重写重走 Stage 1）。"
+            if salvage_info.get("enqueued")
+            else ("；母单本身已是打捞稿，按规则禁止二次套娃打捞。" if salvage_info.get("reason") == "NO_NESTED_SALVAGE" else "。")
+        )
         return build_tool_receipt(
             conn=conn,
             tool_name="submit_stage2_verify_verdict",
             question_id=qid,
-            next_step_guidance=f"Stage 2 红队证伪结案，已沉淀跨树反例 {l2_id} (REFUTED)。",
+            next_step_guidance=f"Stage 2 红队证伪结案，已沉淀跨树反例 {l2_id} (REFUTED){salvage_tail}",
             data={
                 "review_id": review_id,
                 "verify_verdict": verify_verdict,
@@ -388,51 +431,17 @@ def merge_stage1_and_stage2_verdict(
                 "review_status": "CLOSED_REFUTED",
                 "rigor_score": rigor,
                 "created_l2_id": l2_id,
+                "salvage_target_md": clean_salvage_target,
                 "salvage_assessment_md": salvage_assessment_md,
+                "salvage_lead": salvage_info,
                 "exploit_ticket_id": exploit_tid,
                 "ambiguous_spec_alert_id": ambig_aid,
             },
         )
 
-    # 2. NEEDS_CRITICAL_FIX -> COMPOSITE 写胶水悬赏 / CORE_L3 进本树杂务铲子 / TREE_VERIFIED 轻结案
+    # 2. NEEDS_CRITICAL_FIX -> 无论 CORE_L3 还是 TREE_VERIFIED 统一挂退修轨 FIX（CORE_L3<=2 轮，TREE_VERIFIED<=1 轮，超限沉 L2）
     if verify_verdict == "NEEDS_CRITICAL_FIX":
         req_items = [str(x).strip() for x in (revision_requests or []) if str(x).strip()]
-        if (not composite) and tier == "TREE_VERIFIED":
-            with rw_immediate_tx(conn):
-                require_unclosed_stage2(conn, review_id)
-                conn.execute(
-                    """
-                    UPDATE review_queue
-                    SET review_status = 'CLOSED_LOW_VALUE', final_verdict = 'REJECT_LOW_VALUE',
-                        rigor_score = ?, stage2_ledger_json = ?, revision_requests_json = ?,
-                        final_locked_at = ?, updated_at = ?
-                    WHERE review_id = ?
-                    """,
-                    (rigor, stage2_ledger_json, json.dumps(req_items, ensure_ascii=False), now, now, review_id),
-                )
-                if not local_lemma:
-                    conn.execute(
-                        "UPDATE lineage_nodes SET node_status = CASE WHEN node_status = 'PENDING_REVIEW' THEN 'SEALED' ELSE node_status END, updated_at = ? WHERE node_id = ?",
-                        (now, rev["source_node_id"]),
-                    )
-                exploit_tid = enqueue_exploit_ticket_if_present(
-                    conn, question_id=qid, review_id=review_id, exploit_ticket_payload=exploit_ticket_payload, now=now
-                )
-            return build_tool_receipt(
-                conn=conn,
-                tool_name="submit_stage2_verify_verdict",
-                question_id=qid,
-                next_step_guidance="TREE_VERIFIED 候选存在核心硬伤，按规则轻结案 CLOSED_LOW_VALUE（不占用本树杂务铲子、不污染 L2）。",
-                data={
-                    "review_id": review_id,
-                    "verify_verdict": verify_verdict,
-                    "final_verdict": "REJECT_LOW_VALUE",
-                    "review_status": "CLOSED_LOW_VALUE",
-                    "rigor_score": rigor,
-                    "revision_requests": req_items,
-                    "exploit_ticket_id": exploit_tid,
-                },
-            )
         with rw_immediate_tx(conn):
             require_unclosed_stage2(conn, review_id)
             conn.execute(
@@ -455,9 +464,9 @@ def merge_stage1_and_stage2_verdict(
                 "组合完备稿缺胶水引理，已写入可空节点 LOAD_BEARING 悬赏。"
                 if r_info.get("composite_glue_gaps")
                 else (
-                    f"同退修链已满 2 次退修，自动终结转 L2(UNRESOLVED_OBJECTION) {r_info.get('created_l2_id')}。"
+                    f"同退修链已满 {r_info.get('max_revise_rounds', 2)} 轮退修上限，自动终结转 L2(UNRESOLVED_OBJECTION) {r_info.get('created_l2_id')}。"
                     if r_info["exhausted_to_l2"]
-                    else f"Stage 2 判 NEEDS_CRITICAL_FIX（第 {r_info['revise_count']} 轮退修），已挂高优 REVISE_MANUSCRIPT 交本树独立杂务铲子修订。{warn_tail}"
+                    else f"Stage 2 判 NEEDS_CRITICAL_FIX（{tier} · 第 {r_info['revise_count']}/{r_info.get('max_revise_rounds', 2)} 轮），已挂高优 FIX 退修轨。{warn_tail}"
                 )
             ),
             data={
@@ -693,12 +702,12 @@ def merge_stage1_and_stage2_verdict(
                 (now, qid),
             )
 
-        has_any_survey = (
-            int(conn.execute("SELECT COUNT(*) AS c FROM library_surveys WHERE question_id = ?", (qid,)).fetchone()["c"] or 0)
-            > 0
-        )
+        latest_survey = conn.execute(
+            "SELECT created_at FROM library_surveys WHERE question_id = ? AND topic_slug = 'global_landscape' ORDER BY created_at DESC LIMIT 1",
+            (qid,),
+        ).fetchone()
         enqueued_initial_survey = False
-        if not has_any_survey:
+        if latest_survey is None:
             enqueue_runtime_effect(
                 conn,
                 effect_key=f"run_topic_survey:{qid}:init:{entry_id}",
@@ -715,6 +724,44 @@ def merge_stage1_and_stage2_verdict(
                 },
             )
             enqueued_initial_survey = True
+        else:
+            new_l3_since = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM internal_research_ledger
+                    WHERE question_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1
+                      AND COALESCE(entry_tier, 'CORE') = 'CORE' AND superseded_by_entry_id IS NULL
+                      AND created_at > ?
+                    """,
+                    (qid, str(latest_survey["created_at"])),
+                ).fetchone()["c"]
+                or 0
+            )
+            pending_surv = conn.execute(
+                """
+                SELECT 1 FROM runtime_effects
+                WHERE kind = 'RUN_TOPIC_SURVEY' AND target_id = ? AND status IN ('PENDING', 'RUNNING')
+                LIMIT 1
+                """,
+                (qid,),
+            ).fetchone()
+            if new_l3_since >= 3 and pending_surv is None:
+                enqueue_runtime_effect(
+                    conn,
+                    effect_key=f"run_topic_survey:{qid}:batch3:{entry_id}",
+                    kind="RUN_TOPIC_SURVEY",
+                    target_type="QUESTION",
+                    target_id=qid,
+                    payload={
+                        "question_id": qid,
+                        "survey_kind": "POST_CONFERENCE_SYNTHESIS",
+                        "topic_slug": "global_landscape",
+                        "trigger_reason": "CORE_L3_ACCUMULATED_3",
+                        "new_core_l3_entry_id": entry_id,
+                        "superseded_entry_ids": superseded_ids,
+                    },
+                )
+                enqueued_initial_survey = True
 
         req_gaps = [str(g).strip() for g in (s1_gaps if isinstance(s1_gaps, list) else []) if str(g).strip()]
         woken_gaps = fulfill_open_gaps_and_wake_branches(

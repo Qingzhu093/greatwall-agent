@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -31,6 +32,7 @@ from .tree_worktree_prep import (
     _copy_dir_clean,
     _set_tree_readonly,
     prepare_node_worktree as _prepare_node_worktree,
+    resolve_revise_leaf_lineage as _resolve_revise_leaf_lineage,
     write_published_markers_to_worktree,
 )
 
@@ -71,6 +73,7 @@ def add_frontier_lead(
     anchor_node_id: str | None = None,
     secondary_node_ids: list[str] | None = None,
     target_review_id: str | None = None,
+    revision_mode: str = "",
     requires: list[str] | None = None,
     priority: int = 100,
     clean_slate: bool = False,
@@ -97,6 +100,28 @@ def add_frontier_lead(
     sec_ids = [str(x).strip() for x in (secondary_node_ids or []) if str(x).strip()]
     clean_reqs = [str(r).strip() for r in (requires or []) if str(r).strip()]
     clean_rev_id = str(target_review_id or "").strip() or None
+    rev_mode = str(revision_mode or "").strip().upper()
+    if kind_u == "REVISE_MANUSCRIPT":
+        if not rev_mode:
+            rev_mode = "FIX"
+        if rev_mode not in ("FIX", "SALVAGE"):
+            raise FailClosedError(ERR_INVALID_INPUT, f"非法 revision_mode={revision_mode!r}，REVISE_MANUSCRIPT 仅允许 'FIX' 或 'SALVAGE'")
+    else:
+        rev_mode = ""
+        # v0.4.3-alpha.6 硬门禁：非退修主线工单严禁引用 is_revise_leaf=1 作为锚点或供体（物理隔离正线树与退修轨）
+        ref_nids = [n for n in [anchor_node_id, *sec_ids] if str(n or "").strip()]
+        for ref_nid in ref_nids:
+            chk = conn.execute(
+                "SELECT COALESCE(is_revise_leaf, 0) AS is_revise_leaf, origin_research_node_id FROM lineage_nodes WHERE node_id = ?",
+                (str(ref_nid),),
+            ).fetchone()
+            if chk is not None and int(chk["is_revise_leaf"] or 0) == 1:
+                orig_hint = str(chk["origin_research_node_id"] or "").strip()
+                raise FailClosedError(
+                    ERR_INVALID_INPUT,
+                    f"主线前沿 {kind_u} 严禁引用稿件退修叶 {ref_nid!r} 作为 anchor_node_id 或 secondary_node_ids"
+                    + (f"（请改用其源正线科研节点 {orig_hint!r}）" if orig_hint else ""),
+                )
     if src_l == "companion" and kind_u == "REVISE_MANUSCRIPT":
         if not clean_rev_id:
             raise FailClosedError(ERR_INVALID_INPUT, "伴随提交 REVISE_MANUSCRIPT 必须绑定真实有效的 target_review_id（普通探索请用 EXTEND/BACKTRACK_BRANCH）")
@@ -121,9 +146,9 @@ def add_frontier_lead(
         """
         INSERT INTO tree_frontier_leads(
             lead_id, question_id, family_id, source_node_id, created_by_source,
-            lead_kind, anchor_node_id, secondary_node_ids_json, target_review_id, requires_json,
+            lead_kind, anchor_node_id, secondary_node_ids_json, target_review_id, revision_mode, requires_json,
             goal_md, priority, clean_slate, status, claimed_by_node_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, ?)
         """,
         (
             lead_id,
@@ -135,6 +160,7 @@ def add_frontier_lead(
             anchor_node_id,
             json.dumps(sec_ids, ensure_ascii=False),
             clean_rev_id,
+            rev_mode,
             json.dumps(clean_reqs, ensure_ascii=False),
             clean_goal[:4000],
             eff_priority,
@@ -176,6 +202,7 @@ def add_frontier_lead(
         "anchor_node_id": anchor_node_id,
         "secondary_node_ids": sec_ids,
         "target_review_id": clean_rev_id,
+        "revision_mode": rev_mode,
         "requires": clean_reqs,
         "priority": eff_priority,
         "clean_slate": bool(clean_slate),
@@ -248,12 +275,33 @@ def spawn_node_for_frontier_lead(
             comp_sid = f"gw-comp-{node_id}"
             sec_donor_col = cross_donors[1] if len(cross_donors) > 1 else (cross_donors[0] if cross_donors else None)
 
+            is_revise_lead = str(lead["lead_kind"]) == "REVISE_MANUSCRIPT"
+            lead_rev_mode = (
+                (str(lead["revision_mode"] or "").strip().upper() if "revision_mode" in lead.keys() else "") or "FIX"
+            ) if is_revise_lead else ""
+
             rev_reqs_json = "[]"
             target_rev_id = str(lead["target_review_id"] or "").strip()
+            target_rev_row: sqlite3.Row | None = None
             if target_rev_id:
-                rrow = conn.execute("SELECT revision_requests_json FROM review_queue WHERE review_id = ?", (target_rev_id,)).fetchone()
-                if rrow and rrow["revision_requests_json"]:
-                    rev_reqs_json = str(rrow["revision_requests_json"])
+                target_rev_row = conn.execute("SELECT * FROM review_queue WHERE review_id = ?", (target_rev_id,)).fetchone()
+                if target_rev_row and target_rev_row["revision_requests_json"]:
+                    rev_reqs_json = str(target_rev_row["revision_requests_json"])
+
+            # v0.4.3-alpha.6：正线树与退修轨双列解耦，退修叶不递增正线 generation，始终绑定最初正线节点 origin_research_node_id
+            origin_research_nid = node_id
+            rev_round_val = 0
+            if is_revise_lead:
+                origin_research_nid, next_gen, rev_round_val = _resolve_revise_leaf_lineage(
+                    conn,
+                    node_id=node_id,
+                    anchor_id=anchor_id,
+                    anchor_row=anchor_row,
+                    target_rev_id=target_rev_id,
+                    target_rev_row=target_rev_row,
+                    lead_rev_mode=lead_rev_mode,
+                    default_gen=next_gen,
+                )
 
             wt_dir = _prepare_node_worktree(
                 conn,
@@ -263,14 +311,14 @@ def spawn_node_for_frontier_lead(
                 family_row=fam,
                 anchor_node=anchor_row,
                 secondary_intra_ids=secondary_intra,
-                cross_donor_ids=cross_donors if next_gen == 1 else [],
+                cross_donor_ids=cross_donors if (not is_revise_lead and next_gen == 1) else [],
                 blueprint_md=blueprint_md,
                 lead_kind=str(lead["lead_kind"]),
                 clean_slate=bool(int(lead["clean_slate"] or 0)),
                 target_review_id=target_rev_id,
+                revision_mode=lead_rev_mode,
             )
 
-            is_revise_lead = str(lead["lead_kind"]) == "REVISE_MANUSCRIPT"
             is_human_reserve_flag = 1 if (bool(operator_named) or eff_kind == "HUMAN_SEEDED") else 0
             init_node_status = "ACTIVE_REVISING" if is_revise_lead else "EXPLORING"
             init_unlocked = 1 if is_revise_lead else 0
@@ -282,19 +330,32 @@ def spawn_node_for_frontier_lead(
                 if fam_mandate_excerpt
                 else ""
             )
-            init_spawn_guidance = (
-                "【独立退修杂务铲子】请严格对照根目录 REVISION_TASK.md 中的 1–3 条核心硬伤与审稿人批注补齐证据并修订 papers/<slug>/；"
-                f"完成后直接总结修改与闭环清单并结束回合，无需强刷上下文水位{mandate_hint}。"
-                if is_revise_lead
-                else ""
-            )
+            if is_revise_lead and lead_rev_mode == "SALVAGE":
+                init_spawn_guidance = (
+                    f"【沉船打捞专员 · SALVAGE · 限 1 轮】原稿 `{target_rev_id}` 主命题已被证伪；"
+                    f"请严格对照 REVISION_TASK.md 中的 salvage_target_md 剥离错误主命题，在 papers/<new_slug>/ 重写独立自包含短稿并自验，完成后直接总结并结束回合{mandate_hint}。"
+                )
+            elif is_revise_lead:
+                init_spawn_guidance = (
+                    f"【稿件退修专员 · FIX · 第 {rev_round_val} 轮】请严格对照根目录 REVISION_TASK.md 中的原锁定命题与 1–3 条核心硬伤补齐证据并修订原稿目录；"
+                    f"改完后通读全文并核对 git diff，完成后直接总结修改与闭环清单并结束回合{mandate_hint}。"
+                )
+            else:
+                init_spawn_guidance = ""
             init_active_claim = (
-                f"[REVISE] {target_rev_id}"
+                f"[{lead_rev_mode or 'FIX'}] {target_rev_id}"
                 if (is_revise_lead and target_rev_id)
                 else str(lead["goal_md"] or "")[:2000]
             )
 
             init_ctx_window = resolve_effective_context_window(conn)
+            from ..mcp_core_helpers import load_meta_reflection_categories
+            _cat_keys = sorted(load_meta_reflection_categories())
+            init_sampled_reflections = (
+                random.SystemRandom().sample(_cat_keys, min(2, len(_cat_keys)))
+                if (not is_revise_lead and _cat_keys)
+                else []
+            )
             conn.execute(
                 """
                 INSERT INTO lineage_nodes(
@@ -305,9 +366,10 @@ def spawn_node_for_frontier_lead(
                     worktree_abs_path, about_md, spawn_guidance_md, evidence_grade,
                     active_claim_md, intra_merge_node_ids_json, requires_json, is_pruned,
                     is_revise_leaf, is_human_reserve,
-                    spec_revision, last_revision_requests_json,
+                    origin_research_node_id, revision_round, revision_mode,
+                    spec_revision, last_revision_requests_json, sampled_reflection_categories_json,
                     first_reflection_unlocked, holiday_completed, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTO_RUNNING', 1, ?, ?, ?, ?, 'NONE', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTO_RUNNING', 1, ?, ?, ?, ?, 'NONE', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     node_id,
@@ -330,8 +392,12 @@ def spawn_node_for_frontier_lead(
                     json.dumps(lead_reqs, ensure_ascii=False),
                     1 if is_revise_lead else 0,
                     is_human_reserve_flag,
+                    origin_research_nid,
+                    rev_round_val,
+                    lead_rev_mode,
                     q_rev,
                     rev_reqs_json,
+                    json.dumps(init_sampled_reflections, ensure_ascii=False),
                     init_unlocked,
                     init_holiday_done,
                     now,
@@ -382,6 +448,10 @@ def spawn_node_for_frontier_lead(
         "branch_id": branch_id,
         "generation": next_gen,
         "branch_kind": eff_kind,
+        "is_revise_leaf": is_revise_lead,
+        "origin_research_node_id": origin_research_nid,
+        "revision_round": rev_round_val,
+        "revision_mode": lead_rev_mode,
         "lead_id": lead_id,
         "worktree_abs_path": str(wt_dir),
         "active_claim_md": str(lead["goal_md"] or ""),
@@ -486,10 +556,11 @@ def reconcile_tree_frontier_spawns(
     question_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """巡检活跃学派树并发配额：校验 requires_json 后原子预认领最高优就绪 `OPEN` 前沿拉起新节点。"""
-    p0 = conn.execute("SELECT stage, max_revise_per_family FROM parse0_contract WHERE contract_id = 'active'").fetchone()
+    p0 = conn.execute(
+        "SELECT stage, max_concurrent_workers, max_revise_per_family, human_reserve_slots FROM parse0_contract WHERE contract_id = 'active'"
+    ).fetchone()
     if p0 is None or str(p0["stage"] or "") not in ("STAGE1_PARSE0", "STAGE2_EVOLVE"):
         return []
-    p0_max_revise = int(p0["max_revise_per_family"]) if (p0["max_revise_per_family"] is not None) else 1
     closure = conn.execute("SELECT human_stop_requested_at FROM project_closure_state WHERE id = 1").fetchone()
     if closure is not None and str(closure["human_stop_requested_at"] or "").strip():
         return []
@@ -502,7 +573,7 @@ def reconcile_tree_frontier_spawns(
             "SELECT * FROM subproblem_runtime_state ORDER BY priority_weight DESC, question_id ASC"
         ).fetchall()
 
-    from .operator_policy import active_arrangements, effective_policy
+    from .operator_policy import active_arrangements, load_effective_question_policy
     from .scheduler_rules import get_question_order_status
 
     arrs = active_arrangements(conn)
@@ -515,7 +586,7 @@ def reconcile_tree_frontier_spawns(
             continue
         if not order_status.get(qid, {}).get("unlocked", True):
             continue
-        q_pol = effective_policy(arrs, question_id=qid, base=dict(qrow))
+        q_pol = load_effective_question_policy(conn, question_id=qid, arrangements=arrs, state_row=qrow, contract_row=p0)
         if str(q_pol.get("dispatch_policy", "NORMAL")) != "NORMAL":
             continue
         if has_active_wave_conference(conn, qid):
@@ -530,7 +601,7 @@ def reconcile_tree_frontier_spawns(
         ).fetchall()
 
         # 1) 每棵活跃树按单树上限（Parse 0 / 运行安排可调，默认 +1）按需派生退修短槽
-        q_max_revise = max(0, int(q_pol.get("max_revise_per_family", p0_max_revise)))
+        q_max_revise = max(0, int(q_pol["max_revise_per_family"]))
         if q_max_revise > 0:
             for fam in active_fams:
                 fid = str(fam["family_id"])

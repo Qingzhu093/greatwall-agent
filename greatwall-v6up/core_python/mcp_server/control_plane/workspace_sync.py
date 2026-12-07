@@ -23,10 +23,7 @@ from ..db_schema import (
     utc_now_iso,
 )
 from ..mcp_core_helpers import core_python_root
-
-_SENSITIVE_COMMENT_RE = re.compile(
-    r"\b(?:branch|node|session|explorer|author|fam|family)_[a-zA-Z0-9_-]+\b"
-)
+from .blind_sanitize import _SENSITIVE_COMMENT_RE, sanitize_blind_str, sanitize_blind_text  # noqa: F401
 
 _PUBLIC_INPUT_DEFAULT_DIRS = (
     "source_materials",
@@ -122,6 +119,27 @@ def discover_public_input_entries(
     return found
 
 
+def _link_or_copy_readonly_file(src: str | Path, dst: str | Path) -> str:
+    """只读公共资产同步优先走同卷硬链接（零额外磁盘占用），跨卷或异常自动安全回退 copy2。"""
+    src_p = Path(src)
+    dst_p = Path(dst)
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    if dst_p.exists() or dst_p.is_symlink():
+        try:
+            os.chmod(dst_p, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        try:
+            dst_p.unlink()
+        except OSError:
+            pass
+    try:
+        os.link(src_p, dst_p)
+        return str(dst_p)
+    except OSError:
+        return str(shutil.copy2(src_p, dst_p))
+
+
 def sync_public_inputs_to_worktree(
     workspace_root: str,
     target_root: str | Path,
@@ -158,18 +176,20 @@ def sync_public_inputs_to_worktree(
         try:
             if src.is_dir():
                 for fp in sorted(src.rglob("*")):
-                    if not fp.is_file():
+                    if not fp.is_file() or fp.suffix.lower() == ".pyc" or "__pycache__" in fp.parts:
                         continue
                     rel_sub = fp.relative_to(src)
                     if _is_forbidden_public_path(rel_sub.parts):
                         continue
                     out_fp = dst / rel_sub
                     out_fp.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(fp, out_fp)
+                    _link_or_copy_readonly_file(fp, out_fp)
                     mounted.append(out_fp.relative_to(tgt_base).as_posix())
             elif src.is_file():
+                if src.suffix.lower() == ".pyc":
+                    continue
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+                _link_or_copy_readonly_file(src, dst)
                 mounted.append(dst.relative_to(tgt_base).as_posix())
         except OSError:
             continue
@@ -184,7 +204,7 @@ def sync_public_inputs_to_worktree(
             out_fp = dst_rulings / rel_sub
             out_fp.parent.mkdir(parents=True, exist_ok=True)
             try:
-                shutil.copy2(fp, out_fp)
+                _link_or_copy_readonly_file(fp, out_fp)
                 mounted.append(out_fp.relative_to(tgt_base).as_posix())
             except OSError:
                 continue
@@ -251,7 +271,7 @@ def sync_approved_public_inputs(
         out_fp = dst_rulings / rel_sub
         out_fp.parent.mkdir(parents=True, exist_ok=True)
         try:
-            shutil.copy2(fp, out_fp)
+            _link_or_copy_readonly_file(fp, out_fp)
             mounted.append(out_fp.relative_to(tgt_base).as_posix())
         except OSError:
             continue
@@ -280,7 +300,10 @@ def sync_public_instruments_and_skills_to_worktree(
 
     core_root = Path(__file__).resolve().parent.parent
     inst_out_dir = tgt_base / "inputs" / "instruments"
-    shared_tools_dir = tgt_base / "tools" / "shared_probes"
+    skills_out_dir = inst_out_dir / "skills"
+    # v0.4.3-alpha.7：同步前清理目标 inputs/instruments/ 中已下线的旧版仪器与 __pycache__，且不再向 tools/shared_probes/ 双份拷贝
+    if inst_out_dir.exists():
+        _force_remove_tree(inst_out_dir)
     synced: list[str] = []
 
     try:
@@ -341,18 +364,14 @@ def sync_public_instruments_and_skills_to_worktree(
                 if cand_frz.is_file():
                     src_fp = cand_frz
 
-            if src_fp is not None and src_fp.is_file():
+            if src_fp is not None and src_fp.is_file() and src_fp.suffix.lower() != ".pyc" and "__pycache__" not in src_fp.parts:
                 safe_name = Path(rel_p).name if rel_p else f"{iid}.py"
                 inst_out_dir.mkdir(parents=True, exist_ok=True)
-                shared_tools_dir.mkdir(parents=True, exist_ok=True)
                 dst1 = inst_out_dir / safe_name
-                dst2 = shared_tools_dir / safe_name
                 try:
-                    shutil.copy2(src_fp, dst1)
-                    shutil.copy2(src_fp, dst2)
+                    _link_or_copy_readonly_file(src_fp, dst1)
                     local_mirror_rel = dst1.relative_to(tgt_base).as_posix()
                     synced.append(local_mirror_rel)
-                    synced.append(dst2.relative_to(tgt_base).as_posix())
                 except OSError:
                     pass
 
@@ -393,11 +412,11 @@ def sync_public_instruments_and_skills_to_worktree(
                         src_sk = ws / v_rel
                     elif (core_root / v_rel).is_file():
                         src_sk = core_root / v_rel
-                    if src_sk is not None and src_sk.is_file() and "_hidden" not in src_sk.as_posix().lower():
-                        shared_tools_dir.mkdir(parents=True, exist_ok=True)
-                        dst_sk = shared_tools_dir / Path(v_rel).name
+                    if src_sk is not None and src_sk.is_file() and src_sk.suffix.lower() != ".pyc" and "_hidden" not in src_sk.as_posix().lower():
+                        skills_out_dir.mkdir(parents=True, exist_ok=True)
+                        dst_sk = skills_out_dir / Path(v_rel).name
                         try:
-                            shutil.copy2(src_sk, dst_sk)
+                            _link_or_copy_readonly_file(src_sk, dst_sk)
                             synced.append(dst_sk.relative_to(tgt_base).as_posix())
                         except OSError:
                             pass
@@ -412,7 +431,7 @@ def sync_public_instruments_and_skills_to_worktree(
                 json.dumps(
                     {
                         "schema_version": "3.0.0",
-                        "note": "活跃科研仪器与本地镜像清单：PROBE/ENV 已同步至 inputs/instruments/ 与 tools/shared_probes/ 可直接在本地 pwsh/python 调用；正式 [Obs###] 凭证请调 run_isolated_eval(tier='official')。",
+                        "note": "活跃科研仪器与本地只读镜像清单：PROBE/ENV 已单一同步至 inputs/instruments/（共享技能在 inputs/instruments/skills/）可直接本地只读调用；正式 [Obs###] 凭证请调 run_isolated_eval(tier='official')。",
                         "instruments": catalog_entries,
                     },
                     ensure_ascii=False,
@@ -583,7 +602,19 @@ _REPO_OMITTABLE_DATA_EXTS = frozenset(
         ".zstd",
     }
 )
-_REPO_ALWAYS_SKIP_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules"})
+_REPO_ALWAYS_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "node_modules",
+        ".greatwall_donors",
+        ".greatwall_library",
+        ".greatwall_trace",
+        ".greatwall_lineage",
+    }
+)
 
 
 def copy_tree_clean(
@@ -639,7 +670,7 @@ def list_snapshot_repo_files(snapshot_abs_path: str | Path, *, max_items: int = 
     return [rel for _, rel in candidates[:max_items]]
 
 
-from .worktree_inventory import summarize_worktree_inventory  # noqa: F401, E402
+from .worktree_inventory import cleanup_worktree_post_seal, summarize_worktree_inventory  # noqa: F401, E402
 
 
 def backup_retained_candidate_snapshot(
@@ -685,8 +716,8 @@ def backup_retained_candidate_snapshot(
             parts = Path(clean).parts
             if ".." in parts or not parts:
                 return
-            # 物理安全底线：官方只读 inputs/ 每个节点开局自带，不重复塞入微仓库
-            if parts[0].lower() == "inputs":
+            # 物理安全底线：官方只读 inputs/ 与内部 .git/ 等系统目录严禁打入永久微仓库快照
+            if parts[0].lower() == "inputs" or any(p in _REPO_ALWAYS_SKIP_DIRS for p in parts):
                 return
             seen_req.add(clean)
             explicit_rels.append(clean)
@@ -793,38 +824,16 @@ def extract_sanitized_code_diff_md(
     candidate_rel_path: str | None,
     previous_snapshot_abs_path: str | None = None,
 ) -> str:
-    """提取脱敏代码 Diff 或候选核心源码片段（剥离作者/分支/节点身份词）。"""
-    if not candidate_rel_path or not worktree_abs_path:
+    """跨父代目录级脱敏代码 Unified Diff（不依赖单文件 candidate_rel_path；优先结合本地轻 Git，.git 损坏无缝降级纯 Python difflib）。"""
+    if not worktree_abs_path:
         return ""
-    try:
-        cur_file = safe_resolve_in_worktree(worktree_abs_path, candidate_rel_path)
-    except FailClosedError:
-        return ""
-    if not cur_file.is_file():
-        return ""
+    from .local_git_ops import build_directory_code_diff_md
 
-    cur_text = cur_file.read_text(encoding="utf-8", errors="replace")
-    prev_text = ""
-    if previous_snapshot_abs_path:
-        prev_file = Path(previous_snapshot_abs_path) / Path(candidate_rel_path)
-        if prev_file.is_file():
-            prev_text = prev_file.read_text(encoding="utf-8", errors="replace")
-
-    if prev_text:
-        diff_lines = list(
-            difflib.unified_diff(
-                prev_text.splitlines(),
-                cur_text.splitlines(),
-                fromfile=f"a/{candidate_rel_path}",
-                tofile=f"b/{candidate_rel_path}",
-                lineterm="",
-            )
-        )
-        raw_out = "\n".join(diff_lines)
-    else:
-        raw_out = f"### File: {candidate_rel_path}\n```\n{cur_text}\n```"
-
-    return _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", raw_out)
+    return build_directory_code_diff_md(
+        worktree_abs_path,
+        previous_snapshot_abs_path=previous_snapshot_abs_path,
+        candidate_rel_path=candidate_rel_path,
+    )
 
 
 def scan_worktree_tools_manifest(worktree_abs_path: str) -> list[dict[str, Any]]:

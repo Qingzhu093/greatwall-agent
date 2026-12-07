@@ -7,14 +7,30 @@
  * @module dsh-greatwall-v6up/runtime/transient_retry
  */
 
-export const DEFAULT_TRANSIENT_DELAYS_MS = Object.freeze([15_000, 30_000, 60_000])
+export const DEFAULT_TRANSIENT_DELAYS_MS = Object.freeze([10_000, 20_000, 40_000, 60_000])
 
 const TRANSIENT_STATUS_RE = /\b(?:408|429|500|502|503|504|522|524)\b/
-const TRANSIENT_MSG_RE = /(?:rate\s*limit|too\s*many\s*requests|overloaded|timeout|timed\s*out|econnreset|econnrefused|etimedout|epipe|socket\s*hang\s*up|network\s*error|connection\s*error|connection\s*reset|\btransport\b|fetch\s*failed|temporarily\s*unavailable|bad\s*gateway|service\s*unavailable)/i
-const NON_TRANSIENT_RE = /(?:CONTENT_REFUSED|GREATWALL_RUN_ABORTED|invalid_api_key|authentication_error|permission_denied|GoUsageLimitError|usage\s*limit\s*reached|insufficient_quota|quota_exceeded|"code"\s*:\s*"QUOTA"|\b400\b|\b401\b|\b403\b)/i
+const NETWORK_TRANSPORT_RE = /(?:econnreset|econnrefused|etimedout|epipe|eai_again|enotfound|enetunreach|ehostunreach|socket\s*hang\s*up|network\s*error|connection\s*error|connection\s*reset|\btransport\b|fetch\s*failed|tls|ssl|handshake|premature\s*close|und_err|stream.*closed|connect.*timeout)/i
+const TRANSIENT_MSG_RE = new RegExp(`(?:rate\\s*limit|too\\s*many\\s*requests|overloaded|timeout|timed\\s*out|temporarily\\s*unavailable|bad\\s*gateway|service\\s*unavailable|${NETWORK_TRANSPORT_RE.source})`, 'i')
+const NON_TRANSIENT_RE = /(?:CONTENT_REFUSED|GREATWALL_RUN_ABORTED|invalid_api_key|authentication_error|permission_denied|GoUsageLimitError|usage\s*limit\s*reached|insufficient_quota|quota_exceeded|"code"\s*:\s*"QUOTA"|\b(?:http|status(?:\s+code)?)\s*[:=]?\s*(?:400|401|403)\b|"status"\s*:\s*(?:400|401|403)\b)/i
+
+function hasNonTransientStatus(errOrReason) {
+  if (!errOrReason || typeof errOrReason !== 'object') return false
+  const st = Number(errOrReason.status ?? errOrReason.error?.status ?? 0)
+  return st === 400 || st === 401 || st === 403
+}
+
+export function isNetworkTransportError(errOrReason) {
+  if (!errOrReason || hasNonTransientStatus(errOrReason)) return false
+  const text = typeof errOrReason === 'string'
+    ? errOrReason
+    : `${errOrReason?.code || ''} ${errOrReason?.status || ''} ${errOrReason?.message || ''} ${JSON.stringify(errOrReason?.error || errOrReason || '')}`
+  if (NON_TRANSIENT_RE.test(text)) return false
+  return NETWORK_TRANSPORT_RE.test(text)
+}
 
 export function isTransientProviderError(errOrReason) {
-  if (!errOrReason) return false
+  if (!errOrReason || hasNonTransientStatus(errOrReason)) return false
   const text = typeof errOrReason === 'string'
     ? errOrReason
     : `${errOrReason?.code || ''} ${errOrReason?.status || ''} ${errOrReason?.message || ''} ${JSON.stringify(errOrReason?.error || errOrReason || '')}`

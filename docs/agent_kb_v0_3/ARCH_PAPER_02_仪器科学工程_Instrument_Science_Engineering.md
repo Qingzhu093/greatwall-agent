@@ -1,6 +1,6 @@
 # GreatWall Agent 仪器科学工程架构与运行机制详述白皮书（Instrument Science Engineering）
 
-> **适用版本**：GreatWall Agent `v0.4.3`  
+> **适用版本**：GreatWall Agent `v0.4.3-alpha.7`  
 > **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，系统拆解 GreatWall Agent 的**仪器科学工程（Instrument Science Engineering，亦称“科研仪器科 / 工造司”）**。阅读本文后，你可以完整复述：为什么科研工具系统绝不能被写死成单一学科的 Python 竞赛评分机、面向开放社区科学插件的**三层正交科研工具架构**如何运转、四类执行适配器如何无痛承接 Python 脚本 / Lean 4 / C++ / 化学与生物计算 CLI / 外部科学 MCP 插件与共享代码库、为什么必须将“工具能力类型”与“题面官方验收权威（`BENCHMARK_GATE`）”彻底解耦、观测记录本与观测瞬间代码快照如何保障可复现性，以及一次性跨分支判别器如何在直测后自动退役。  
 > **阅读说明**：本文以 **`v0.4.3` 开放科研工具与插件完整设计规范**为主线撰写，并在第 8 章列出源码模块锚点与下一阶段代码重构的精确对齐清单。
 
@@ -199,7 +199,7 @@ flowchart LR
 **三项保障**：
 1. **零谱系污染**：直测引擎优先定位目标节点的 `observations.frozen_code_snapshot_path`、`lineage_nodes.candidate_rel_path` 或封存快照根目录（不再只猜单一的 `solution.py`），直接隔离对拍，不派生伪探索节点；
 2. **默认 `RESEARCH_TOOL` 永不误伤主线**：一次性判别器归属 `tool_kind = 'ANALYZER'`、`authority_level = 'RESEARCH_TOOL'`，绝不会因为被造出来就触发任何 `FULL_GOAL` 硬门禁；
-3. **结案即自动退役防熵增**：工单 `RESOLVED` 结案时，内核同事务自动将该子题专属一次性判别工具置 `is_active = 0` 退役（自动豁免 `question_id = 'ALL'` 的全局工具以及 `BENCHMARK_GATE` 官方基准尺）。
+3. **结案即自动退役与按需升版重激活**：工单 `RESOLVED` 结案时，内核同事务自动将该子题专属一次性判别工具置 `is_active = 0` 退役（自动豁免 `question_id = 'ALL'` 的全局工具以及 `BENCHMARK_GATE` 官方基准尺）；若后续波次需要基于同 ID 迭代复用，允许 `upgrade_instrument_with_calibration` 直接对 `is_active = 0` 历史仪器升版并重新激活，杜绝“升版报不存在、重注册报冲突”的死锁。
 
 ---
 
@@ -229,10 +229,10 @@ flowchart LR
 ### 8.2 现行代码基线与 `v0.4.3` 对齐清单
 
 > [!NOTE]
-> **`v0.4.3` 落地状态与延后项清晰标注**：
-> 1. **已完成对齐（本轮已落地）**：
+> **`v0.4.3-alpha.7` 落地状态与延后项清晰标注**：
+> 1. **已完成与 `alpha.7` 对齐**：
 >    - 彻底拔除 `tools_verifier_merge.py` 中对任意 `VERDICT/ENV` 硬拦截 `FULL_GOAL` 的隐性过拟合，改为仅当 `authority_level == 'BENCHMARK_GATE'` 时生效；
 >    - `instruments` 表已幂等补齐四维正交列（`tool_kind / adapter_type / source_origin / authority_level / env_allowlist_json`），默认 `RESEARCH_TOOL`；`observations` 补齐 `adapter_type / output_artifacts_json`；`parse0_contract` 补齐 `benchmark_gate_instruments_json`；
->    - `works_engineer.md` 已重铸为通用科研软件工程师定位，消除 `DISCRIMINATOR` 枚举错位。
-> 2. **刻意延后按需实现（避免当前过度大改影响既有稳定测试）**：
->    - `isolated_runner.py` 当前维持稳定可靠的 `python_eval` 隔离执行引擎不动；`cli_runner`（Lean 4 / C++ / Conda / Docker 多文件命令行适配器）与 `mcp_plugin`（外部社区科学 MCP 插件观测留痕运行时桥接）已在架构与数据模型中预留标准扩展槽，留待实际接入外部社区插件或跨语言课题时按需插入。
+>    - **`alpha.6–alpha.7` 硬件防蓝屏、反引力阱与最小止血**：`isolated_runner.py` 内置 Windows 原生 Win32 `Job Object` 内存/进程树硬隔离并固定 `OMP/OPENBLAS/MKL_NUM_THREADS=2`；取消 `tools/shared_probes/` 双份冗余拷贝统一收口单一只读 `inputs/instruments/`（同卷硬链接省磁盘）；允许 `upgrade_instrument_with_calibration` 对历史 `is_active = 0` 停用仪器直接升版重激活。
+> 2. **刻意延后按需实现（工具与开放科研插件生态大重构留待 `v0.5.0`）**：
+>    - `isolated_runner.py` 当前维持稳定可靠的 `python_eval` 隔离执行引擎；`cli_runner`（Lean 4 / C++ / Conda / Docker 多文件命令行适配器）与 `mcp_plugin`（外部社区科学 MCP 插件观测留痕运行时桥接）已在架构与数据模型中预留标准扩展槽，留待后续大版本演进。

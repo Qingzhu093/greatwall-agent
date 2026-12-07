@@ -170,7 +170,7 @@ function checkToolContractsSync(pySnapshot) {
 
   const mismatches = []
   if (pySnapshot.schema_version !== '0.4.3') mismatches.push({ field: 'schema_version' })
-  if (pySnapshot.tool_count !== 43 || ALL_MCP_TOOLS.size !== 43) mismatches.push({ field: 'tool_count' })
+  if (pySnapshot.tool_count !== 42 || ALL_MCP_TOOLS.size !== 42) mismatches.push({ field: 'tool_count' })
   const pyRoles = pySnapshot.role_mcp_tools || {}
   const pyAllTools = [...new Set(Object.values(pyRoles).flat())]
 
@@ -282,9 +282,13 @@ function checkPresetsIntegrity() {
 /** @returns {CheckItem} */
 function checkAgentTemplates() {
   const missing = []
-  for (const role of CANONICAL_ROLES) {
+  for (const role of [...CANONICAL_ROLES, 'reviser', 'library_verifier_s1', 'library_verifier_s2']) {
     const fp = path.join(CORE_PYTHON_ROOT, 'agents', `${role}.md`)
     if (!fs.existsSync(fp)) missing.push(`agents/${role}.md`)
+  }
+  for (const pName of ['companion_pre_spawn.md', 'companion_reflect_37.md', 'companion_handoff.md', 'companion_conference.md']) {
+    const fp = path.join(CORE_PYTHON_ROOT, 'prompts', pName)
+    if (!fs.existsSync(fp)) missing.push(`prompts/${pName}`)
   }
   if (!fs.existsSync(path.join(CORE_PYTHON_ROOT, 'config.json'))) {
     missing.push('config.json')

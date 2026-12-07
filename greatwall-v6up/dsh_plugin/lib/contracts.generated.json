@@ -1,6 +1,6 @@
 {
   "schema_version": "0.4.3",
-  "tool_count": 43,
+  "tool_count": 42,
   "canonical_roles": [
     "gw_chief",
     "works_engineer",
@@ -76,7 +76,6 @@
       "submit_stage1_triage_decision",
       "get_blind_verify_sandbox",
       "submit_stage2_verify_verdict",
-      "propose_salvaged_lemma",
       "submit_works_ticket"
     ],
     "conference_chair": [
@@ -100,7 +99,6 @@
     "export_stage3_final_delivery",
     "handback_to_chief",
     "moderate_conference_round",
-    "propose_salvaged_lemma",
     "publish_external_literature_card",
     "publish_topic_survey",
     "recompute_stage_b_only",

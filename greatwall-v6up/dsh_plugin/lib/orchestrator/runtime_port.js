@@ -30,12 +30,16 @@ export function assertValidBlindSandboxResult(staged, reviewId, workspaceRoot, t
 export function buildDispatchRuntimePort(orch) {
   return {
     workspaceRoot: orch.workspaceRoot,
+    corePythonRoot: orch.bridge?.corePythonRoot || '',
+    runtimeConfig: orch.runtimeConfig || null,
     ctx: orch.ctx,
     bridge: orch.bridge,
     slotAllocator: orch.slotAllocator,
     isPoolStopped: () => orch.isPoolStopped(),
     isPoolPaused: () => orch.isPoolPaused(),
     getEffectiveContextWindow: () => orch.getEffectiveContextWindow(),
+    getContextReflectPct: () => (typeof orch.getContextReflectPct === 'function' ? orch.getContextReflectPct() : 0.37),
+    getContextHandoffPct: () => (typeof orch.getContextHandoffPct === 'function' ? orch.getContextHandoffPct() : 0.85),
     isExplorerRunning: (nodeId) => orch.isExplorerRunning(nodeId),
     getRunningExplorerCount: () => orch.getRunningExplorerCount(),
     getRunningExplorerIds: () => orch.getRunningExplorerIds(),
@@ -43,8 +47,8 @@ export function buildDispatchRuntimePort(orch) {
     isGovTaskRunning: (taskKey) => orch.isGovTaskRunning(taskKey),
     isBreakerOpen: (key, fp) => orch.isBreakerOpen(key, fp),
     launchGovTask: (taskKey, runner) => orch.launchGovTask(taskKey, runner),
-    evaluateBreakerAfterTask: (roleLabel, items, extractAfterMap) =>
-      orch.evaluateBreakerAfterTask(roleLabel, items, extractAfterMap),
+    evaluateBreakerAfterTask: (roleLabel, items, extractAfterMap, opts) =>
+      orch.evaluateBreakerAfterTask(roleLabel, items, extractAfterMap, opts),
     launchExplorer: (node, snap, sig) => orch.launchExplorer(node, snap, sig),
     runBlindReview: (rev, sig) => orch.runBlindReview(rev, sig),
     advanceWaveConference: (conf, sig) => orch.advanceWaveConference(conf, sig),

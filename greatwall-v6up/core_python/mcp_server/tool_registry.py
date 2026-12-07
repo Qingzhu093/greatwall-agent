@@ -1,4 +1,4 @@
-"""GreatWall Agent v0.4.3 全系统 8 角色 × 43 窄 MCP 工具单一契约注册表（Single Source of Truth）。
+"""GreatWall Agent v0.4.3 全系统 8 角色 × 42 窄 MCP 工具单一契约注册表（Single Source of Truth）。
 
 职责边界：
 - 汇总 `tool_specs_governance.py` 与 `tool_specs_research.py` 的唯一权威元数据；
@@ -18,7 +18,7 @@ from .tool_specs_governance import GOVERNANCE_TOOL_SPECS
 from .tool_specs_research import RESEARCH_TOOL_SPECS
 
 CONTRACTS_SCHEMA_VERSION = "0.4.3"
-EXPECTED_TOOL_COUNT = 43
+EXPECTED_TOOL_COUNT = 42
 
 ERROR_CODES: tuple[str, ...] = tuple(sorted(CORE_ERROR_CODES))
 
@@ -29,7 +29,7 @@ _RAW_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     *GOVERNANCE_TOOL_SPECS[8:11],   # external_surveyor (3)
     *GOVERNANCE_TOOL_SPECS[11:15],  # library_chronicler · 双路径专题综述与终稿 (4)
     *GOVERNANCE_TOOL_SPECS[15:19],  # conference_chair · 四幕研讨会与分批读帖 (4)
-    *RESEARCH_TOOL_SPECS[13:18],    # library_verifier (5)
+    *RESEARCH_TOOL_SPECS[13:17],    # library_verifier (4)
     *GOVERNANCE_TOOL_SPECS[19:25],  # submit_works_ticket (1) + works_engineer (5)
 )
 

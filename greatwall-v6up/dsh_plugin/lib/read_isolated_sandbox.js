@@ -56,6 +56,21 @@ export const SHELL_TOOL_NAMES = new Set(['pwsh', 'bash', 'shell', 'run_command']
 
 const SHELL_WRITE_RE = /(?:(?<![=\-!<>])>(?!=)|>>|\bOut-File\b|\bSet-Content\b|\bAdd-Content\b|\bNew-Item\b|\bRemove-Item\b|\bMove-Item\b|\bCopy-Item\b|\btee\b|\brm\s|\bmv\s|\bcp\s|\btouch\s|\bmkdir\s)/i
 
+const PROCESS_MD_TOKEN_PATTERN = '(?:HANDOFF[^\\s"\'`|;&/\\\\]*|REVIEW[^\\s"\'`|;&/\\\\]*|SUPERVISORY[^\\s"\'`|;&/\\\\]*|LINEAGE_BRIEFING[^\\s"\'`|;&/\\\\]*|[^\\s"\'`|;&/\\\\]*_(?:AUDIT|CLOSURE|HANDOFF|BRIEFING|VERDICT|REPORT)|(?:HANDOFF|AUDIT|CLOSURE|BRIEFING))\\.md'
+const PROCESS_MD_DIRECT_WRITE_RE = new RegExp(`(?:(?<![=\\-!<>])>(?!=)|>>|\\b(?:Out-File|Set-Content|Add-Content|New-Item|tee|touch)\\b)\\s*(?:-[a-zA-Z]+\\s+)*["']?[^\\s"'|;&]*?${PROCESS_MD_TOKEN_PATTERN}(?=$|[\\s"'|;&)])`, 'i')
+const PROCESS_MD_COPY_MOVE_DEST_RE = new RegExp(`\\b(?:Copy-Item|Move-Item|cp|mv)\\b[^\\n;&|]*(?:-Destination\\s+|\\s+)["']?[^\\s"'|;&]*?${PROCESS_MD_TOKEN_PATTERN}["']?\\s*(?:$|\\n|;|\\||&)`, 'i')
+const PROCESS_MD_SCRIPT_WRITE_RE = new RegExp(`(?:open\\s*\\([^\\n;]*${PROCESS_MD_TOKEN_PATTERN}[^\\n;]*['"][wa]|${PROCESS_MD_TOKEN_PATTERN}[^\\n;]*\\.write_text\\s*\\(|writeFileSync\\s*\\([^\\n;]*${PROCESS_MD_TOKEN_PATTERN})`, 'i')
+
+/** 精准判断 Shell 命令是否真的在创建/写入受禁的过程性 .md 公文（放行 `python ... > out.txt; Get-Content foo_AUDIT.md` 等纯只读复合命令）。 */
+function isShellWritingProcessMd(cmd) {
+  const s = String(cmd || '')
+  if (!/\.(?:md)\b/i.test(s)) return false
+  if (PROCESS_MD_DIRECT_WRITE_RE.test(s) || PROCESS_MD_COPY_MOVE_DEST_RE.test(s) || PROCESS_MD_SCRIPT_WRITE_RE.test(s)) {
+    return true
+  }
+  return false
+}
+
 /** 检查 Shell 命令是否试图向指定只读目录写入/删除/移动（允许从只读目录读取并重定向到合法可写区，排除 => / -> / >= 比较与箭头符号）。 */
 function isShellMutatingReadonlyDir(cmd, dirTokenPattern) {
   const s = String(cmd || '')
@@ -153,13 +168,14 @@ export function evaluateShellCommandGuard(commandText, opts) {
   if (role === 'explorer' && isShellMutatingReadonlyDir(cmd, '\\binputs\\b')) {
     return 'SANDBOX_VIOLATION: 官方公开输入挂载目录 inputs/ 为只读资产，严禁写入、修改或删除'
   }
+  if (role === 'explorer' && isShellMutatingReadonlyDir(cmd, '\\.greatwall_trace\\b')) {
+    return 'SANDBOX_VIOLATION: 轨迹只读抽屉 .greatwall_trace/ 为宿主导出快照，严禁修改或删除'
+  }
   if (role === 'library_verifier' && isShellMutatingReadonlyDir(cmd, '\\bsubmission\\b')) {
     return 'SANDBOX_VIOLATION: library_verifier 的 submission/ 目录为物理只读审稿区，仅允许在 reviewer_scratch/ 内写入复验脚本'
   }
-  if (/\.(?:md)\b/i.test(cmd) && SHELL_WRITE_RE.test(cmd)) {
-    if (PROCESS_MD_FORBIDDEN_RE.test(cmd) || /(?:HANDOFF|AUDIT|CLOSURE|BRIEFING)\.md/i.test(cmd)) {
-      return 'NO_MD_DOSSIER_POLICY: 严禁使用 Shell 生成过程性 .md 公文，请调用对应 MCP 窄工具写库'
-    }
+  if (isShellWritingProcessMd(cmd)) {
+    return 'NO_MD_DOSSIER_POLICY: 严禁使用 Shell 生成过程性 .md 公文，请调用对应 MCP 窄工具写库'
   }
 
   if (role === 'explorer' || role === 'library_verifier') {
@@ -201,10 +217,36 @@ export function evaluateShellCommandGuard(commandText, opts) {
     const absRe = process.platform === 'win32'
       ? /"((?:[a-zA-Z]:[\\/]|\\\\[a-zA-Z0-9_.-]+\\(?=[a-zA-Z0-9_.-]))[^"]+)"|'((?:[a-zA-Z]:[\\/]|\\\\[a-zA-Z0-9_.-]+\\(?=[a-zA-Z0-9_.-]))[^']+)'|(?:^|[\s`(=,;])((?:[a-zA-Z]:[\\/]|\\\\[a-zA-Z0-9_.-]+\\(?=[a-zA-Z0-9_.-]))[^\s"'`;|><&()]+)/g
       : /"(\/[^"]+)"|'(\/[^']+)'|(?:^|[\s`(=,;])(\/[^\s"'`;|><&()]+)/g
+    const LATEX_MACRO_HEADS = new Set([
+      'hat', 'bar', 'tilde', 'vec', 'dot', 'ddot', 'frac', 'dfrac', 'tfrac', 'sqrt', 'text', 'mathrm',
+      'mathbf', 'mathcal', 'mathbb', 'boldsymbol', 'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'varepsilon',
+      'zeta', 'eta', 'theta', 'vartheta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'pi', 'rho', 'sigma',
+      'tau', 'upsilon', 'phi', 'varphi', 'chi', 'psi', 'omega', 'sum', 'prod', 'int', 'oint', 'lim', 'inf',
+      'sup', 'min', 'max', 'log', 'exp', 'sin', 'cos', 'tan', 'left', 'right', 'begin', 'end', 'cdot', 'cdots',
+      'ldots', 'times', 'leq', 'geq', 'neq', 'approx', 'equiv', 'sim', 'infty', 'partial', 'nabla', 'quad',
+      'qquad', 'hline', 'newline', 'mathbf', 'mathcal', 'operatorname', 'forall', 'exists', 'in', 'notin',
+    ])
+    const isLikelyLatexNotUnc = (raw) => {
+      if (!raw || !raw.startsWith('\\\\')) return false
+      const mUnc = /^\\\\([^\\]+)\\([^\\]*)/.exec(raw)
+      if (!mUnc) return false
+      const host = mUnc[1]
+      const share = mUnc[2]
+      // 明确设备/IP/域名路径一律按真 UNC 拦截
+      if (host === '?' || host === '.' || /^\d+(?:\.\d+){3}$/.test(host) || host.includes('.')) return false
+      if (LATEX_MACRO_HEADS.has(host.toLowerCase())) return true
+      // 紧跟单字母控制转义（如 \r \n \t）或含 LaTeX 花括号/数学符
+      if (/^[rntbfv0]$/i.test(share) || /[{}$^]/.test(raw)) return true
+      return false
+    }
     let m
     while ((m = absRe.exec(maskedCmd)) !== null) {
       const rawHit = m[1] || m[2] || m[3]
-      if (!rawHit) continue
+      if (!rawHit || isLikelyLatexNotUnc(rawHit)) continue
+      // 真 UNC 网络共享路径直接零延迟秒拦，绝不对其调 fs.realpathSync 触发 Windows SMB 20s 阻塞
+      if (process.platform === 'win32' && rawHit.startsWith('\\\\')) {
+        return `SANDBOX_VIOLATION: ${role} 命令严禁访问 UNC 网络共享路径 (${rawHit})`
+      }
       const candidate = resolveCanonicalTarget(rawHit)
       const inOwnSandbox = isInsideRoot(candidate, opts.sandboxCanon)
       const isSpillRead = Boolean(opts.dshSpillPrefixCanon && candidate && candidate.startsWith(opts.dshSpillPrefixCanon) && !SHELL_WRITE_RE.test(cmd))
@@ -277,6 +319,9 @@ export function createSandboxCallEvaluator(opts) {
     const isShellTool = SHELL_TOOL_NAMES.has(name) || typeof args?.command === 'string' || typeof args?.CommandLine === 'string'
 
     if (isReadonlyNow && (isWriteTool || isShellTool || READONLY_BLOCKED_MCP_TOOLS.has(name))) {
+      if (opts.readonlyPhase?.() === 'HOLIDAY_BUFFER') {
+        return `SANDBOX_VIOLATION: 62% 夜科学第一拍（脱锚放空缓冲回合）禁止写入、终端、评测与提交表单；请先自由发散 2–3 个大胆设想，进入第二拍后将自动解锁 ${HOLIDAY_UNLOCK_TOOL}。`
+      }
       if (opts.readonlyPhase?.() === 'HOLIDAY_52') {
         if (role === 'explorer' && name === HOLIDAY_UNLOCK_TOOL) return undefined
         return `SANDBOX_VIOLATION: 夜科学停码期禁止写入、终端和评测；提交 ${HOLIDAY_UNLOCK_TOOL} 或完成两回合后恢复。`
@@ -386,6 +431,7 @@ export function createSandboxCallEvaluator(opts) {
       const isPublicOrSpillRead = isPureReadTool && (isAllowedPublicRead(canon) || isAllowedDshSpillRead(canon))
       const isSpillOnlyRead = isPureReadTool && isAllowedDshSpillRead(canon)
       const worktreeInputsCanon = sandboxCanon ? path.join(sandboxCanon, 'inputs') : ''
+      const worktreeTraceCanon = sandboxCanon ? path.join(sandboxCanon, '.greatwall_trace') : ''
 
       if (role === 'gw_chief') {
         // v0.3.3：允许 gw_chief 只读工作区、分支 worktrees/、final_delivery/ 及外置 library_capsules/snapshots/eval_artifacts/frozen_deliveries，铁血屏蔽 DB/_hidden/blind_sandboxes
@@ -399,6 +445,9 @@ export function createSandboxCallEvaluator(opts) {
       } else if (role === 'explorer' || role === 'lineage_companion') {
         if (isWriteTool && worktreeInputsCanon && isInsideRoot(canon, worktreeInputsCanon)) {
           return `SANDBOX_VIOLATION: ${role} 严禁修改只读公开输入挂载目录 (${pVal})`
+        }
+        if (isWriteTool && worktreeTraceCanon && isInsideRoot(canon, worktreeTraceCanon)) {
+          return `SANDBOX_VIOLATION: ${role} 严禁修改只读轨迹抽屉 (${pVal})`
         }
         if ((!sandboxCanon || !isInsideRoot(canon, sandboxCanon)) && !isPublicOrSpillRead) {
           return `SANDBOX_VIOLATION: ${role} 仅限在配对隔离工作树 (${effectiveSandboxDir}) 与公开只读输入区内访问，禁止越界 ${pVal}`

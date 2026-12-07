@@ -208,9 +208,12 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "active_claim_md": {"description": "可选：本节点的在途探索焦点声明（向同树兄弟铲子公示防撞车）。"},
     },
     "record_reflection_and_unlock_pull": {
+        "selected_categories": {
+            "description": "可选兼容字段；本节点 37% 固定抽中的 2 个反思维度由内核自动固化登记，无需自选。",
+        },
         "turns": {
             "minItems": 1,
-            "maxItems": 2,
+            "maxItems": 3,
             "items": {
                 "type": "object",
                 "properties": {
@@ -252,7 +255,12 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
                     "target_review_id": {"type": ["string", "null"]},
                     "clean_slate": {"type": "boolean"},
                     "goal_md": {"type": "string"},
-                    "priority": {"type": "integer"},
+                    "priority": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "全院统一 1–100 优先级（大数优先，默认 50）：45–60 标准顺延，65–80 明确高杠杆重点/成熟内融，85–100 原则上留给会议正式立项或必须打断排班的颠覆性插队，20–40 次优补点。",
+                    },
                 },
                 "required": ["lead_kind", "goal_md"],
             },
@@ -387,7 +395,12 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
                     },
                     "lead_id": {"type": "string", "description": "MANAGE_FRONTIER_POOL(DROP/REPRIORITIZE) 目标单条工单 lead_id。"},
                     "lead_ids": {"type": "array", "items": {"type": "string"}, "description": "MANAGE_FRONTIER_POOL(DROP/REPRIORITIZE) 批量目标工单 lead_id 数组。"},
-                    "priority": {"type": "integer", "minimum": 1, "maximum": 100, "description": "工单优先级（1–100，大数优先）。"},
+                    "priority": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "全院统一 1–100 工单优先级（大数优先）：85–100 研讨会钦定高优立项/夜科学高优转正/紧急插队，65–80 强力推荐，45–60 标准顺延（伴随默认 50），20–40 次优备选，1–19 极低优候补。",
+                    },
                     "goal_md": {"type": "string", "description": "MANAGE_FRONTIER_POOL(SEED) 或 RESOLVE_HOLIDAY_BETS(PROMOTE_TO_LEAD) 的任务目标描述。"},
                     "lead_kind": {"type": "string", "enum": sorted(ALLOWED_LEAD_KINDS), "description": "SEED 新工单类型（默认 EXTEND）。"},
                     "anchor_node_id": {"type": ["string", "null"], "description": "SEED 新工单可选锚定父节点 ID。"},
@@ -472,6 +485,7 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
                 "type": "object",
                 "properties": {
                     "claim": {"type": "string"},
+                    "claim_id": {"type": "string", "description": "与 Stage 1 claims_to_verify 一一对应的命题编号（如 C1 / C2）。"},
                     "evidence_location_and_quote": {"type": "string"},
                     "sandbox_check_cmd_or_note": {"type": ["string", "null"]},
                     "is_verified": {"type": "boolean"},
@@ -480,7 +494,8 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
             },
         },
         "narrowed_scope_still_substantive": {"description": "VERIFIED_NARROWED 专用：剥离越界后核心发现是否仍具实质突破性（false 则自动降级 VERIFIED_IN_TREE）。"},
-        "salvage_assessment_md": {"description": "REFUTED 时必填（>=10 字）：显式说明废稿中是否存在可独立打捞的局部定理/构造（若有须先调 propose_salvaged_lemma）。"},
+        "salvage_target_md": {"description": "REFUTED 时可选（非空 >=15 字）：仅当废稿中确有可独立成立的局部引理/反例/方法值得抢救时填写（写清目标命题与成立边界），系统将在沉淀 L2 后自动挂出 1 轮 SALVAGE 退修单；无独立可捞价值则留空。"},
+        "salvage_assessment_md": {"description": "兼容别名（等价于 salvage_target_md，新调用请优先使用 salvage_target_md）。"},
         "revision_requests": {
             "minItems": 1,
             "maxItems": 3,
@@ -497,12 +512,6 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "edge_type_overrides": {
             "description": f"按引用 ID 升级承重前提边类型，合法值 {sorted(ALLOWED_CLAIMED_EDGE_TYPES)}。",
         },
-    },
-    "propose_salvaged_lemma": {
-        "source_review_id": {"description": "Stage 2 双盲审稿官推荐必填：当前盲审单号 review_id（服务端安全反查绑定节点与冻结快照，回执绝不回显 source_node_id）。"},
-        "source_node_id": {"description": "可选兼容：归档死树离线打捞时传源节点 ID（与 source_review_id 二选一）。"},
-        "self_contained_proof_md": {"minLength": 20, "description": "自包含局部引理命题与严密证明/验证正文。"},
-        "scope_notes_md": {"description": "精确适用前提与边界条件说明。"},
     },
     "register_question_instrument": {
         "instrument_role": {"enum": ["", *sorted(ALLOWED_INSTRUMENT_ROLES)], "description": "兼容历史角色枚举（可与 tool_kind 二选一）。"},

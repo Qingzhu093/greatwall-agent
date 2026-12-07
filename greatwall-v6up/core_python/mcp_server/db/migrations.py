@@ -540,12 +540,13 @@ def _ensure_incremental_columns_and_defaults(conn: sqlite3.Connection) -> None:
 
     closure_cols = _table_cols(conn, "project_closure_state")
     if closure_cols:
-        if "'REVISION_REQUESTED'" not in _table_sql(conn, "project_closure_state"):
+        sql_closure = _table_sql(conn, "project_closure_state")
+        if "'REVISION_REQUESTED'" not in sql_closure or "'EXPORTED_PENDING_VERIFY'" in sql_closure:
             _CLOSURE_V04_DDL = """
             CREATE TABLE IF NOT EXISTS project_closure_state (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 status TEXT NOT NULL DEFAULT 'OPEN'
-                    CHECK (status IN ('OPEN', 'EXPORTED_PENDING_VERIFY', 'REVISION_REQUESTED', 'CLOSED_VERIFIED')),
+                    CHECK (status IN ('OPEN', 'DELIVERY_EXPORTED', 'REVISION_REQUESTED', 'CLOSED_VERIFIED')),
                 delivery_mode TEXT,
                 latest_delivery_id TEXT,
                 latest_delivery_sha256 TEXT,
@@ -567,7 +568,7 @@ def _ensure_incremental_columns_and_defaults(conn: sqlite3.Connection) -> None:
                 old_cols = _table_cols(c, "_project_closure_state_old")
                 common = [col for col in new_cols if col in old_cols]
                 sel_exprs = [
-                    "CASE WHEN status = 'EXPORTED_PENDING_REVIEW' THEN 'EXPORTED_PENDING_VERIFY' ELSE status END"
+                    "CASE WHEN status IN ('EXPORTED_PENDING_REVIEW', 'EXPORTED_PENDING_VERIFY') THEN 'DELIVERY_EXPORTED' ELSE status END"
                     if col == "status"
                     else f'"{col}"'
                     for col in common
@@ -747,7 +748,7 @@ def _migrate_v042_alpha2_schema(conn: sqlite3.Connection) -> None:
     }
     if "subproblem_archive_maps" in tables:
         sql_amap = _table_sql(conn, "subproblem_archive_maps")
-        if "16000" not in sql_amap:
+        if "16000" not in sql_amap and "24000" not in sql_amap:
             _rebuild_clean_table(conn, "subproblem_archive_maps", V04_ARCHIVE_MAPS_DDL)
 
     if "review_queue" in tables:

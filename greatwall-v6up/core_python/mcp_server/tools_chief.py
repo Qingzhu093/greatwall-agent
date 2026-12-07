@@ -30,7 +30,15 @@ from .mcp_core_helpers import (
 
 
 from .control_plane.operator_ops import recent_receipts
-from .control_plane.operator_policy import active_arrangements, effective_policy, epoch_id, runtime_slots, validate_arrangement, scoped_to
+from .control_plane.operator_policy import (
+    active_arrangements,
+    effective_policy,
+    epoch_id,
+    load_effective_question_policy,
+    runtime_slots,
+    scoped_to,
+    validate_arrangement,
+)
 
 
 def tool_chief_get_overview_snapshot(
@@ -96,7 +104,7 @@ def tool_chief_get_overview_snapshot(
         subproblems.append(
             {
                 "question_id": qid,
-                **effective_policy(arrangements, qid, base=dict(r)),
+                **load_effective_question_policy(conn, qid, arrangements=arrangements, state_row=r),
                 "desired_state": str(r["desired_state"]),
                 "dispatch_state": str(r["dispatch_state"]),
                 "active_spec_revision": int(r["active_spec_revision"] or 0),

@@ -214,11 +214,17 @@ def advance_board_after_statement(
             board_state["woken_targets"] = []
             return "PORTFOLIO_DISCUSSION"
 
-        # 区内第 >= 2 轮发完：计算静坐集 ready_nodes 与本轮被反驳/挑战重新唤醒集 woken_targets
+        # 区内第 >= 2 轮发完：立即受理 ready_to_converge 与实质质疑唤醒（严格保持前 2 轮强制全员，绝不强凑第 3 轮全员）
+        if section_round < mandatory:
+            board_state["current_section"] = section
+            board_state["current_round_no"] = round_no + 1
+            board_state["section_round"] = section_round + 1
+            board_state["active_speakers"] = list(valid_order)
+            board_state["ready_nodes"] = []
+            board_state["woken_targets"] = []
+            return "PORTFOLIO_DISCUSSION" if section == "PORTFOLIO" else "FREE_DISCUSSION"
+
         ready_set = {str(x) for x in (board_state.get("ready_nodes") or []) if str(x) in valid}
-        if section_round == mandatory:
-            # 强制第 2 轮结束时重置并仅采集本轮显式表态
-            ready_set = set()
         for item in cur_round_items:
             sp = str(item.get("node_id") or "")
             if sp not in valid:
@@ -232,8 +238,8 @@ def advance_board_after_statement(
         for item in cur_round_items:
             sp = str(item.get("node_id") or "")
             act = str(item.get("speech_act") or "")
-            # 仅实质质疑/反驳（CRITIQUE_SEAM / WARN_STREETLIGHT）点名到的对象构成反驳唤醒信号，
-            # 防止 CONFIRM_TAKEAWAY / ENDORSE_AND_OFFER 顺手全选 target_node_ids 误将静坐同伴拽回场
+            # 只要发言为实质质疑/反驳（CRITIQUE_SEAM / WARN_STREETLIGHT）且显式点名了 target_node_ids，
+            # 不论发帖人是否顺手勾了 ready，被点名同行均须被唤醒回应（杜绝单边甩批收敛，且绝不因 reply_to_post_nos 误炸静坐代表）
             if act in _WAKE_SPEECH_ACTS:
                 for tgt in item.get("target_node_ids") or []:
                     t_s = str(tgt or "").strip()
@@ -304,7 +310,7 @@ def transition_academic_to_portfolio(
             "section": "ACADEMIC",
             "round_no": cur_r,
             "decision": "ADVANCE_TO_PORTFOLIO",
-            "minutes_md": academic_minutes_md[:1200],
+            "minutes_md": academic_minutes_md,
             "at": now,
         }
     )
@@ -567,12 +573,25 @@ def moderate_conference_round_impl(
             else clean_min
         )
         takeaways: dict[str, list[dict[str, Any]]] = {nid: [] for nid in valid_node_ids if nid}
-        for stmt in _loads_list_local(conf["critiques_ledger_json"]):
+        all_stmts = _loads_list_local(conf["critiques_ledger_json"])
+        author_by_post = {
+            int(s.get("post_no") or 0): str(s.get("node_id") or "").strip()
+            for s in all_stmts
+            if isinstance(s, dict) and s.get("post_no")
+        }
+        for stmt in all_stmts:
             if int(stmt.get("round", 0) or 0) < 2:
                 continue
+            matched_targets: set[str] = set()
             for tid in stmt.get("target_node_ids") or []:
                 if tid in takeaways:
-                    takeaways[tid].append(stmt)
+                    matched_targets.add(str(tid))
+            for pno in stmt.get("reply_to_post_nos") or []:
+                auth = author_by_post.get(int(pno or 0), "")
+                if auth in takeaways and auth != str(stmt.get("node_id") or ""):
+                    matched_targets.add(auth)
+            for tid in matched_targets:
+                takeaways[tid].append(stmt)
             if stmt.get("speech_act") == "CONFIRM_TAKEAWAY" and stmt.get("node_id") in takeaways:
                 takeaways[stmt["node_id"]].append(stmt)
         board_state["converged_at"] = utc_now_iso()
@@ -582,7 +601,7 @@ def moderate_conference_round_impl(
                 "section": "PORTFOLIO",
                 "round_no": int(board_state.get("current_round_no", 1) or 1),
                 "decision": dec,
-                "minutes_md": clean_min[:1200],
+                "minutes_md": clean_min,
                 "at": utc_now_iso(),
             }
         )

@@ -323,6 +323,10 @@ def append_conference_statement(
         posts = list(board_state.get("posts") or [])
         ledger = json.loads(conf["critiques_ledger_json"] or "[]")
 
+        clean_act = str(speech_act or "").strip().upper()
+        if not clean_act:
+            clean_act = "PROPOSE_AND_SELF_AUDIT" if cur_status in ("ROUND_1_OPEN_POSTS", "ROUND_1_CRITIQUE") else "ENDORSE_AND_OFFER"
+        speech_act = clean_act
         section, section_round = validate_statement_admission(
             cur_status=cur_status,
             round_no=round_no,
@@ -346,11 +350,7 @@ def append_conference_statement(
             missing_nos = [n for n in reply_nos if n not in existing_post_nos]
             if missing_nos:
                 raise FailClosedError(ERR_INVALID_INPUT, f"reply_to_post_nos 引用了不存在的帖号: {missing_nos}")
-            for p in posts:
-                if int(p.get("post_no") or 0) in reply_nos:
-                    author = str(p.get("node_id") or "")
-                    if author and author != node_id and author in valid and author not in targets:
-                        targets.append(author)
+            # 注：reply_to_post_nos 仅作帖文引用锚点，绝不隐式灌入 target_node_ids，避免礼貌引用某帖误把已静坐同伴重新踹醒！
         if section_round == 2 and cur_status in ("FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL", "PORTFOLIO_DISCUSSION") and len(valid) >= 2 and not targets and not reply_nos:
             raise FailClosedError(ERR_INVALID_INPUT, f"{section} 区第 2 轮同行回应须提供 reply_to_post_nos 或 target_node_ids")
 

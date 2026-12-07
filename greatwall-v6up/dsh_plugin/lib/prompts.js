@@ -37,6 +37,11 @@ export const SEALED_COMPANION_CONFERENCE_TOOLS = Object.freeze([
   'submit_conference_statement',
 ])
 
+/** 研讨会主席在 CHAIR_MODERATION / PORTFOLIO_MODERATION 阶段的工具子集（物理卸载 submit_conference_verdict 杜绝提前抢跑）。 */
+export const CHAIR_MODERATION_MCP_TOOLS = Object.freeze(
+  (ROLE_MCP_TOOLS.conference_chair || []).filter((t) => t !== 'submit_conference_verdict'),
+)
+
 /** 37% 苏格拉底问诊第 1 拍伴随提问工具子集（物理卸载 record_reflection_and_unlock_pull，杜绝未问先判自问自答）。 */
 export const COMPANION_REFLECT_ASK_TOOLS = Object.freeze([
   'get_companion_context',
@@ -135,11 +140,17 @@ export function loadCoreRuntimeConfig(corePythonRoot) {
   return JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
 }
 
+const EXTRA_PROMPT_KEYS = Object.freeze([
+  'reviser',
+  'library_verifier_s1',
+  'library_verifier_s2',
+])
+
 export function loadRolePrompts(corePythonRoot) {
   const agentsDir = path.join(corePythonRoot, 'agents')
   /** @type {Record<string, string>} */
   const prompts = {}
-  for (const role of CANONICAL_ROLES) {
+  for (const role of [...CANONICAL_ROLES, ...EXTRA_PROMPT_KEYS]) {
     const fp = path.join(agentsDir, `${role}.md`)
     if (fs.existsSync(fp)) {
       prompts[role] = fs.readFileSync(fp, 'utf8')

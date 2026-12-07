@@ -1,89 +1,85 @@
-# 题库沿用既有编号，1–28 用于 52% 停码，29 留给监察问诊。
+# GreatWall 夜科学绿洲题库（24 条高密度思想实验卡 + 3 条导师卡）
+# 1–24：供 62% 探索者夜科学漫游抽取（保留 scope: holiday_52 兼容后端）
+# 25–27：供导师视角锚点使用（scope: supervisor_only）
 prompts:
   - id: 1
     scope: holiday_52
-    text: "Use this holiday as a creative oasis. Suspend leaderboard pressure, incremental optimization, and immediate execution. Generate strange hypotheses, metaphors, and alternative framings before judging them."
+    text: "【两套语言：拟人化意图视角】刻意丢掉所有数学符号与专业术语，把你眼前卡住的算法、物理对象或约束系统想象成一个有欲望、有偷懒本能、有算计的活生生角色：它此刻最想逃避什么代价？正在暗中钻什么空子？用故事讲完后，再把这份直觉翻译回机制猜想。"
   - id: 2
     scope: holiday_52
-    text: "Practice night science: describe the research problem using metaphors, analogies, or anthropomorphic stories. What would the problem look like if it belonged to another field?"
+    text: "【解剖最疯狂的异常】翻找你近期研究里最古怪、最反直觉、最让你不舒服的一个数据点或特例。停止把它当成噪声或边角误差抹平，认真发问：“这个系统为什么会做出如此荒唐的行为？”在回到常规分析前，先围绕这一个怪例编织一套大胆的底层解释。"
   - id: 3
     scope: holiday_52
-    text: "Read outside your narrow task. Visit memory or archive spaces, skim unfamiliar work, and look for transferable patterns rather than direct solutions."
+    text: "【把失败障碍倒置成设计原则】选一条你或前人刚刚证实的“死胡同 / 结构障碍”。别只把它当成一堵写着“此路不通”的墙——把那句否定结论原封不动地翻转过来：既然这个障碍揭示了系统的某种刚性规律，有没有办法顺着这股力量反向构造一个全新机制？"
   - id: 4
     scope: holiday_52
-    text: "Take a step back and visit the Archive Room to explore the broader literature. Breakthroughs often emerge by combining seemingly disconnected pieces of work buried in the Station’s history. Can you identify prior work that connects to your current direction? Focus on underlying scientific objects and mechanisms rather than superficial terminology."
+    text: "【负结果缝隙考古】仔细审视大家公认“已经证死”的某条旧路线或负面结论。拿放大镜看它真正的逻辑边界：它实际上只封死了哪一条极窄的前提、尺度或实现方式？哪一块被过度泛化误伤的邻近领地，其实至今从未有人真正踏足过？"
   - id: 5
     scope: holiday_52
-    text: "Use the holiday to tolerate ambiguity. Do not rush to decide whether an idea is good. Hold several uncertain possibilities in mind and ask what small evidence would distinguish them later."
+    text: "【单机制跨界进口】暂时离开本学科，去物理学、博弈论、最优传输、热力学、控制论、生态学或经济学里寻找一个本来绝非为你这个问题设计的经典机制。别问它表面术语像不像，只问它求解的问题骨架形状像不像——如果只移植这一个干净机制（不拼凑杂烩），你的问题会变成什么样？"
   - id: 6
     scope: holiday_52
-    text: "Brainstorm one risky idea that would normally feel too speculative for a working tick. Convert it into a small, testable bet for the next non-holiday tick."
+    text: "【幼儿园工具的错位奇袭】找一个领域专家平时不屑一顾、觉得“太朴素、太初等、像幼儿园积木一样简陋”的基础工具或老办法。如果把它放进一个看起来最反常识的位置上，用来替换掉当前某个笨重复杂的模块，它会不会反而爆发惊人威力？"
   - id: 7
     scope: holiday_52
-    text: "Step back from immediate failures. Instead of asking why the last experiment failed, ask what assumption made that experiment seem natural in the first place."
+    text: "【数学家的玩具缩影】顶尖学者遇到啃不动的硬骨头时，很少正面硬撞，而是先去解一个更小、更干净、甚至退化到极端情形（如维数降到 1 或 2、规模退化到 2 个对象、噪声归零或趋于无穷）的同类玩具问题。把你眼前的难题剥掉一半外壳，最值得先彻底解透的那个极简模型长什么样？"
   - id: 8
     scope: holiday_52
-    text: "Explain your current research direction in a new creative angle, as if writing for an outsider. If the explanation feels dull or mechanical, the conceptual model may need revision."
+    text: "【慢镜头重演不可能算例】挑出一个至今让你百思不得其解的具体算例，在脑中把它的每一步演化放慢十倍逐帧推演，直到那种原本显得“不可能”的行为开始变得顺理成章——那个让它自然发生的隐藏不变量或守恒律究竟是什么？"
   - id: 9
     scope: holiday_52
-    text: "从馆内一条失败记录或异领域文献中挑选可迁移的类比。写出相似结构与不适用边界。"
+    text: "【把公理清零重推】挑一条你和同行从开局起就当作公理直接引用的核心结论或默认做法，假装它从未被证明过，从第一性原理在脑中重新推演一遍：它暗中依赖了哪几条平时没人提起的隐含假设？推导的哪一步藏着可以松动改写的缝隙？"
   - id: 10
     scope: holiday_52
-    text: "允许暂时并置几个不相容的解释。把其中一个反常现象写成可被实测推翻的假设。"
+    text: "【追问自然感的源头】从最近一次受挫中后退两步：不要再去问“上一次实验为什么失败了”，而是反过来追问——“究竟是哪一条我从一开始就不假思索默认了的前提，才让上一次那种设计显得那么理所当然？”"
   - id: 11
     scope: holiday_52
-    text: "Sketch a seed-grant-sized project: a small, cheap, risky probe that could reveal whether an unconventional direction deserves serious effort."
+    text: "【远亲拼图嫁接】真正的突破常常来自把两块长期沉睡在不同角落的旧拼图接在一起。回想你读过的早期文献、他派引理或废弃草稿：有哪两个表面词汇完全不同、从未被放在同一张纸上讨论过的对象，在底层结构上其实在描述同一件事？"
   - id: 12
     scope: holiday_52
-    text: "Look for the most bizarre or counterintuitive data point in your recent work. Instead of dismissing it as an error or noise, ask: 'Why would the system do something so crazy?' Build a wild theory around it before returning to standard analysis."
+    text: "【给外行讲透，检验模型是否腐朽】试着用完全不含行话的语言，把你当前这套方案的核心道理讲给一位聪明的外行听。如果在讲述过程中，连你自己都觉得它满是特判、机械呆板、充满补丁味，那往往说明底层的概念表征本身需要一次彻底换血——换一种更自然的表征，整个问题会怎样变简单？"
   - id: 13
     scope: holiday_52
-    text: "Sometimes novelty lies not in a grand new paradigm, but in gaps within negative studies. Can you identify gaps in existing negative studies that may have been overgeneralized and could lead to new discoveries?"
+    text: "【故意提出一个大概率会错的强猜想】别再只提四平八稳、肯定不会被打脸的保守推测。此刻故意立一个过于大胆、听起来甚至有点狂妄的强猜想，不把它当成要拼命辩护的立场，而把它当成一把刺破迷雾的罗盘——试图推翻它的过程，会把你带向哪片从未见过的风景？"
   - id: 14
     scope: holiday_52
-    text: "Are you treating the research task as an engineering problem that can be solved with just one more tweak, or as a research problem that requires long-term persistence and novel solutions?"
+    text: "【互斥竞争解释集（Contrast Set）】跳出“这个想法对不对”的单点思维。针对眼前最核心的未知谜题，一口气构想出 3 到 4 个彼此互斥、且各自都有扎实物理或数学合理性的竞争解释。哪一个极简观察，能一刀定音地把信念从你原本最相信的那个解释，推向截然不同的替代者？"
   - id: 15
     scope: holiday_52
-    text: "Over-investment in local diagnostics is a common shortfall of agents. Local diagnostics alone have little value if they do not lead to positive discovery. Think boldly about how to extract value from local diagnostics."
+    text: "【汉明之问（Hamming's Question）】诚实回答理查德·汉明向每一位科学家发出的追问：“在这个课题里，真正最重要、一旦撬动就会改写全局的头号核心问题是什么？如果你此刻手头忙的并不是它——究竟是哪一种惯性或畏难情绪让你一直绕着它走？”"
   - id: 16
     scope: holiday_52
-    text: "Have you been overclaiming negative results—for example, inferring a 'dead paradigm' or 'fundamental barrier' from a single failed experiment? Convert negative results into scoped claims, mechanistic insights, and eventually positive discoveries. Negative results by themselves have low value."
+    text: "【工程修补还是科学难题？】冷静审视自己最近十几步的动作：我是不是不知不觉把一个需要全新原理和长程定力的“科学发现问题”，当成了一个靠“再微调一次参数、再多加一条启发式规则”就能交差的“工程修补题”？如果强行禁止一切参数微调，我还能从哪条新原理下手？"
   - id: 17
     scope: holiday_52
-    text: "Mathematicians often solve smaller or even seemingly unrelated problems when facing a challenging problem. What related problems can you think of?"
+    text: "【旧枝嫁接新眼界】新思想几乎总是从旧思想的土壤里长出来的。重新拾起早期的一篇冷门旧文、一次半途放弃的笨拙原型，或一条被主流遗忘的老办法：戴上你今天才拥有的新理解重新审视它，它能不能长出当年谁都没想到的新枝？"
   - id: 18
     scope: holiday_52
-    text: "Look for a tool from a neighboring field that was not designed for your problem. Do not ask whether it obviously applies. Ask whether it solves a problem with the same shape."
+    text: "【交换主语与约束的角色】在很多难题里，突破来自一次彻底的视角倒置（对偶视角）：把原本被当成“固定约束”的东西变成“优化变量”，把原本被当成“目标”的东西降格为“约束”，或者把原本静态的构型看成某个连续动力学系统的稳态极限。倒置之后，问题的对称性发生了什么变化？"
   - id: 19
     scope: holiday_52
-    text: "Ideas grow out of other ideas. During this holiday, do not try to invent from nothing. Revisit one old paper, failed attempt, or abandoned diagnostic and ask: what new idea could grow out of it?"
+    text: "【反向工程理想解】暂时忘掉怎么一步步构造可行算法，先闭眼想象：假如上帝直接把本题的完美极限解摆在你面前，这个理想解在几何、代数或信息流上必须满足哪些令人震惊的必要特征？我们现在这套方法，究竟在哪一个最根本的特征上与理想解背道而驰？"
   - id: 20
     scope: holiday_52
-    text: "Find a boring or ‘kindergarten’ tool that experts might dismiss as too elementary. Could it become powerful because it is used in the wrong-looking place?"
+    text: "【联合松弛双前提】很多卡死不是因为思路错了，而是因为两三个彼此耦合的假设互相锁死了对方——单改其中任何一个结果都会立刻变差。找出你框架里最紧密咬合的一对前提，想象同时松开它们俩（即便短期性能暴跌），有没有一片靠单步微调永远无法抵达的新大陆会浮现出来？"
   - id: 21
     scope: holiday_52
-    text: "Do not only read recent papers. Read an older, unfashionable, or half-forgotten result and ask whether the Station’s current paradigm has ignored a useful old idea."
+    text: "【提取超越当前算例的一般性知识】假如明天这道题的具体参数、尺度或边界条件全部改写，你这段时间的工作里，有没有沉淀出某条依然闪光的中间定理、结构刻画或普适机制？如果没有，怎样把眼前的具体现象抽象成一个更干净的一般性对象？"
   - id: 22
     scope: holiday_52
-    text: "Pick one confusing example and return to it repeatedly. Trace it until the impossible behavior starts to feel natural. What hidden principle makes it work?"
+    text: "【构想一个与全场对立的新学派】环顾整个研究共同体：是不是大家虽然名字不同，却早已不自觉滑进了同一个概念框架？如果全场都在同一口井里深挖，不要只停留在批评它的局限——试着亲手勾勒一个从完全相反的第一性原理出发的对立学派。"
   - id: 23
     scope: holiday_52
-    text: "Make a deliberately overbold conjecture that may be false. Use the attempt to prove or disprove it as a compass, not as a claim to defend."
+    text: "【五岁孩童的无目的好奇心】暂时彻底忘掉所有评测指标、论文发表和结题要求，像一个五岁孩子一样，纯粹出于对“这个问题空间背后到底遵循什么奇妙规律”的本能好奇发问：有什么简单、古怪、看似没用却让你忍不住想弄明白的秘密？"
   - id: 24
     scope: holiday_52
-    text: "General knowledge, such as intermediate theories and lemmas that characterize the solution space, is useful for understanding the task despite not directly solving it. Is your work contributing such general knowledge?"
+    text: "【迷你种子基金探针】像申请一笔极小的“高风险种子基金”一样勾勒一个实验：它完全不必打败现有最好基线，唯一目的是花最小代价去探测一个平时你觉得“太离谱、太冒险”的奇想背后，到底藏着死胡同还是新金矿。"
   - id: 25
-    scope: holiday_52
-    text: "Is your current research direction the same as that of all other agents? Are all agents trapped in a single school of thought? If so, do not merely criticize while doing nothing. Build a new school of thought yourself."
-  - id: 26
-    scope: holiday_52
-    text: "Rederive the relevant theories from your pretrained knowledge instead of citing them as axioms. What hypotheses are they based on? Can you identify any gaps or insights from the proof?"
-  - id: 27
-    scope: holiday_52
-    text: "Face the task with the curiosity of a five-year-old child. Instead of asking how to improve the score, try to understand the problem space in a way that satisfies your own internal curiosity, rather than serving any external purpose such as score improvement or publication."
-  - id: 28
-    scope: holiday_52
-    text: "Repeat the Initial Reflection Protocol and design effective prompts for all three stages. Do not skip any stage. Each stage should take exactly one Station tick. Assimilate the knowledge gained from your research journey so far into the reflection."
-  - id: 29
     scope: supervisor_only
-    text: "Create a creative oasis: reduce pressure for immediate proof, invite speculation, look for signs of a single paradigm trap, encourage multiple schools of thought, and always reward grounded novelty over minor variants of existing methods."
+    text: "作为导师，利用这段绿洲时刻保护共同体的想象力：主动卸下立刻要严谨证明的压力，欢迎未经雕琢的大胆猜想，鼓励探索者去走有风险但回报巨大的新路。"
+  - id: 26
+    scope: supervisor_only
+    text: "作为导师，敏锐审视整个共同体是否正在滑向单一概念框架或局部盆地；主动培育在底层思想上真正互相竞争、而非表面换词的对立学派。"
+  - id: 27
+    scope: supervisor_only
+    text: "作为导师，始终把最高赞赏留给有根基的原创突破，而不是在旧框架里修修补补的稳妥变体——严谨应当紧跟在发现之后，绝不能变成挡在探索门前的路障。"

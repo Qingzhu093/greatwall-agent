@@ -637,11 +637,14 @@ def _exec_archive_family(conn: sqlite3.Connection, conf: sqlite3.Row, action: di
                 FROM lineage_nodes n
                 WHERE n.question_id = ? AND n.family_id = ?
                   AND COALESCE(n.is_pruned, 0) = 0
+                  AND COALESCE(n.is_revise_leaf, 0) = 0
                   AND (COALESCE(n.readme_md, '') != '' OR COALESCE(n.about_md, '') != '')
                   AND n.evidence_grade IN ('MEASURED', 'ARTIFACT_ONLY')
                   AND NOT EXISTS (
                       SELECT 1 FROM lineage_nodes c
-                      WHERE c.parent_node_id = n.node_id AND COALESCE(c.is_pruned, 0) = 0
+                      WHERE c.parent_node_id = n.node_id
+                        AND COALESCE(c.is_pruned, 0) = 0
+                        AND COALESCE(c.is_revise_leaf, 0) = 0
                   )
                   AND NOT EXISTS (
                       SELECT 1 FROM internal_research_ledger l

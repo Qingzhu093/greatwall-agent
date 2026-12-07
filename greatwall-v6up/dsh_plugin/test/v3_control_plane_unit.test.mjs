@@ -106,7 +106,7 @@ test('DSH RC5 流式拒答：首次回合与续跑均保留错误码并写入遥
 })
 
 test('1. 8套Preset、8角色路由与平台感知原生工具白名单', () => {
-  assert.equal(ALL_31_MCP_TOOLS.size, 43)
+  assert.equal(ALL_31_MCP_TOOLS.size, 42)
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('register_question_instrument'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('upgrade_instrument_with_calibration'))
   assert.ok(ROLE_MCP_TOOLS.works_engineer.includes('resolve_works_ticket'))
@@ -349,7 +349,7 @@ test('5. GreatwallMcpBridge 分级超时与 Python 31 窄工具实时握手冒�
     assert.equal(bridge.resolveControlTimeoutMs('control_plane/recover_heavy_jobs'), 300_000)
 
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 43)
+    assert.equal(tools.length, 42)
     const snap = await bridge.control('control_plane/schedule_snapshot', {})
     assert.equal(snap?.ok, true)
     assert.equal(snap?.data?.stage, 'STAGE1_PARSE0')
@@ -565,11 +565,15 @@ test('8. 无阈值绝不跳过 37% 提前交接 + 70% 只读禁写/评测 MCP + 
       async continueAliveAgent(sid, promptText) {
         const sess = liveSessions.get(sid)
         if (sess?.role === 'explorer') {
-          if (promptText.includes('85% HANDOFF_SEAL')) {
+          if (promptText.includes('85% 终局第一拍')) {
+            sequence.push('explorer:will_reflect_turn1')
+            return { lastAssistantText: '第一拍终生自省', blackboxSummary: 'bb_ref', turnSignals: sess.turnSignals, nativeThresholds: [], isAbnormalEnd: false }
+          }
+          if (promptText.includes('85% 终局第二拍') || promptText.includes('85% HANDOFF_SEAL')) {
             sequence.push('explorer:will_turn')
             return { lastAssistantText: '亲笔遗嘱正文_PERSISTED', blackboxSummary: 'bb_final', turnSignals: sess.turnSignals, nativeThresholds: [], isAbnormalEnd: false }
           }
-          if (promptText.includes('苏格拉底')) {
+          if (promptText.includes('苏格拉底') || promptText.includes('37% 科研同行研讨')) {
             return { lastAssistantText: '探索者问诊应答', blackboxSummary: 'bb_socratic', turnSignals: [], nativeThresholds: [], isAbnormalEnd: false }
           }
           expTurn += 1
@@ -686,10 +690,13 @@ test('10. 不跑到 70% 不停工（>8 轮续推不强切）+ 37% 未真解锁�
         const sess = liveSessions.get(sid)
         if (sess?.role === 'explorer') {
           explorerPrompts.push(promptText)
-          if (promptText.includes('85% HANDOFF_SEAL')) {
+          if (promptText.includes('85% 终局第一拍')) {
+            return { lastAssistantText: '11轮后终生自省', blackboxSummary: 'bb', turnSignals: sess.turnSignals, nativeThresholds: [], isAbnormalEnd: false }
+          }
+          if (promptText.includes('85% 终局第二拍') || promptText.includes('85% HANDOFF_SEAL')) {
             return { lastAssistantText: '11轮后亲笔遗嘱', blackboxSummary: 'bb', turnSignals: sess.turnSignals, nativeThresholds: [], isAbnormalEnd: false }
           }
-          if (promptText.includes('苏格拉底')) {
+          if (promptText.includes('苏格拉底') || promptText.includes('37% 科研同行研讨')) {
             return { lastAssistantText: '探索者问诊应答', blackboxSummary: 'bb_socratic', turnSignals: [], nativeThresholds: [], isAbnormalEnd: false }
           }
           expTurn += 1
@@ -708,7 +715,7 @@ test('10. 不跑到 70% 不停工（>8 轮续推不强切）+ 37% 未真解锁�
 
     assert.equal(expTurn, 11, '不到 70% 严禁在第 8 轮强行停工，必须持续推到第 11 轮触达 HANDOFF_70')
     assert.ok(
-      explorerPrompts.some((p) => p.includes('暂未完成服务端内藏解锁')),
+      explorerPrompts.some((p) => p.includes('暂未完成服务端全馆解锁') || p.includes('暂未完成服务端内藏解锁')),
       '37% 问答未真正调用解锁工具时，严禁向探索者谎称已解锁',
     )
     assert.ok(
@@ -1476,7 +1483,7 @@ test('26. GreatwallMcpBridge.describeContracts 实时握手与 Node 静态契约
   try {
     const snap1 = await bridge.describeContracts()
     const pyAll = [...new Set(Object.values(snap1.role_mcp_tools || {}).flat())].sort()
-    assert.equal(snap1.tool_count, 43)
+    assert.equal(snap1.tool_count, 42)
     assert.deepEqual(pyAll, [...ALL_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.readonly_blocked_mcp_tools].sort(), [...READONLY_BLOCKED_MCP_TOOLS].sort())
     assert.deepEqual([...snap1.long_running_mcp_tools].sort(), [...LONG_RUNNING_MCP_TOOLS].sort())
@@ -1755,7 +1762,7 @@ test('31. Phase 2B RC5 严格 JSON Schema 适配：遍历全量 47 工具 100% �
 
   try {
     const tools = await bridge.listTools()
-    assert.equal(tools.length, 43)
+    assert.equal(tools.length, 42)
     for (const t of tools) {
       const adapted = normalizeSchemaForDsh(t.inputSchema, { toolName: t.name })
       assertRc5StrictSchema(adapted, t.name)

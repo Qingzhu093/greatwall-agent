@@ -179,6 +179,10 @@ def _prepare_manuscripts(
     conn: sqlite3.Connection,
     node: sqlite3.Row,
     manuscripts: list[dict[str, Any]],
+    *,
+    is_salvage_leaf: bool = False,
+    target_revise_rid: str = "",
+    default_obs_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """校验并装配投稿项；快照路径由调用方统一复用本节点单次快照（根治 B-05 N+1 全量拷贝）。"""
     prepared: list[dict[str, Any]] = []
@@ -223,6 +227,8 @@ def _prepare_manuscripts(
                 )
 
         obs_ids = [str(x).strip() for x in (entry.get("bound_obs_ids") or []) if str(x).strip()]
+        if not obs_ids and default_obs_ids:
+            obs_ids = [str(x).strip() for x in default_obs_ids if str(x).strip()]
         rows = _handoff_observations(conn, node_id, obs_ids)
         if any(row["obs_status"] not in _VALID_FORMAL_OBSERVATIONS for row in rows):
             raise FailClosedError(ERR_INVALID_INPUT, "投稿只允许绑定有效正式观测")
@@ -233,12 +239,25 @@ def _prepare_manuscripts(
         raw_citations = [str(c).strip() for c in (entry.get("declared_citations") or []) if str(c).strip()]
         merged_citations = list(dict.fromkeys([*raw_citations, *mounted_caps, *declared_supersedes]))
         tags = [str(t).strip() for t in (entry.get("tags") or []) if str(t).strip()]
-        revises_id, lineage_key = _resolve_lineage_key_for_submission(
-            conn,
-            family_id=fid,
-            revises_review_id=str(entry.get("revises_review_id") or ""),
-            manuscript_dir_rel_path=paper_dir_rel,
-        )
+        if is_salvage_leaf and target_revise_rid:
+            # v0.4.3-alpha.6 SALVAGE 独立打捞隔离：强制绕开同目录自动串联暗门，清空 revises_review_id、新开 lineage_key 并强制进 STAGE1_TRIAGE！
+            revises_id = ""
+            lineage_key = ""
+            salvaged_from_rid = str(target_revise_rid)
+            src_type = "SALVAGE"
+        else:
+            raw_rev_id = str(entry.get("revises_review_id") or "").strip()
+            # FIX 退修纯叶子仅交 1 篇稿且未显式填 revises_review_id 时自动回填母单号，避免改目录名导致既判放弃又送 S1 新稿
+            if (not raw_rev_id) and target_revise_rid and len(manuscripts) == 1 and bool(int(node["is_revise_leaf"] or 0)):
+                raw_rev_id = str(target_revise_rid)
+            revises_id, lineage_key = _resolve_lineage_key_for_submission(
+                conn,
+                family_id=fid,
+                revises_review_id=raw_rev_id,
+                manuscript_dir_rel_path=paper_dir_rel,
+            )
+            salvaged_from_rid = ""
+            src_type = "SNAPSHOT_MANUSCRIPT"
         prepared.append(
             {
                 "title": title,
@@ -252,9 +271,10 @@ def _prepare_manuscripts(
                 "supporting_rel_paths": supporting_rels,
                 "omitted_large_data_files": omitted_large_files,
                 "revises_review_id": revises_id,
+                "salvaged_from_review_id": salvaged_from_rid,
                 "manuscript_lineage_key": lineage_key,
                 "non_blocking": True,
-                "source_type": "SNAPSHOT_MANUSCRIPT",
+                "source_type": src_type,
             }
         )
     return prepared
@@ -269,8 +289,9 @@ def _finalize_revise_leaf_without_resubmit(
     is_empty_crash: bool,
     reason_md: str,
     now: str,
+    revision_mode: str = "FIX",
 ) -> dict[str, Any]:
-    """杂务铲子未带重投稿件时的纯事实二态收尾：被动中断最多接盘续修 1 次，否则主动放弃并沉淀 L2(UNRESOLVED_OBJECTION)。"""
+    """退修专员未带重投稿件时的收尾：被动中断最多接盘续修 1 次（保留 revision_mode 与分层优先级）；主动放弃时 FIX 沉 L2(UNRESOLVED_OBJECTION)，SALVAGE 优雅收口绝不重复写 L2。"""
     from .control_plane.tree_frontier import add_frontier_lead
     from .tools_verifier_helpers import archive_to_l2_and_seal
 
@@ -280,6 +301,12 @@ def _finalize_revise_leaf_without_resubmit(
     rrow = conn.execute("SELECT * FROM review_queue WHERE review_id = ?", (rid,)).fetchone()
     if rrow is None:
         return {"outcome": "TARGET_REVIEW_MISSING"}
+
+    mode_u = str(revision_mode or "FIX").strip().upper()
+    if mode_u not in ("FIX", "SALVAGE"):
+        mode_u = "FIX"
+    tier = str(rrow["candidate_tier"] or "CORE_L3").strip().upper() if "candidate_tier" in rrow.keys() else "CORE_L3"
+    base_prio = 300 if mode_u == "SALVAGE" else (400 if tier == "TREE_VERIFIED" else 500)
 
     consumed_cnt = int(
         conn.execute(
@@ -309,20 +336,22 @@ def _finalize_revise_leaf_without_resubmit(
                 source_node_id=str(node["node_id"]),
                 created_by_source="verifier_revise",
                 lead_kind="REVISE_MANUSCRIPT",
+                revision_mode=mode_u,
                 anchor_node_id=anchor_id or None,
                 target_review_id=rid,
-                goal_md=f"【中断接盘续修 {rid}】前任杂务节点 `{node['node_id']}` 被动中断（未重投），请继承其已修改工作树继续完成 REVISION_TASK.md。",
-                priority=300 + (nv + sv) * 5,
+                goal_md=f"【中断接盘续修·{mode_u} {rid}】前任退修节点 `{node['node_id']}` 被动中断（未重投），请继承其已修改工作树继续完成 REVISION_TASK.md。",
+                priority=base_prio + (nv + sv) * 5,
             )
             return {
                 "outcome": "REQUEUED_FOR_RESUME",
+                "revision_mode": mode_u,
                 "target_review_id": rid,
                 "consumed_revise_nodes": consumed_cnt,
                 "requeued_lead_id": ld["lead_id"],
                 "resume_anchor_node_id": anchor_id,
             }
 
-    # 正常主动无解放弃，或同一退修单已连续中断 >= 2 次 -> 标母单已消费、撤未认领前沿、沉淀 L2(UNRESOLVED_OBJECTION)
+    # 标母单已消费、撤未认领前沿
     conn.execute(
         "UPDATE review_queue SET feedback_consumed_at = COALESCE(feedback_consumed_at, ?), updated_at = ? WHERE review_id = ?",
         (now, now, rid),
@@ -334,10 +363,20 @@ def _finalize_revise_leaf_without_resubmit(
         """,
         (now, rid),
     )
+    # SALVAGE 母单在 REFUTED 时已入过 L2，放弃打捞严禁重复写 L2，直接优雅收口！
+    if mode_u == "SALVAGE":
+        return {
+            "outcome": "SALVAGE_ABANDONED_CLEAN",
+            "revision_mode": "SALVAGE",
+            "target_review_id": rid,
+            "consumed_revise_nodes": consumed_cnt,
+            "created_l2_id": None,
+        }
+
     clean_reason = str(reason_md or "").strip() or (
         f"退修单 {rid} 连续中断达到上限，自动放弃退修并沉淀未解异议"
         if is_passive_interruption
-        else f"杂务铲子实证确认退修单 {rid} 核心硬伤无解，主动放弃重投"
+        else f"退修专员实证确认退修单 {rid} 核心硬伤无解，主动放弃重投"
     )
     l2_id = archive_to_l2_and_seal(
         conn,
@@ -351,6 +390,7 @@ def _finalize_revise_leaf_without_resubmit(
     )
     return {
         "outcome": "ABANDONED_TO_L2",
+        "revision_mode": "FIX",
         "target_review_id": rid,
         "consumed_revise_nodes": consumed_cnt,
         "created_l2_id": l2_id,

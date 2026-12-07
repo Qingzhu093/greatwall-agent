@@ -185,8 +185,11 @@ def dispatch_control_call(
                 human_signed_at=p.get("human_signed_at"),
                 autonomy_mode=p.get("autonomy_mode"),
                 question_goals_by_id=p.get("question_goals_by_id"),
+                max_concurrent_workers=p.get("max_concurrent_workers"),
                 max_revise_per_family=p.get("max_revise_per_family"),
                 human_reserve_slots=p.get("human_reserve_slots"),
+                max_active_branches_per_question=p.get("max_active_branches_per_question"),
+                max_active_branches_by_question=p.get("max_active_branches_by_question"),
             )
             return {"ok": True, "data": res}
 
@@ -420,6 +423,14 @@ def dispatch_control_call(
                 ),
             }
 
+        if method == "control_plane/refresh_conference_snapshot":
+            from .control_plane.wave_ledger import refresh_conference_live_snapshot
+
+            return {
+                "ok": True,
+                "data": refresh_conference_live_snapshot(conn, conference_id=str(p["conference_id"])),
+            }
+
         if method == "control_plane/claim_runtime_effects":
             res = claim_runtime_effects(
                 conn,
@@ -459,6 +470,32 @@ def dispatch_control_call(
                 if result.get("updated") and result["status"] in ("DONE", "CANCELLED", "FAILED"):
                     _expire_and_settle(conn)
             return {"ok": True, "data": result}
+
+        if method == "control_plane/get_model_routing_context":
+            from .control_plane.model_routing import get_model_routing_context
+
+            return {
+                "ok": True,
+                "data": get_model_routing_context(
+                    conn,
+                    node_id=str(p.get("node_id") or ""),
+                    review_id=str(p.get("review_id") or ""),
+                    question_id=str(p.get("question_id") or ""),
+                ),
+            }
+
+        if method == "control_plane/record_node_model_binding":
+            from .control_plane.model_routing import record_node_model_binding
+
+            return {
+                "ok": True,
+                "data": record_node_model_binding(
+                    conn,
+                    node_id=str(p.get("node_id") or ""),
+                    role=str(p.get("role") or ""),
+                    binding=p.get("binding") if isinstance(p.get("binding"), dict) else {},
+                ),
+            }
 
         if method == "control_plane/fact_edge":
             with rw_immediate_tx(conn):

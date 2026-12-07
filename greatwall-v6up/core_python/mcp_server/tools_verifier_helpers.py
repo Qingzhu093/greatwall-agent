@@ -58,11 +58,24 @@ def require_unclosed_stage2(conn: sqlite3.Connection, review_id: str) -> None:
 def review_author(conn: sqlite3.Connection, review: sqlite3.Row) -> tuple[str | None, str | None, str | None]:
     if review["source_type"] == "COMPOSITE_FULL_GOAL":
         return None, None, None
+    keys = set(review.keys())
+    origin_id = str(review["origin_research_node_id"] or "").strip() if "origin_research_node_id" in keys else ""
+    src_id = str(review["source_node_id"] or "").strip()
+    if not origin_id and src_id:
+        srow = conn.execute(
+            "SELECT origin_research_node_id, node_id FROM lineage_nodes WHERE node_id = ?",
+            (src_id,),
+        ).fetchone()
+        if srow is not None:
+            origin_id = str(srow["origin_research_node_id"] or "").strip() or str(srow["node_id"])
+    target_id = origin_id or src_id
+    if not target_id:
+        return None, None, None
     node = conn.execute(
         "SELECT node_id, branch_id, family_id FROM lineage_nodes WHERE node_id = ?",
-        (review["source_node_id"],),
+        (target_id,),
     ).fetchone()
-    return tuple(node) if node is not None else (review["source_node_id"], None, None)
+    return tuple(node) if node is not None else (target_id, None, None)
 
 
 def build_peer_calibration_pack(conn: sqlite3.Connection, question_id: str) -> dict[str, Any]:
@@ -262,10 +275,14 @@ def apply_revise_or_exhaust(
         or 0
     )
     cfg = load_runtime_config()
-    max_revise_before_l2 = int(cfg.get("max_revise_rounds_before_l2", 2))
+    tier = str(rev["candidate_tier"] or "CORE_L3").strip().upper() if "candidate_tier" in rev.keys() else "CORE_L3"
+    if tier == "TREE_VERIFIED":
+        max_revise_before_l2 = 1
+    else:
+        max_revise_before_l2 = int(cfg.get("max_revise_rounds_before_l2", 2))
     total_revise_after = prior_revises + 1
 
-    # 第 3 次 REVISE（prior_revises >= 2）自动终结退修链入 L2(UNRESOLVED_OBJECTION)
+    # 超出本档退修轮次上限（CORE_L3 满 2 轮、TREE_VERIFIED 满 1 轮）自动终结入 L2(UNRESOLVED_OBJECTION)
     if prior_revises >= max_revise_before_l2:
         conn.execute(
             """
@@ -290,7 +307,7 @@ def apply_revise_or_exhaust(
             rev=rev,
             l2_category="UNRESOLVED_OBJECTION",
             title=f"[REVISE超限] {rev['manuscript_title']}",
-            abstract_md=reason_text or "; ".join(revision_items) or "同退修链满 3 次退修仍未消解核心异议",
+            abstract_md=reason_text or "; ".join(revision_items) or f"同退修链满 {max_revise_before_l2} 轮退修仍未消解核心异议",
             refuted_scope=reason_text or "; ".join(revision_items) or "退修链超限未解异议",
             now=now,
             seal_source_node=False,
@@ -299,11 +316,13 @@ def apply_revise_or_exhaust(
             "exhausted_to_l2": True,
             "manuscript_lineage_key": lineage_key,
             "revise_count": total_revise_after,
+            "max_revise_rounds": max_revise_before_l2,
+            "revision_mode": "FIX",
             "created_l2_id": l2_id,
             "node_status": "UNCHANGED",
         }
 
-    # 3. 常规异步退修：记 CLOSED_REVISE，向同树前沿池挂 REVISE_MANUSCRIPT 并投递反馈（严禁篡改已封存原节点！）
+    # 3. 常规异步退修（模式 A：FIX）：记 CLOSED_REVISE，向同树退修轨挂 REVISE_MANUSCRIPT（三档硬分层优先级）
     conn.execute(
         """
         UPDATE review_queue
@@ -321,19 +340,20 @@ def apply_revise_or_exhaust(
     created_revise_lead_id: str | None = None
     if src_node is not None:
         fid = str(src_node["family_id"] or "")
-        # 若学派树活跃，写入高优 REVISE_MANUSCRIPT 前沿点供同树后续铲子认领修订
+        # 若学派树活跃，写入高优 REVISE_MANUSCRIPT 前沿点供同树独立退修专员认领修订
         if fid:
             fam_row = conn.execute("SELECT family_status FROM method_families WHERE family_id = ?", (fid,)).fetchone()
             if fam_row is not None and str(fam_row["family_status"]) == "ACTIVE":
                 from .control_plane.tree_frontier import add_frontier_lead
                 rel_dir = str(rev["manuscript_dir_rel_path"] or "").strip() if "manuscript_dir_rel_path" in rev.keys() else ""
                 goal_txt = (
-                    f"修订退修稿 {rev_id}（{rev['manuscript_title']}，目录 {rel_dir or '行内稿'}，第 {total_revise_after} 次退修）："
+                    f"【修·FIX】修订退修稿 {rev_id}（{rev['manuscript_title']}，目录 {rel_dir or '行内稿'}，第 {total_revise_after}/{max_revise_before_l2} 轮）："
                     + "; ".join(revision_items[:3])
                 )
                 nv = int(rev["novelty_score"] or 7)
                 sv = int(rev["significance_score"] or 7)
-                revise_priority = 300 + (nv + sv) * 5
+                base_prio = 400 if tier == "TREE_VERIFIED" else 500
+                revise_priority = base_prio + (nv + sv) * 5
                 ld = add_frontier_lead(
                     conn,
                     question_id=qid,
@@ -341,6 +361,7 @@ def apply_revise_or_exhaust(
                     source_node_id=str(src_node["node_id"]),
                     created_by_source="verifier_revise",
                     lead_kind="REVISE_MANUSCRIPT",
+                    revision_mode="FIX",
                     anchor_node_id=str(src_node["node_id"]),
                     target_review_id=rev_id,
                     goal_md=goal_txt,
@@ -348,15 +369,72 @@ def apply_revise_or_exhaust(
                 )
                 created_revise_lead_id = ld["lead_id"]
 
-    # v0.4.2-alpha.2 封堵暗道 3：退修任务严格由本树独立杂务铲子承接，绝不向同树活跃主线节点倒灌 pending_review_feedback_json 或 DELIVER_BRANCH_NOTE！
-
     return {
         "exhausted_to_l2": False,
         "local_lemma_one_shot": bool(is_local_lemma_review(rev)),
         "manuscript_lineage_key": lineage_key,
         "revise_count": total_revise_after,
+        "max_revise_rounds": max_revise_before_l2,
+        "revision_mode": "FIX",
         "created_revise_lead_id": created_revise_lead_id,
         "node_status": "UNCHANGED",
+    }
+
+
+def enqueue_salvage_revise_lead(
+    conn: sqlite3.Connection,
+    *,
+    rev: sqlite3.Row,
+    salvage_target_md: str,
+    now: str,
+) -> dict[str, Any]:
+    """出口 3（REFUTED）条件沉船打捞：在非二次打捞的前提下，挂一条 SALVAGE 模式退修工单（上限 1 轮，优先级 300+(N+S)*5）。"""
+    _ = now
+    clean_target = str(salvage_target_md or "").strip()
+    if not clean_target:
+        return {"enqueued": False, "reason": "EMPTY_SALVAGE_TARGET"}
+    if str(rev["source_type"] or "") == "COMPOSITE_FULL_GOAL":
+        return {"enqueued": False, "reason": "COMPOSITE_NOT_SALVAGEABLE"}
+    keys = set(rev.keys())
+    already_salvaged = str(rev["salvaged_from_review_id"] or "").strip() if "salvaged_from_review_id" in keys else ""
+    if already_salvaged:
+        return {"enqueued": False, "reason": "NO_NESTED_SALVAGE", "salvaged_from_review_id": already_salvaged}
+
+    src_node = conn.execute(
+        "SELECT node_id, family_id, question_id FROM lineage_nodes WHERE node_id = ?",
+        (rev["source_node_id"],),
+    ).fetchone()
+    if src_node is None or not str(src_node["family_id"] or "").strip():
+        return {"enqueued": False, "reason": "SOURCE_NODE_OR_FAMILY_MISSING"}
+    fid = str(src_node["family_id"])
+    fam_row = conn.execute("SELECT family_status FROM method_families WHERE family_id = ?", (fid,)).fetchone()
+    if fam_row is None or str(fam_row["family_status"]) != "ACTIVE":
+        return {"enqueued": False, "reason": "FAMILY_NOT_ACTIVE"}
+
+    from .control_plane.tree_frontier import add_frontier_lead
+
+    nv = int(rev["novelty_score"] or 7)
+    sv = int(rev["significance_score"] or 7)
+    salvage_priority = 300 + (nv + sv) * 5
+    rev_id = str(rev["review_id"])
+    ld = add_frontier_lead(
+        conn,
+        question_id=str(rev["question_id"]),
+        family_id=fid,
+        source_node_id=str(src_node["node_id"]),
+        created_by_source="verifier_revise",
+        lead_kind="REVISE_MANUSCRIPT",
+        revision_mode="SALVAGE",
+        anchor_node_id=str(src_node["node_id"]),
+        target_review_id=rev_id,
+        goal_md=f"【捞·SALVAGE】从证伪稿 {rev_id}（{rev['manuscript_title']}）中剥离主命题，独立重写局部成果：{clean_target[:2000]}",
+        priority=salvage_priority,
+    )
+    return {
+        "enqueued": True,
+        "created_salvage_lead_id": ld["lead_id"],
+        "revision_mode": "SALVAGE",
+        "priority": salvage_priority,
     }
 
 

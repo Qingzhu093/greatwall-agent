@@ -11,7 +11,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { SEALED_COMPANION_CONFERENCE_TOOLS, formatNodeSessionTitle } from '../prompts.js'
+import { CHAIR_MODERATION_MCP_TOOLS, SEALED_COMPANION_CONFERENCE_TOOLS, formatNodeSessionTitle } from '../prompts.js'
 import {
   buildAcademicChairModerationPrompt,
   buildAcademicFreePrompt,
@@ -35,6 +35,22 @@ function safeJsonParse(raw, fallback) {
 function collectRoundPosts(boardState, ledger, roundNo) {
   const posts = Array.isArray(boardState?.posts) && boardState.posts.length > 0 ? boardState.posts : ledger
   return (Array.isArray(posts) ? posts : []).filter((item) => Number(item?.round) === Number(roundNo))
+}
+
+function formatLiveConferenceBanner(liveSummary) {
+  if (!liveSummary || typeof liveSummary !== 'object') return ''
+  const coreIds = Array.isArray(liveSummary.core_l3_ids) ? liveSummary.core_l3_ids : []
+  const l2Count = Number(liveSummary.l2_count || 0)
+  const inFlight = Number(liveSummary.in_flight_stage2_core || 0)
+  const fams = Array.isArray(liveSummary.families) ? liveSummary.families : []
+  const famLine = fams.length > 0
+    ? fams.map((f) => `${f.family_id}(slots=${f.slot_quota ?? 0}, open_leads=${f.open_frontier_leads_count ?? f.open_leads ?? 0}, revise_leads=${f.open_revise_leads_count ?? 0}, l3=${f.core_l3_count ?? f.core_l3 ?? 0})`).join(' | ')
+    : ''
+  return [
+    '### 实时动态看板（刚于本轮前刷新 · 以此处与最新馆藏查询为准，勿沿用开会前的陈旧数字）',
+    `- 当前在役 CORE L3：**${Number(liveSummary.core_l3_count ?? coreIds.length)}** 篇${coreIds.length ? ` (${coreIds.join(', ')})` : ''} | L2 反例库：**${l2Count}** 篇 | 在途 Stage 2 核心审稿：**${inFlight}** 篇`,
+    famLine ? `- 各树实时状态：${famLine}` : '',
+  ].filter(Boolean).join('\n')
 }
 
 export class WaveConferenceRunner {
@@ -130,24 +146,49 @@ export class WaveConferenceRunner {
     const participants = Array.isArray(conf.participant_nodes)
       ? conf.participant_nodes
       : safeJsonParse(conf.participant_nodes_json, [])
-    const agenda = safeJsonParse(conf.agenda_json, {})
+    let agenda = safeJsonParse(conf.agenda_json, {})
     const ledger = safeJsonParse(conf.critiques_ledger_json, [])
     const boardState = safeJsonParse(conf.board_state_json, {})
+
+    // v0.4.3-alpha.6：每次推进一步前先动态刷新会议实时硬账本（修补会中已有新 L3/L2 过审但代表仍背诵开会前旧快照的 Bug）
+    let liveBanner = ''
+    if (typeof this.port?.control === 'function' && !new Set(['COMPLETED', 'FAILED', 'CANCELLED']).has(status)) {
+      const refRes = await this.port.control('control_plane/refresh_conference_snapshot', {
+        workspace_root: this.port.workspaceRoot,
+        conference_id: cid,
+      }).catch(() => null)
+      if (refRes?.ok && refRes?.data) {
+        if (refRes.data.agenda && typeof refRes.data.agenda === 'object') {
+          agenda = { ...agenda, ...refRes.data.agenda }
+        }
+        if (typeof refRes.data.human_agenda_md === 'string' && refRes.data.human_agenda_md.trim()) {
+          agenda = { ...agenda, human_agenda_md: refRes.data.human_agenda_md.trim() }
+        }
+        liveBanner = formatLiveConferenceBanner(refRes.data.live_summary)
+      }
+    }
+
     const sectionMaxRounds = Math.max(
       2,
       Math.min(16, Number(boardState.section_max_rounds || boardState.max_discussion_rounds || agenda.section_max_rounds || 10)),
     )
+    const humanAgendaRaw = String(agenda.human_agenda_md || conf.human_agenda_md || '').trim()
+    const humanAgendaBanner = humanAgendaRaw
+      ? `### ⚠️ 人类研究者 / 总控特别议题（须全员直面回应，勿忽略）\n${humanAgendaRaw}`
+      : ''
     const academicAgendaText = [
+      humanAgendaBanner,
+      liveBanner,
       ...(agenda.academic_agenda ?? agenda.questions ?? []),
-      agenda.human_agenda_md,
       agenda.streetlight_warning,
       agenda.saturation_signal,
-    ].filter(Boolean).join('\n')
+    ].filter(Boolean).join('\n\n')
     const portfolioAgendaText = [
+      humanAgendaBanner,
+      liveBanner,
       ...(agenda.portfolio_agenda ?? []),
-      agenda.human_agenda_md,
       agenda.saturation_signal,
-    ].filter(Boolean).join('\n')
+    ].filter(Boolean).join('\n\n')
 
     // ======================================================================
     // 一、学术区（ACADEMIC）第 1 轮：NGT 背靠背独立亮牌
@@ -172,7 +213,15 @@ export class WaveConferenceRunner {
           archiveOnComplete: false,
           allowedMcpOverride: SEALED_COMPANION_CONFERENCE_TOOLS,
           signal,
-          prompt: buildAcademicR1Prompt({ cid, qid, waveNo, p, participants, agendaText: academicAgendaText }),
+          prompt: buildAcademicR1Prompt({
+            cid,
+            qid,
+            waveNo,
+            p,
+            participants,
+            agendaText: academicAgendaText,
+            corePythonRoot: this.port?.corePythonRoot || '',
+          }),
         })
       }))
       if (results.some((r) => r?.isAbnormalEnd)) {
@@ -247,12 +296,13 @@ export class WaveConferenceRunner {
     if (status === 'CHAIR_MODERATION') {
       const used = Number(boardState.followup_rounds_used || 0)
       const chairSandbox = await this._ensureChairSandbox(cid)
-      await this.port.resumeOrSpawnAgent({
+      const chairRes = await this.port.resumeOrSpawnAgent({
         role: 'conference_chair',
         sessionId: chairSid,
         questionId: qid,
         conferenceId: cid,
         sandboxAbsPath: chairSandbox,
+        allowedMcpOverride: CHAIR_MODERATION_MCP_TOOLS,
         uiLabel: `[研讨会主席] ${qid} Wave ${waveNo} 学术控场`,
         shortTransaction: false,
         archiveOnComplete: false,
@@ -266,6 +316,9 @@ export class WaveConferenceRunner {
           contextGuardTriggered: Boolean(boardState.context_guard_triggered),
         }),
       })
+      if (chairRes?.isAbnormalEnd) {
+        return { advanced: false, reason: 'chair_academic_moderation_abnormal_end', transientNetworkFailure: Boolean(chairRes.transientNetworkFailure) }
+      }
       return { advanced: true, nextExpectedStatus: 'FOLLOWUP_OR_PORTFOLIO' }
     }
 
@@ -302,7 +355,7 @@ export class WaveConferenceRunner {
           archiveOnComplete: false,
           allowedMcpOverride: SEALED_COMPANION_CONFERENCE_TOOLS,
           signal,
-          prompt: buildFollowupPrompt({ cid, waveNo, nid, bid, curRound, section, personalFocus }),
+          prompt: buildFollowupPrompt({ cid, waveNo, nid, bid, curRound, section, personalFocus, liveBanner }),
         })
       }))
       if (results.some((r) => r?.isAbnormalEnd)) {
@@ -385,12 +438,13 @@ export class WaveConferenceRunner {
     if (status === 'PORTFOLIO_MODERATION') {
       const used = Number(boardState.portfolio_followup_rounds_used || 0)
       const chairSandbox = await this._ensureChairSandbox(cid)
-      await this.port.resumeOrSpawnAgent({
+      const chairRes = await this.port.resumeOrSpawnAgent({
         role: 'conference_chair',
         sessionId: chairSid,
         questionId: qid,
         conferenceId: cid,
         sandboxAbsPath: chairSandbox,
+        allowedMcpOverride: CHAIR_MODERATION_MCP_TOOLS,
         uiLabel: `[研讨会主席] ${qid} Wave ${waveNo} 算力控场`,
         shortTransaction: false,
         archiveOnComplete: false,
@@ -404,6 +458,9 @@ export class WaveConferenceRunner {
           contextGuardTriggered: Boolean(boardState.context_guard_triggered),
         }),
       })
+      if (chairRes?.isAbnormalEnd) {
+        return { advanced: false, reason: 'chair_portfolio_moderation_abnormal_end', transientNetworkFailure: Boolean(chairRes.transientNetworkFailure) }
+      }
       return { advanced: true, nextExpectedStatus: 'PORTFOLIO_FOLLOWUP_OR_ADJUDICATING' }
     }
 
@@ -412,7 +469,7 @@ export class WaveConferenceRunner {
     // ======================================================================
     if (status === 'ADJUDICATING') {
       const chairSandbox = await this._ensureChairSandbox(cid)
-      await this.port.resumeOrSpawnAgent({
+      const chairRes = await this.port.resumeOrSpawnAgent({
         role: 'conference_chair',
         sessionId: chairSid,
         questionId: qid,
@@ -429,6 +486,9 @@ export class WaveConferenceRunner {
           portfolioAgendaText,
         }),
       })
+      if (chairRes?.isAbnormalEnd) {
+        return { advanced: false, reason: 'chair_adjudicating_abnormal_end', transientNetworkFailure: Boolean(chairRes.transientNetworkFailure) }
+      }
       return { advanced: true, nextExpectedStatus: 'COMPLETED_OR_PENDING_HUMAN' }
     }
 

@@ -338,6 +338,7 @@ def tool_get_library_entry(
                 doc_md=manual_doc,
                 blind_sanitized=inst_blind,
                 readonly=sb_readonly,
+                conn=conn,
             )
             mode_note = (
                 "（双盲脱敏只读副本）"
@@ -445,6 +446,7 @@ def tool_get_library_entry(
                 doc_md=sv_doc,
                 blind_sanitized=blind_mode,
                 readonly=pull_sandbox_readonly,
+                conn=conn,
             )
             sv_mode_note = (
                 "，双盲脱敏只读副本"
@@ -510,6 +512,7 @@ def tool_get_library_entry(
                 doc_md=_render_external_card_markdown(ext),
                 blind_sanitized=blind_mode,
                 readonly=pull_sandbox_readonly,
+                conn=conn,
             )
             ext_mode_note = (
                 "（双盲脱敏只读副本"
@@ -602,6 +605,7 @@ def tool_get_library_entry(
             capsule_dir_abs_path=capsule_dir,
             blind_sanitized=blind_mode,
             readonly=pull_sandbox_readonly,
+            conn=conn,
         )
         with rw_immediate_tx(conn):
             record_fact_edge(

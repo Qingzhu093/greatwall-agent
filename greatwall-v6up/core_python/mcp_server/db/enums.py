@@ -100,7 +100,7 @@ ALLOWED_COMPANION_MODES = frozenset(
 )
 ALLOWED_PULL_LINEAGE_MODES = frozenset({"tree", "readme", "filter", "checkout"})
 ALLOWED_LIBRARY_DETAIL_LEVELS = frozenset({"summary_and_api", "full"})
-ALLOWED_VERDICT_3STATE = frozenset({"SUFFICIENT_EVIDENCE", "MINIMAL_EXPERIMENT_NEXT", "NEED_CONTROL_GROUP"})
+ALLOWED_VERDICT_3STATE = frozenset({"PIVOT_CONSTRUCTIVE_BET", "SUFFICIENT_EVIDENCE", "MINIMAL_EXPERIMENT_NEXT", "NEED_CONTROL_GROUP"})
 ALLOWED_TRIAGE_LEVELS = frozenset({"ROUTINE_CONTINUATION", "LEVEL_1", "LEVEL_2", "LEVEL_3", "LEVEL_4A", "LEVEL_4B"})
 ALLOWED_TRIAGE_ACTIONS = frozenset(
     {"CONTINUE", "SUBMIT_BLIND_REVIEW", "INPLACE_REPAIR", "SPAWN_PROTECTED", "SEAL_BARRIER", "PAUSE_TO_READY_QUEUE"}
@@ -229,6 +229,17 @@ ALLOWED_INTERNAL_SURVEY_SCOPES = frozenset({"QUESTION_ONLY", "CROSS_QUESTION_ALL
 # ============================================================================
 # 设施工程、子题停工锁与总控操作枚举
 # ============================================================================
+ALLOWED_MODEL_ROUTING_STRATEGIES = frozenset(
+    {
+        "FIXED",
+        "FIXED_BY_ROLE",
+        "UNIFORM_RANDOM",
+        "WEIGHTED_RANDOM",
+        "CONDITIONAL_HETEROGENEOUS",
+        "PER_FAMILY_STICKY",
+        "ROUND_ROBIN",
+    }
+)
 ALLOWED_AUTONOMY_MODES = frozenset({"WAVE_CONFIRM", "AUTOPILOT"})
 ALLOWED_SUBPROBLEM_DESIRED_STATES = frozenset({"ACTIVE", "PAUSED", "CLOSED"})
 ALLOWED_SUBPROBLEM_DISPATCH_STATES = frozenset(

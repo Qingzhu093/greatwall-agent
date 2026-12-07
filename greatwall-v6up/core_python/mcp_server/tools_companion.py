@@ -18,9 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from .control_plane.effects_outbox import enqueue_runtime_effect
-from .control_plane.lineage_repo_view import render_family_tree_markdown
-from .control_plane.wave_board_reader import build_posts_index
+from .control_plane.lineage_repo_view import fetch_ancestor_revision_hints, render_family_tree_markdown
 from .control_plane.workspace_sync import summarize_worktree_inventory
+from .tools_companion_context_helpers import (
+    build_companion_conference_payload as _conference_payload,
+    unconsumed_review_feedback as _unconsumed_review_feedback,
+)
 from .db.enums import ALLOWED_HOLIDAY_OUTCOMES, ALLOWED_TREE_NEXT_ACTIONS  # noqa: F401
 from .db_schema import (
     ALLOWED_COMPANION_MODES,
@@ -38,6 +41,7 @@ from .mcp_core_helpers import (
     enforce_role_tool_permission,
     load_meta_reflection_categories,
     load_runtime_config,
+    load_subproblem_constitution,
     resolve_effective_context_window,
 )
 
@@ -117,143 +121,6 @@ def _loads_list(raw: Any) -> list[Any]:
         return []
 
 
-def _unconsumed_review_feedback(
-    conn: sqlite3.Connection, *, question_id: str, family_id: str, node_id: str
-) -> list[dict[str, Any]]:
-    """收集本树未消费审稿反馈（含 VERIFIED_IN_TREE 的 Tree-Verified 回写提示）。"""
-    ph = ",".join("?" for _ in _FEEDBACK_REVIEW_STATUSES)
-    rows = conn.execute(
-        f"""
-        SELECT r.review_id, r.manuscript_title, r.review_status, r.final_verdict,
-               r.revision_requests_json, r.delivery_notes_md, r.manuscript_dir_rel_path,
-               r.duplicate_of_entry_id, r.source_node_id, r.updated_at
-        FROM review_queue r
-        WHERE r.feedback_consumed_at IS NULL
-          AND r.review_status IN ({ph})
-          AND (
-              r.source_node_id = ?
-              OR (? != '' AND EXISTS (
-                  SELECT 1 FROM lineage_nodes n WHERE n.node_id = r.source_node_id AND n.family_id = ?
-              ))
-              OR (? = '' AND EXISTS (
-                  SELECT 1 FROM lineage_nodes n WHERE n.node_id = r.source_node_id AND n.question_id = ?
-              ))
-          )
-        ORDER BY r.updated_at DESC LIMIT 6
-        """,
-        (*_FEEDBACK_REVIEW_STATUSES, node_id, family_id, family_id, family_id, question_id),
-    ).fetchall()
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        status = str(r["review_status"])
-        item: dict[str, Any] = {
-            "review_id": str(r["review_id"]),
-            "manuscript_title": str(r["manuscript_title"] or ""),
-            "review_status": status,
-            "final_verdict": r["final_verdict"],
-            "manuscript_dir_rel_path": str(r["manuscript_dir_rel_path"] or ""),
-            "revision_requests": _loads_list(r["revision_requests_json"]),
-        }
-        if status == "CLOSED_TREE_VERIFIED":
-            item["hint"] = (
-                "【CLOSED_TREE_VERIFIED】本树常规推进已通过验真并原子回写 [✅ Tree-Verified] 至源节点微仓库；"
-                "未入驻中央 CORE L3，无需退修，可直接在谱系树图中查看徽章。"
-            )
-        elif status == "CLOSED_DUPLICATE":
-            item["duplicate_of_entry_id"] = r["duplicate_of_entry_id"]
-            item["hint"] = "【CLOSED_DUPLICATE】与既有在役条目实质重复：请改换科学问题或引用既有条目，勿原样重投。"
-        elif status == "CLOSED_REVISE":
-            item["hint"] = "【CLOSED_REVISE】Stage 2 已批准针对高价值手稿的返工退修，请按 revision_requests 实质修订后通过 manuscript_submissions.revises_review_id 重投。"
-        elif status == "CLOSED_LOW_VALUE":
-            item["hint"] = "【CLOSED_LOW_VALUE】Stage 2 判定该存在技术缺陷的稿件学术增量不足，已轻结案（不污染 L2/L3 亦不强制退修）；请评估是否跳过该边角修补、直奔更具突破性的新方向。"
-        out.append(item)
-    return out
-
-
-def _conference_payload(conn: sqlite3.Connection, qid: str, *, viewer_node_id: str = "") -> dict[str, Any] | None:
-    ph = ",".join("?" for _ in _ACTIVE_CONF_STATUSES)
-    conf = conn.execute(
-        f"""
-        SELECT conference_id, question_id, wave_no, status, critiques_ledger_json,
-               agenda_json, human_agenda_md, board_state_json, created_at
-        FROM wave_conferences
-        WHERE question_id = ? AND status IN ({ph})
-        ORDER BY wave_no DESC LIMIT 1
-        """,
-        (qid, *_ACTIVE_CONF_STATUSES),
-    ).fetchone()
-    if conf is None:
-        return None
-    status = str(conf["status"])
-    board_obj = json.loads(conf["board_state_json"] or "{}")
-    if not isinstance(board_obj, dict):
-        board_obj = {}
-    all_posts = list(board_obj.get("posts") or [])
-    if not all_posts:
-        all_posts = json.loads(conf["critiques_ledger_json"] or "[]")
-    # v0.4 NGT 背靠背盲发协议：
-    # 1) 学术区 R1（ROUND_1_OPEN_POSTS）：物理隐藏其他分支 R1 发言；
-    # 2) 算力区 R1（PORTFOLIO_DISCUSSION & section_round == 1）：完整保留学术区发言，物理隐藏他人算力区首帖。
-    cur_round = int(board_obj.get("current_round_no") or 1)
-    cur_sec_round = int(board_obj.get("section_round") or 1)
-    ngt_blind = status in ("ROUND_1_OPEN_POSTS", "ROUND_1_CRITIQUE")
-    portfolio_r1_blind = status == "PORTFOLIO_DISCUSSION" and cur_sec_round == 1
-    if ngt_blind and viewer_node_id:
-        def _visible_in_r1(post: Any) -> bool:
-            if not isinstance(post, dict):
-                return False
-            return (
-                str(post.get("node_id") or "") == viewer_node_id
-                or str(post.get("speech_act") or "") == "HUMAN_AGENDA_INJECTION"
-            )
-        visible_posts = [p for p in all_posts if _visible_in_r1(p)]
-    elif portfolio_r1_blind and viewer_node_id:
-        visible_posts = [
-            p for p in all_posts
-            if isinstance(p, dict) and not (
-                str(p.get("section") or "ACADEMIC").upper() == "PORTFOLIO"
-                and int(p.get("round") or 0) == cur_round
-                and str(p.get("node_id") or "") != viewer_node_id
-            )
-        ]
-    else:
-        visible_posts = list(all_posts)
-    posts_index = build_posts_index(visible_posts)
-    # 防止多轮自由交流下把数十篇万字长帖全塞进 get_companion_context 撞 50KB 截断：
-    # 仅附带轻量目录 posts_index 与最近 4 帖的精简预览，完整原文由参会代表按需调用 read_conference_posts 分批无损精读。
-    compact_board = {k: v for k, v in board_obj.items() if k != "posts"}
-    compact_board["posts_count"] = len(visible_posts)
-    compact_board["posts_index"] = posts_index
-    compact_board["recent_posts_preview"] = [
-        {
-            "post_no": p.get("post_no"),
-            "round": p.get("round"),
-            "node_id": p.get("node_id"),
-            "family_id": p.get("family_id"),
-            "speech_act": p.get("speech_act"),
-            "ready_to_converge": bool(p.get("ready_to_converge", False)),
-            "statement_preview": str(p.get("statement_md") or "")[:450],
-        }
-        for p in visible_posts[-4:]
-        if isinstance(p, dict)
-    ]
-    agenda_obj = json.loads(conf["agenda_json"] or "{}")
-    if isinstance(agenda_obj, dict):
-        agenda_obj.pop("hard_ledger", None)
-    return {
-        "conference_id": str(conf["conference_id"]),
-        "wave_no": int(conf["wave_no"]),
-        "status": status,
-        "ngt_blind_round_1": ngt_blind,
-        "agenda": agenda_obj,
-        "human_agenda_md": str(conf["human_agenda_md"] or ""),
-        "board_state": compact_board,
-        "posts_index": posts_index,
-        "posts_count": len(visible_posts),
-        "read_posts_hint": "如需精读任意帖号或某轮全部发言全文，请调用 read_conference_posts(conference_id, post_nos=[...] 或 round_no=...)。",
-    }
-
-
 def tool_get_companion_context(
     conn: sqlite3.Connection,
     caller_role: str,
@@ -316,6 +183,7 @@ def tool_get_companion_context(
             holiday_bet_obj = json.loads(node["holiday_bet_json"] or "{}")
         except Exception:
             holiday_bet_obj = {}
+        constitution = load_subproblem_constitution(conn, qid)
         return build_tool_receipt(
             conn=conn,
             tool_name="get_companion_context",
@@ -332,6 +200,8 @@ def tool_get_companion_context(
                 "branch_id": branch_id,
                 "family_id": fid,
                 "question_id": qid,
+                "question_goal_md": constitution["question_goal_md"],
+                "latest_ruling_summary_md": constitution["latest_ruling_summary_md"],
                 "branch_kind": str(node["branch_kind"] or "PURE"),
                 "is_human_reserve": bool(int(node["is_human_reserve"] or 0)) if "is_human_reserve" in node.keys() else False,
                 "about_md": str(node["about_md"] or ""),
@@ -500,6 +370,7 @@ def _build_pre_spawn_context(
             "node_takeaway": node_tks.get(parent_nid) or packed.get(parent_nid) or packed.get(branch_id, []),
         }
 
+    constitution = load_subproblem_constitution(conn, qid)
     return build_tool_receipt(
         conn=conn,
         tool_name="get_companion_context",
@@ -517,6 +388,8 @@ def _build_pre_spawn_context(
             "branch_id": branch_id,
             "family_id": fid,
             "question_id": qid,
+            "question_goal_md": constitution["question_goal_md"],
+            "latest_ruling_summary_md": constitution["latest_ruling_summary_md"],
             "generation": int(node["generation"]),
             "branch_kind": str(node["branch_kind"] or "PURE"),
             "node_status": str(node["node_status"]),
@@ -549,9 +422,18 @@ def _build_pre_spawn_context(
                 else None
             ),
             "active_revision_requests": _loads_list(node["last_revision_requests_json"]),
+            "ancestor_revision_hints": fetch_ancestor_revision_hints(conn, node["parent_node_id"]),
             "retained_snapshot_abs_path": node["retained_snapshot_abs_path"],
         },
     )
+
+
+def _parent_snapshot_of(conn: sqlite3.Connection, node: sqlite3.Row) -> str | None:
+    pid = str(node["parent_node_id"] or "").strip()
+    if not pid:
+        return None
+    row = conn.execute("SELECT retained_snapshot_abs_path FROM lineage_nodes WHERE node_id = ?", (pid,)).fetchone()
+    return str(row["retained_snapshot_abs_path"] or "").strip() or None if row else None
 
 
 def _build_reflect_37_context(
@@ -606,12 +488,8 @@ def _build_reflect_37_context(
     ]
 
     categories = load_meta_reflection_categories()
-    keys = sorted(categories)
-    sampled = (
-        [{"category": k, "lens_md": categories[k]} for k in random.SystemRandom().sample(keys, min(2, len(keys)))]
-        if keys
-        else []
-    )
+    sampled_keys = _resolve_node_sampled_reflection_categories(node, categories)
+    sampled = [{"category": k, "lens_md": categories[k]} for k in sampled_keys]
 
     fam_row_37 = conn.execute(
         "SELECT mechanism_signature, orthogonal_contrast FROM method_families WHERE family_id = ?",
@@ -620,17 +498,17 @@ def _build_reflect_37_context(
     fam_sig_37 = str(fam_row_37["mechanism_signature"] or "").strip() if fam_row_37 else ""
     fam_contrast_37 = str(fam_row_37["orthogonal_contrast"] or "").strip() if fam_row_37 else ""
 
+    constitution = load_subproblem_constitution(conn, qid)
     return build_tool_receipt(
         conn=conn,
         tool_name="get_companion_context",
         question_id=qid,
         node_id=node_id,
         next_step_guidance=(
-            "【真实苏格拉底双拍问诊 + 学派范式忠实度体检】第 1 拍请从 sampled_expert_lenses 的两道不同维度外部专家镜头中择一，"
-            "并结合本树不可变立树基因（family_mechanism_signature 与 family_orthogonal_contrast），检查探索者 0%–37% 是否仍在坚持独立范式、还是已滑入低价值微调/范式漂移，"
-            "向探索者抛出 1–2 个直击隐含假设要害的对抗性问题（严禁自问自答编造探索者回复！）；"
-            "待宿主将探索者真实应答传回你的第 2 拍后，再调用 record_reflection_and_unlock_pull 录入真实问答、"
-            "verdict_3state 与 diagnosis_summary_md 解锁 37%+ 跨树馆藏（探索者将自行调 get_library_overview 按需检出）。"
+            "【37% 科研导师同行研讨】结合工作台增量清单与探索者 0%–37% 轨迹（.greatwall_trace/INDEX.md + trace.md），"
+            "兼顾本节点固定抽中的 2 个深度反思视角（sampled_expert_lenses），以温和严谨的资深博导口吻和探索者开展 1–2 轮（至多 3 轮）对话，"
+            "帮其跳出盲区、检验深层隐含假设；待达成清晰认知后调用 record_reflection_and_unlock_pull 落库并立即解锁 37%+ 全馆查阅"
+            "（本次抽中的 2 维已由内核自动固化绑定，无需另行挑选类别）。"
         ),
         data={
             "mode": "REFLECT_37",
@@ -640,12 +518,17 @@ def _build_reflect_37_context(
             "family_mechanism_signature": fam_sig_37,
             "family_orthogonal_contrast": fam_contrast_37,
             "question_id": qid,
+            "question_goal_md": constitution["question_goal_md"],
+            "latest_ruling_summary_md": constitution["latest_ruling_summary_md"],
             "pressure_tokens": int(node["pressure_tokens"] or 0),
-            "worktree_inventory": summarize_worktree_inventory(str(node["worktree_abs_path"])),
+            "worktree_inventory": summarize_worktree_inventory(
+                str(node["worktree_abs_path"]),
+                parent_snapshot_abs_path=_parent_snapshot_of(conn, node),
+            ),
             "observations": obs_rows,
             "lineage_dead_ends_summary": dead_ends_summary,
             "sampled_expert_lenses": sampled,
-            "available_category_keys": keys,
+            "sampled_category_keys": sampled_keys,
         },
     )
 
@@ -681,20 +564,64 @@ def _build_handoff_context(
             if d.is_dir() and (d / "paper.md").is_file():
                 discovered_paper_dirs.append(f"papers/{d.name}")
 
-    worktree_inventory = summarize_worktree_inventory(str(node["worktree_abs_path"]))
+    worktree_inventory = summarize_worktree_inventory(
+        str(node["worktree_abs_path"]),
+        parent_snapshot_abs_path=_parent_snapshot_of(conn, node),
+    )
 
+    claimed_lead = conn.execute(
+        "SELECT target_review_id, revision_mode FROM tree_frontier_leads WHERE claimed_by_node_id = ? LIMIT 1",
+        (node_id,),
+    ).fetchone()
+    target_rev_id = str(claimed_lead["target_review_id"] or "") if claimed_lead else ""
+    rev_mode = str(node["revision_mode"] or (claimed_lead["revision_mode"] if claimed_lead else "") or "").strip().upper()
+    constitution = load_subproblem_constitution(conn, qid)
+    from .tools_companion_handoff_helpers import _VALID_FORMAL_OBSERVATIONS
+    valid_formal_obs_ids = [
+        str(r["obs_id"])
+        for r in obs_rows
+        if str(r.get("obs_status") or "").upper() in _VALID_FORMAL_OBSERVATIONS
+    ]
+    family_open_frontier_leads: list[dict[str, Any]] = []
+    if fid:
+        open_lead_rows = conn.execute(
+            """
+            SELECT lead_id, lead_kind, anchor_node_id, created_by_source, priority, goal_md
+            FROM tree_frontier_leads
+            WHERE family_id = ? AND status = 'OPEN' AND COALESCE(lead_kind, 'EXTEND') != 'REVISE_MANUSCRIPT'
+            ORDER BY CASE WHEN created_by_source = 'companion' THEN MIN(100, MAX(1, priority)) ELSE priority END DESC,
+                     created_at DESC
+            LIMIT 10
+            """,
+            (fid,),
+        ).fetchall()
+        for lr in open_lead_rows:
+            prio_val = int(lr["priority"] or 0)
+            src_val = str(lr["created_by_source"] or "companion")
+            item: dict[str, Any] = {
+                "lead_id": str(lr["lead_id"]),
+                "lead_kind": str(lr["lead_kind"]),
+                "anchor_node_id": str(lr["anchor_node_id"] or "") or None,
+                "created_by_source": src_val,
+                "goal_md": " ".join(str(lr["goal_md"] or "").split())[:180],
+            }
+            if prio_val > 100:
+                item["priority_label"] = _format_system_priority_label(src_val)
+            else:
+                item["priority"] = prio_val
+            family_open_frontier_leads.append(item)
     return build_tool_receipt(
         conn=conn,
         tool_name="get_companion_context",
         question_id=qid,
         node_id=node_id,
         next_step_guidance=(
-            "请先审阅内置的类 git status 分层清单 worktree_inventory（已自动折叠 inputs/.greatwall_donors/.greatwall_library 与超 25 文件的大批量运行产物目录；"
-            "仅需对核心源码子目录做定向 glob/read，严禁对根目录盲调无过滤的 glob('**/*')！），再对照探索者亲笔总结（explorer_summary_md）与客观 [Obs###]，"
+            "请先审阅内置的类 git status 分层清单 worktree_inventory（已自动折叠 inputs/.greatwall_donors/.greatwall_library/.greatwall_trace 与超 25 文件的大批量运行产物目录；"
+            "仅需对核心源码子目录做定向 glob/read，严禁对根目录盲调无过滤的 glob('**/*')！），再对照探索者亲笔总结（explorer_summary_md）与有效观测白名单 valid_formal_obs_ids，"
             "以微仓库 Maintainer 身份在 curated_packages 中自主指定本节点要 Push 入库的文件/目录清单"
             "（不限目录与后缀，本次送审论文目录内核自动并入；大批量运行产物目录切勿整包填入，最多挑 1–2 个精炼汇总文件；纯理论无代码传 []），"
             "写齐 about_md（倡导 15–160 字）、topics（2–4 个具体标签）、readme_md（倡导 <=3000 字，末尾简列入库核心文件入口）、dead_ends、"
-            "proposed_frontier_leads 与 manuscript_submissions，调 submit_node_handoff 原子 Push 封存。"
+            "proposed_frontier_leads 与 manuscript_submissions（obs_ids 仅绑定 valid_formal_obs_ids 中的有效编号），调 submit_node_handoff 原子 Push 封存。"
         ),
         data={
             "mode": mode_u,
@@ -702,7 +629,13 @@ def _build_handoff_context(
             "holiday_bet": json.loads(node["holiday_bet_json"] or "{}"),
             "branch_id": branch_id,
             "question_id": qid,
+            "question_goal_md": constitution["question_goal_md"],
+            "latest_ruling_summary_md": constitution["latest_ruling_summary_md"],
             "family_id": fid,
+            "is_revise_leaf": bool(int(node["is_revise_leaf"] or 0)),
+            "revision_mode": rev_mode,
+            "target_review_id": target_rev_id,
+            "origin_research_node_id": str(node["origin_research_node_id"] or node_id),
             "worktree_abs_path": str(node["worktree_abs_path"]),
             "worktree_inventory": worktree_inventory,
             "discovered_paper_dirs": discovered_paper_dirs,
@@ -710,11 +643,26 @@ def _build_handoff_context(
             "explorer_summary_md": str(node["explorer_summary_md"] or ""),
             "pending_handoff_mode": node["pending_handoff_mode"],
             "pending_handoff_reason": str(node["pending_handoff_reason"] or ""),
+            "valid_formal_obs_ids": valid_formal_obs_ids,
+            "family_open_frontier_leads": family_open_frontier_leads,
             "observations": obs_rows,
             "probe_diagnostic_logs": probes,
             "reflections": _loads_list(node["reflections_json"]),
         },
     )
+
+
+def _format_system_priority_label(source: str) -> str:
+    s = str(source or "").strip().lower()
+    if s == "chief_human":
+        return "系统置顶·人类注入"
+    if s == "gap_fulfilled":
+        return "系统置顶·悬赏唤醒"
+    if s == "parse0_seed":
+        return "系统置顶·初始种子"
+    if s == "conference_communique":
+        return "系统置顶·新树/合体首单"
+    return "系统置顶"
 
 
 def _list_subdirs(root: Path) -> list[str]:
@@ -735,7 +683,7 @@ def tool_save_spawn_guidance(
     """开局战略聚焦寄语：写入节点 spawn_guidance_md / active_claim_md（置顶公理旧入参静默忽略）。"""
     enforce_role_tool_permission(conn, caller_role, "save_spawn_guidance", session_id=session_id, node_id=node_id)
     node = conn.execute(
-        "SELECT question_id, branch_id, family_id, briefing_sealed_at, active_claim_md FROM lineage_nodes WHERE node_id = ?",
+        "SELECT question_id, branch_id, family_id, briefing_sealed_at, active_claim_md, worktree_abs_path FROM lineage_nodes WHERE node_id = ?",
         (node_id,),
     ).fetchone()
     if node is None:
@@ -775,6 +723,10 @@ def tool_save_spawn_guidance(
             )
             claimed_lead_applied = cur.rowcount > 0
 
+    if str(node["worktree_abs_path"] or "").strip():
+        from .control_plane.local_git_ops import refresh_local_git_base_commit
+        refresh_local_git_base_commit(str(node["worktree_abs_path"]), message="pre-spawn base")
+
     return build_tool_receipt(
         conn=conn,
         tool_name="save_spawn_guidance",
@@ -793,18 +745,36 @@ def tool_save_spawn_guidance(
     )
 
 
+def _resolve_node_sampled_reflection_categories(
+    node: sqlite3.Row,
+    categories: dict[str, str],
+) -> list[str]:
+    """解析本节点固定分配的 2 个 37% 反思维度：优先读取建节点时持久化的真随机抽签，老库/手工行按 node_id 确定性均匀兜底。"""
+    keys = sorted(categories)
+    if not keys:
+        return []
+    raw_stored = node["sampled_reflection_categories_json"] if "sampled_reflection_categories_json" in node.keys() else "[]"
+    stored = [str(c) for c in _loads_list(raw_stored) if isinstance(c, str) and c in categories]
+    dedup_stored = list(dict.fromkeys(stored))
+    if len(dedup_stored) >= min(2, len(keys)):
+        return dedup_stored[:2]
+    import hashlib
+    seed_int = int(hashlib.sha256(f"reflect37:{node['node_id']}".encode("utf-8")).hexdigest(), 16)
+    return random.Random(seed_int).sample(keys, min(2, len(keys)))
+
+
 def tool_record_reflection_and_unlock_pull(
     conn: sqlite3.Connection,
     caller_role: str,
     session_id: str,
     node_id: str,
-    selected_categories: list[str],
     turns: list[dict[str, Any]],
     verdict_3state: str,
+    selected_categories: list[str] | None = None,
     diagnosis_summary_md: str = "",
     recommended_entry_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """记录 37% 真实 P2P 苏格拉底问答、诊断结论与推荐馆藏 ID，并置位 first_reflection_unlocked = 1。"""
+    """记录 37% 真实 P2P 苏格拉底问答、诊断结论与固定双维反思镜头，并置位 first_reflection_unlocked = 1。"""
     enforce_role_tool_permission(conn, caller_role, "record_reflection_and_unlock_pull", session_id=session_id, node_id=node_id)
     node = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (node_id,)).fetchone()
     if node is None:
@@ -823,15 +793,10 @@ def tool_record_reflection_and_unlock_pull(
         )
 
     categories = load_meta_reflection_categories()
-    if (
-        not isinstance(selected_categories, list)
-        or len(selected_categories) not in (1, 2)
-        or any(not isinstance(c, str) or c not in categories for c in selected_categories)
-        or len(set(selected_categories)) != len(selected_categories)
-    ):
-        raise FailClosedError(ERR_INVALID_INPUT, "selected_categories 须从题库中选择 1–2 个不同维度类别")
+    effective_categories = _resolve_node_sampled_reflection_categories(node, categories)
+    _ = selected_categories  # 2 维由内核按节点固定分配并自动落库，不再依赖伴随重填
 
-    max_turns = int(cfg.get("reflection_max_turns", 2))
+    max_turns = max(3, int(cfg.get("reflection_max_turns", 3)))
     max_chars_turn = int(cfg.get("reflection_max_chars_per_turn", 4000))
     if not isinstance(turns, list) or len(turns) == 0 or len(turns) > max_turns:
         raise FailClosedError(ERR_INVALID_INPUT, f"turns 必须包含 1 到 {max_turns} 轮精简问答")
@@ -854,7 +819,7 @@ def tool_record_reflection_and_unlock_pull(
     existing.append(
         {
             "at": now,
-            "selected_categories": [str(c) for c in selected_categories],
+            "selected_categories": effective_categories,
             "turns": turns,
             "verdict_3state": verdict_u,
             "diagnosis_summary_md": diag_clean,
@@ -863,8 +828,20 @@ def tool_record_reflection_and_unlock_pull(
 
     with rw_immediate_tx(conn):
         conn.execute(
-            "UPDATE lineage_nodes SET first_reflection_unlocked = 1, reflections_json = ?, updated_at = ? WHERE node_id = ?",
-            (json.dumps(existing, ensure_ascii=False), now, node_id),
+            """
+            UPDATE lineage_nodes
+            SET first_reflection_unlocked = 1,
+                sampled_reflection_categories_json = ?,
+                reflections_json = ?,
+                updated_at = ?
+            WHERE node_id = ?
+            """,
+            (
+                json.dumps(effective_categories, ensure_ascii=False),
+                json.dumps(existing, ensure_ascii=False),
+                now,
+                node_id,
+            ),
         )
 
     return build_tool_receipt(
@@ -876,6 +853,7 @@ def tool_record_reflection_and_unlock_pull(
         data={
             "node_id": node_id,
             "first_reflection_unlocked": 1,
+            "selected_categories": effective_categories,
             "verdict_3state": verdict_u,
             "diagnosis_summary_md": diag_clean,
         },

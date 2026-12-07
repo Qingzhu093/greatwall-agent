@@ -27,22 +27,29 @@ from ..db_schema import (
     resolve_storage_paths,
     utc_now_iso,
 )
+from .blind_sanitize import (
+    BLIND_DOC_SANITIZE_EXTS as _TEXT_SANITIZE_EXTS,
+    BLIND_STRUCTURED_SANITIZE_EXTS as _STRUCTURED_SANITIZE_EXTS,
+    _SENSITIVE_COMMENT_RE as _SENSITIVE_ID_RE,
+    collect_db_sensitive_ids,
+    sanitize_blind_str,
+    sanitize_blind_structured_text,
+)
 from .subproblem_locks import get_subproblem_active_spec_revision
 from .workspace_sync import (
-    _SENSITIVE_COMMENT_RE as _SENSITIVE_ID_RE,
     _force_remove_tree,
     copy_tree_clean,
     safe_resolve_in_worktree,
 )
-_PAPER_MD_MAX_CHARS = 60_000
-_PAPER_MD_MAX_BYTES = 512 * 1024
+_PAPER_MD_MAX_CHARS = 120_000
+_PAPER_MD_MAX_BYTES = 1024 * 1024
 _APPENDIX_MAX_FILE_BYTES = 2 * 1024 * 1024
 _APPENDIX_MAX_TOTAL_BYTES = 4 * 1024 * 1024
 _APPENDIX_MAX_FILES = 64
 _AUTO_OMIT_LARGE_DATA_EXTS = frozenset({".json", ".jsonl", ".csv", ".tsv", ".log", ".out", ".err", ".ndjson", ".npz", ".npy", ".parquet", ".h5", ".hdf5", ".pkl", ".pt", ".pth", ".bin"})
 _SUPPORTING_TEXT_EXTS = frozenset({".json", ".csv", ".tsv", ".txt", ".md", ".yaml", ".yml"})
 _SUPPORTING_IMAGE_EXTS = frozenset({".png", ".svg", ".pdf", ".jpg", ".jpeg", ".webp"})
-_SUPPORTING_LOG_EXTS = frozenset({".log", ".out", ".err", ".ndjson"})
+_SUPPORTING_LOG_EXTS = frozenset({".log", ".out", ".err", ".ndjson", ".jsonl"})
 # v0.4：supporting/ 总配额放宽至 10 MB 与 64 个文件（不再按文本/图片分账）
 _SUPPORTING_MAX_TOTAL_BYTES = 10 * 1024 * 1024
 _SUPPORTING_MAX_FILES = 64
@@ -50,7 +57,7 @@ _SUPPORTING_RAW_LOG_THRESHOLD = 1 * 1024 * 1024
 _CAPSULE_API_SOFT_CHARS = 4000
 _CAPSULE_API_MAX_CHARS = 6000
 _VERIFICATION_MAX_TOTAL_BYTES = 64 * 1024
-_TEXT_SANITIZE_EXTS = frozenset({".md", ".txt", ".py", ".c", ".cpp", ".h", ".rs", ".jl", ".m", ".r", ".sh", ".ps1", ".json", ".csv", ".tsv", ".yaml", ".yml", ".lean", ".tex"})
+_VERIFICATION_SKIP_DIRS = frozenset({"runs_tmp", "__pycache__"})
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -90,7 +97,7 @@ def collect_paper_dir_submission(
 
     raw_bytes = paper_fp.read_bytes()
     if len(raw_bytes) > _PAPER_MD_MAX_BYTES:
-        raise FailClosedError(ERR_INVALID_INPUT, f"{clean_rel}/paper.md 体积超过 512 KB 上限（实际 {len(raw_bytes)} 字节）")
+        raise FailClosedError(ERR_INVALID_INPUT, f"{clean_rel}/paper.md 体积超过 1 MB 上限（实际 {len(raw_bytes)} 字节）")
     paper_text = raw_bytes.decode("utf-8", errors="replace").strip()
     if len(paper_text) < 20:
         raise FailClosedError(ERR_INVALID_INPUT, f"{clean_rel}/paper.md 正文过短（至少 20 字）")
@@ -265,14 +272,15 @@ def freeze_l3_paper_capsule(
         shutil.rmtree(capsule_dir, ignore_errors=True)
     capsule_dir.mkdir(parents=True, exist_ok=True)
 
+    sensitive_ids = collect_db_sensitive_ids(conn)
     # 1. 写入脱敏 paper.md
-    paper_body = _sanitize_text(body_proof_or_code_md or "")
+    paper_body = sanitize_blind_str(body_proof_or_code_md or "", extra_ids=sensitive_ids)
     paper_header = (
-        f"# {title}\n\n"
+        f"# {sanitize_blind_str(title, extra_ids=sensitive_ids)}\n\n"
         f"- **Entry ID**: `{entry_id}`\n"
         f"- **Question**: `{review_row['question_id']}`\n"
-        f"- **Exact Verified Scope**: {exact_verified_scope_md or '（见正文）'}\n\n"
-        f"## Abstract\n\n{_sanitize_text(abstract_md)}\n\n"
+        f"- **Exact Verified Scope**: {sanitize_blind_str(exact_verified_scope_md or '（见正文）', extra_ids=sensitive_ids)}\n\n"
+        f"## Abstract\n\n{sanitize_blind_str(abstract_md, extra_ids=sensitive_ids)}\n\n"
         f"## Body / Proof / Method\n\n{paper_body}\n"
     )
     (capsule_dir / "paper.md").write_text(paper_header, encoding="utf-8")
@@ -292,6 +300,8 @@ def freeze_l3_paper_capsule(
         max_files: int,
         auto_route_raw_logs: bool = False,
         rel_prefix: str = "",
+        skip_dirs: frozenset[str] = frozenset(),
+        skip_exts: frozenset[str] = frozenset(),
     ) -> None:
         if not src_sub.is_dir():
             return
@@ -302,8 +312,12 @@ def freeze_l3_paper_capsule(
                 continue
             if fp.name.startswith("PUBLISHED_AS_"):
                 continue
-            sz = fp.stat().st_size
             rel = fp.relative_to(src_sub)
+            if skip_dirs and any(part in skip_dirs for part in rel.parts[:-1]):
+                continue
+            if skip_exts and fp.suffix.lower() in skip_exts:
+                continue
+            sz = fp.stat().st_size
             rel_key = f"{rel_prefix.rstrip('/')}/{rel.as_posix()}" if rel_prefix else rel.as_posix()
             if fp.suffix.lower() in _AUTO_OMIT_LARGE_DATA_EXTS and (sz > _APPENDIX_MAX_FILE_BYTES or total + sz > max_bytes):
                 omitted_in_capsule.append(
@@ -315,16 +329,27 @@ def freeze_l3_paper_capsule(
                     }
                 )
                 continue
-            if count >= max_files or total + sz > max_bytes:
+            if count >= max_files:
                 break
+            if total + sz > max_bytes:
+                continue
+            if fp.name == "README.txt" and dst_sub.name == "verification":
+                continue
             in_raw_logs = len(rel.parts) >= 2 and rel.parts[0] == "raw_logs"
             if auto_route_raw_logs and not in_raw_logs and (fp.suffix.lower() in _SUPPORTING_LOG_EXTS or sz >= _SUPPORTING_RAW_LOG_THRESHOLD):
                 out_fp = dst_sub / "raw_logs" / rel
             else:
                 out_fp = dst_sub / rel
             out_fp.parent.mkdir(parents=True, exist_ok=True)
-            if fp.suffix.lower() in _TEXT_SANITIZE_EXTS:
-                txt = _sanitize_text(fp.read_text(encoding="utf-8", errors="replace"))
+            # 可执行代码与校验文件 100% 原样二进制拷贝；叙述文档（.md/.txt）与结构化数据（.json/.yaml/.csv）做精准系统 ID 脱敏
+            ext_l = fp.suffix.lower()
+            if ext_l in _TEXT_SANITIZE_EXTS and not fp.name.lower().endswith(".sha256"):
+                txt = sanitize_blind_str(fp.read_text(encoding="utf-8", errors="replace"), extra_ids=sensitive_ids)
+                out_fp.write_text(txt, encoding="utf-8")
+            elif ext_l in _STRUCTURED_SANITIZE_EXTS and not fp.name.lower().endswith(".sha256"):
+                txt, _ = sanitize_blind_structured_text(
+                    fp.read_text(encoding="utf-8", errors="replace"), ext_l, extra_ids=sensitive_ids
+                )
                 out_fp.write_text(txt, encoding="utf-8")
             else:
                 shutil.copy2(fp, out_fp)
@@ -336,7 +361,9 @@ def freeze_l3_paper_capsule(
         if pdir_in_snap is not None and pdir_in_snap.is_dir():
             api_in_snap = pdir_in_snap / "CAPSULE_API.md"
             if api_in_snap.is_file():
-                api_txt = _sanitize_text(api_in_snap.read_text(encoding="utf-8", errors="replace"))[:_CAPSULE_API_MAX_CHARS]
+                api_txt = sanitize_blind_str(
+                    api_in_snap.read_text(encoding="utf-8", errors="replace"), extra_ids=sensitive_ids
+                )[:_CAPSULE_API_MAX_CHARS]
                 (capsule_dir / "CAPSULE_API.md").write_text(api_txt, encoding="utf-8")
             _copy_sanitized_sub(
                 pdir_in_snap / "appendix",
@@ -353,6 +380,22 @@ def freeze_l3_paper_capsule(
                 auto_route_raw_logs=True,
                 rel_prefix="supporting",
             )
+            # v0.4.3-alpha.7：与盲审沙箱同构镜像——同步收纳快照中同级 deliverables/code、deliverables/logs、dev 等代码与日志目录
+            for sibling_rel, dst_sub_dir, is_log_dir in (
+                ("deliverables/code", capsule_dir / "appendix" / "deliverables" / "code", False),
+                ("deliverables/logs", capsule_dir / "supporting" / "deliverables" / "logs", True),
+                ("dev", capsule_dir / "appendix" / "dev", False),
+            ):
+                sib_src = snap_root / sibling_rel
+                if sib_src.is_dir() and not dst_sub_dir.exists():
+                    _copy_sanitized_sub(
+                        sib_src,
+                        dst_sub_dir,
+                        max_bytes=_SUPPORTING_MAX_TOTAL_BYTES if is_log_dir else _APPENDIX_MAX_TOTAL_BYTES,
+                        max_files=_SUPPORTING_MAX_FILES if is_log_dir else _APPENDIX_MAX_FILES,
+                        auto_route_raw_logs=is_log_dir,
+                        rel_prefix=sibling_rel,
+                    )
         else:
             # 兜底收集旧式投稿的入口脚本与 tools/、runs/
             _copy_sanitized_sub(snap_root / "tools", capsule_dir / "appendix" / "tools", max_bytes=_APPENDIX_MAX_TOTAL_BYTES, max_files=_APPENDIX_MAX_FILES)
@@ -360,8 +403,7 @@ def freeze_l3_paper_capsule(
             if art_rel and (snap_root / art_rel).is_file():
                 dst_art = capsule_dir / "appendix" / Path(art_rel).name
                 dst_art.parent.mkdir(parents=True, exist_ok=True)
-                raw = (snap_root / art_rel).read_text(encoding="utf-8", errors="replace")
-                dst_art.write_text(_sanitize_text(raw), encoding="utf-8")
+                shutil.copy2(snap_root / art_rel, dst_art)
             _copy_sanitized_sub(
                 snap_root / "runs",
                 capsule_dir / "supporting" / "raw_logs" / "runs",
@@ -369,11 +411,18 @@ def freeze_l3_paper_capsule(
                 max_files=_SUPPORTING_MAX_FILES,
             )
 
-    # 3. 收集盲审官在 reviewer_scratch/ 留存的独立复验脚本（可选 <=64 KB）
+    # 3. 收集盲审官在 reviewer_scratch/ 留存的独立复验脚本（跳过 runs_tmp/__pycache__/*.jsonl，可选 <=64 KB）
     sb_root = Path(str(sandbox_dir)) if sandbox_dir else (paths["blind_sandboxes_dir"] / f"blind_sandbox_{review_row['review_id']}")
     scratch_dir = sb_root / "reviewer_scratch"
     if scratch_dir.is_dir():
-        _copy_sanitized_sub(scratch_dir, capsule_dir / "verification", max_bytes=_VERIFICATION_MAX_TOTAL_BYTES, max_files=16)
+        _copy_sanitized_sub(
+            scratch_dir,
+            capsule_dir / "verification",
+            max_bytes=_VERIFICATION_MAX_TOTAL_BYTES,
+            max_files=16,
+            skip_dirs=_VERIFICATION_SKIP_DIRS,
+            skip_exts=frozenset({".jsonl"}),
+        )
 
     # 4. 生成公开审稿附页 PEER_REVIEW.md（优先读取新 Stage 2 盲化红队验真账本 stage2_ledger_json）
     verify_items: list[Any] = []
@@ -394,13 +443,14 @@ def freeze_l3_paper_capsule(
                 f"   - Evidence: {it.get('evidence_location_and_quote', '')}\n"
                 f"   - Check: {it.get('sandbox_check_cmd_or_note', '') or 'N/A'}"
             )
+    ledger_md = sanitize_blind_str("\n".join(ledger_lines), extra_ids=sensitive_ids) if ledger_lines else "（无条目）"
     peer_review_md = (
         f"# Peer Review Report — {entry_id}\n\n"
         f"- **Review ID**: `{review_row['review_id']}`\n"
         f"- **Scores**: Rigor={rigor_score}, Novelty={novelty_score}, Significance={significance_score}, Overall={overall_score}\n"
         f"- **Verified At**: `{utc_now_iso()}`\n\n"
-        f"## Reviewer Comment\n\n{_sanitize_text(reviewer_comment_md or '（无额外附页评语）')}\n\n"
-        f"## Blind Verification Evidence Ledger\n\n" + ("\n".join(ledger_lines) if ledger_lines else "（无条目）") + "\n"
+        f"## Reviewer Comment\n\n{sanitize_blind_str(reviewer_comment_md or '（无额外附页评语）', extra_ids=sensitive_ids)}\n\n"
+        f"## Blind Verification Evidence Ledger\n\n{ledger_md}\n"
     )
     (capsule_dir / "PEER_REVIEW.md").write_text(peer_review_md, encoding="utf-8")
 
@@ -488,8 +538,13 @@ def _safe_entry_dirname(entry_id: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(entry_id or "").strip()) or "entry"
 
 
-def _copy_sanitized_capsule_dir(src_dir: Path, dst_dir: Path) -> list[str]:
-    """为 Stage 2 盲审将 L3 胶囊经单一真源脱敏后只读落盘。"""
+def _copy_sanitized_capsule_dir(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    sensitive_ids: tuple[str, ...] = (),
+) -> list[str]:
+    """为 Stage 2 盲审将 L3 胶囊经单一真源脱敏后只读落盘（代码文件 100% 原样二进制拷贝，仅叙述文档脱敏）。"""
     dst_dir.mkdir(parents=True, exist_ok=True)
     rel_files: list[str] = []
     for fp in sorted(src_dir.rglob("*")):
@@ -498,9 +553,9 @@ def _copy_sanitized_capsule_dir(src_dir: Path, dst_dir: Path) -> list[str]:
         rel = fp.relative_to(src_dir)
         out_fp = dst_dir / rel
         out_fp.parent.mkdir(parents=True, exist_ok=True)
-        if fp.suffix.lower() in _TEXT_SANITIZE_EXTS:
+        if fp.suffix.lower() in _TEXT_SANITIZE_EXTS and not fp.name.lower().endswith(".sha256"):
             raw = fp.read_text(encoding="utf-8", errors="replace")
-            out_fp.write_text(_sanitize_text(raw), encoding="utf-8")
+            out_fp.write_text(sanitize_blind_str(raw, extra_ids=sensitive_ids), encoding="utf-8")
         else:
             shutil.copy2(fp, out_fp)
         rel_files.append(rel.as_posix())
@@ -516,6 +571,7 @@ def materialize_library_entry_to_sandbox(
     capsule_dir_abs_path: str = "",
     blind_sanitized: bool = False,
     readonly: bool = False,
+    conn: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """将馆藏条目（L3 胶囊 / L2 / SURVEY / R### / INST）独立拷贝（Copy）至沙箱 `.greatwall_library/<id>/`。
 
@@ -541,15 +597,16 @@ def materialize_library_entry_to_sandbox(
         _force_remove_tree(dst)
     dst.mkdir(parents=True, exist_ok=True)
 
+    sensitive_ids = collect_db_sensitive_ids(conn) if blind_sanitized else ()
     cdir = Path(os.path.realpath(capsule_dir_abs_path)) if str(capsule_dir_abs_path or "").strip() else None
     has_capsule_dir = bool(cdir is not None and cdir.is_dir())
     if has_capsule_dir and cdir is not None:
         if blind_sanitized:
-            _copy_sanitized_capsule_dir(cdir, dst)
+            _copy_sanitized_capsule_dir(cdir, dst, sensitive_ids=sensitive_ids)
         else:
             copy_tree_clean(cdir, dst, readonly=eff_readonly)
 
-    clean_doc = _sanitize_text(doc_md) if blind_sanitized else str(doc_md or "")
+    clean_doc = sanitize_blind_str(doc_md, extra_ids=sensitive_ids) if blind_sanitized else str(doc_md or "")
     toc: list[str] = []
     if clean_doc.strip():
         readme_name = "ENTRY_SUMMARY.md" if (dst / "README.md").is_file() else "README.md"

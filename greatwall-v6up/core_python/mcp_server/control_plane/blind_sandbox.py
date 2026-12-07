@@ -22,14 +22,16 @@ from ..db_schema import (
     FailClosedError,
     resolve_storage_paths,
 )
-from .workspace_sync import (
-    _SENSITIVE_COMMENT_RE,
-    sync_approved_public_inputs,
+from .blind_sanitize import (
+    BLIND_DOC_SANITIZE_EXTS as _TEXT_SANITIZE_EXTS,
+    BLIND_STRUCTURED_SANITIZE_EXTS as _STRUCTURED_SANITIZE_EXTS,
+    collect_db_sensitive_ids,
+    sanitize_blind_str,
+    sanitize_blind_structured_text,
+    sanitize_blind_text,
 )
+from .workspace_sync import sync_approved_public_inputs
 
-_TEXT_SANITIZE_EXTS = frozenset(
-    {".py", ".json", ".txt", ".md", ".yaml", ".yml", ".toml", ".csv", ".tsv", ".cfg", ".ini", ".c", ".cpp", ".h", ".rs", ".jl", ".lean", ".tex", ".sh", ".ps1"}
-)
 _AUTO_OMIT_LARGE_DATA_EXTS = frozenset({".json", ".jsonl", ".csv", ".tsv", ".log", ".out", ".err", ".ndjson", ".npz", ".npy", ".parquet", ".h5", ".hdf5", ".pkl", ".pt", ".pth", ".bin"})
 _SANDBOX_LARGE_DATA_LIMIT_BYTES = 2 * 1024 * 1024
 _FALLBACK_RUNS_MAX_FILES = 200
@@ -69,16 +71,20 @@ def _copy_sanitized_tree(
     rel_prefix: str = "",
     max_files: int | None = None,
     skip_dirs: frozenset[str] = frozenset(),
+    skip_root_files: frozenset[str] = frozenset(),
+    sensitive_ids: tuple[str, ...] = (),
 ) -> None:
     if not src.is_dir():
         return
     copied = 0
     for tf in sorted(src.rglob("*")):
-        if not tf.is_file() or "__pycache__" in tf.parts or tf.suffix.lower() == ".pyc":
+        if not tf.is_file() or "__pycache__" in tf.parts or ".git" in tf.parts or tf.suffix.lower() == ".pyc":
             continue
         if tf.name.startswith("PUBLISHED_AS_"):
             continue
         rel_sub = tf.relative_to(src)
+        if skip_root_files and len(rel_sub.parts) == 1 and tf.name in skip_root_files:
+            continue
         if skip_dirs and any(part in skip_dirs for part in rel_sub.parts[:-1]):
             continue
         if max_files is not None and copied >= max_files:
@@ -112,11 +118,18 @@ def _copy_sanitized_tree(
             continue
         out_fp = dst / rel_sub
         out_fp.parent.mkdir(parents=True, exist_ok=True)
-        if tf.suffix.lower() in _TEXT_SANITIZE_EXTS:
+        # 叙述文档（.md/.txt）与结构化数据（.json/.yaml/.csv）做精准系统 ID 脱敏；可执行代码与 .sha256 100% 二进制原样拷贝！
+        ext_l = tf.suffix.lower()
+        if ext_l in _TEXT_SANITIZE_EXTS and not tf.name.lower().endswith(".sha256"):
             out_fp.write_text(
-                _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", tf.read_text(encoding="utf-8", errors="replace")),
+                sanitize_blind_str(tf.read_text(encoding="utf-8", errors="replace"), extra_ids=sensitive_ids),
                 encoding="utf-8",
             )
+        elif ext_l in _STRUCTURED_SANITIZE_EXTS and not tf.name.lower().endswith(".sha256"):
+            cleaned_s, _ = sanitize_blind_structured_text(
+                tf.read_text(encoding="utf-8", errors="replace"), ext_l, extra_ids=sensitive_ids
+            )
+            out_fp.write_text(cleaned_s, encoding="utf-8")
         else:
             shutil.copy2(tf, out_fp)
         staged_files.append(out_fp.relative_to(sandbox_root).as_posix())
@@ -145,6 +158,7 @@ def _stage_cited_premises_blind(
     ]
     all_ids = list(dict.fromkeys([str(x).strip() for x in [*declared, *mounted] if str(x).strip()]))
 
+    sensitive_ids = collect_db_sensitive_ids(conn)
     premises: list[dict[str, Any]] = []
     for ref_id in all_ids:
         led = conn.execute(
@@ -162,10 +176,10 @@ def _stage_cited_premises_blind(
                     "source": str(led["ledger_type"]),
                     "kind": led["l3_entry_kind"],
                     "is_active": bool(led["is_active"]),
-                    "title": _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(led["title"] or "")),
-                    "abstract_md": _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(led["abstract_md"] or "")),
-                    "exact_verified_scope_md": _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(led["exact_verified_scope_md"] or "")),
-                    "exact_refuted_scope_md": _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(led["exact_refuted_scope_md"] or "")),
+                    "title": sanitize_blind_str(str(led["title"] or ""), extra_ids=sensitive_ids),
+                    "abstract_md": sanitize_blind_str(str(led["abstract_md"] or ""), extra_ids=sensitive_ids),
+                    "exact_verified_scope_md": sanitize_blind_str(str(led["exact_verified_scope_md"] or ""), extra_ids=sensitive_ids),
+                    "exact_refuted_scope_md": sanitize_blind_str(str(led["exact_refuted_scope_md"] or ""), extra_ids=sensitive_ids),
                 }
             )
             continue
@@ -275,10 +289,12 @@ def _stage_parent_baseline_and_diff(
             sup_ids = []
     revises_rid = str(rev["revises_review_id"] or "").strip() if "revises_review_id" in rev.keys() else ""
 
+    sensitive_ids = collect_db_sensitive_ids(conn)
     anchor_eid = sup_ids[0] if sup_ids else ""
     baseline_title = ""
     baseline_text = ""
     baseline_dir: Path | None = None
+    baseline_paper_rel = ""
 
     if anchor_eid:
         prow = conn.execute(
@@ -286,27 +302,28 @@ def _stage_parent_baseline_and_diff(
             (anchor_eid,),
         ).fetchone()
         if prow is not None:
-            baseline_title = f"母本馆藏 {prow['entry_id']}: {prow['title']}"
-            baseline_text = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(prow["body_proof_or_code_md"] or ""))
+            baseline_title = f"母本馆藏 {prow['entry_id']}: {sanitize_blind_str(str(prow['title'] or ''), extra_ids=sensitive_ids)}"
+            baseline_text = sanitize_blind_str(str(prow["body_proof_or_code_md"] or ""), extra_ids=sensitive_ids)
             cpath = str(prow["capsule_dir_abs_path"] or "").strip()
             if cpath and Path(cpath).is_dir():
                 baseline_dir = Path(cpath)
     elif revises_rid:
         rrow = conn.execute(
-            "SELECT review_id, manuscript_title, column_a_snapshot_md, artifact_snapshot_abs_path FROM review_queue WHERE review_id = ?",
+            "SELECT review_id, manuscript_title, column_a_snapshot_md, artifact_snapshot_abs_path, manuscript_dir_rel_path FROM review_queue WHERE review_id = ?",
             (revises_rid,),
         ).fetchone()
         if rrow is not None:
-            baseline_title = f"前序退修审稿单 {rrow['review_id']}: {rrow['manuscript_title']}"
-            baseline_text = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(rrow["column_a_snapshot_md"] or ""))
+            baseline_title = f"前序退修审稿单 {rrow['review_id']}: {sanitize_blind_str(str(rrow['manuscript_title'] or ''), extra_ids=sensitive_ids)}"
+            baseline_text = sanitize_blind_str(str(rrow["column_a_snapshot_md"] or ""), extra_ids=sensitive_ids)
+            baseline_paper_rel = str(rrow["manuscript_dir_rel_path"] or "").strip()
             spath = str(rrow["artifact_snapshot_abs_path"] or "").strip()
             if spath and Path(spath).is_dir():
                 baseline_dir = Path(spath)
     else:
-        # v0.4.2 同树迭代 Diff 快车道：沿 parent_node_id 向上回溯最多 5 代，自动匹配同树最近一篇已审基线
+        # v0.4.3-alpha.6 同树迭代 Diff 快车道：匹配 COALESCE(NULLIF(origin_research_node_id,''), source_node_id)，彻底打通退修转正稿基线！
         cur_nid = str(rev["source_node_id"] or "").strip()
         src_row = (
-            conn.execute("SELECT parent_node_id, family_id FROM lineage_nodes WHERE node_id = ?", (cur_nid,)).fetchone()
+            conn.execute("SELECT parent_node_id, family_id, origin_research_node_id FROM lineage_nodes WHERE node_id = ?", (cur_nid,)).fetchone()
             if cur_nid
             else None
         )
@@ -317,17 +334,18 @@ def _stage_parent_baseline_and_diff(
                 break
             prev_rev = conn.execute(
                 """
-                SELECT review_id, manuscript_title, column_a_snapshot_md, artifact_snapshot_abs_path
+                SELECT review_id, manuscript_title, column_a_snapshot_md, artifact_snapshot_abs_path, manuscript_dir_rel_path
                 FROM review_queue
-                WHERE source_node_id = ? AND review_id != ?
+                WHERE COALESCE(NULLIF(origin_research_node_id, ''), source_node_id) = ? AND review_id != ?
                   AND review_status IN ('CLOSED_ACCEPTED', 'CLOSED_TREE_VERIFIED')
                 ORDER BY created_at DESC LIMIT 1
                 """,
                 (anc_id, str(rev["review_id"])),
             ).fetchone()
             if prev_rev is not None:
-                baseline_title = f"同树前序已审基线（已脱敏）: {_SENSITIVE_COMMENT_RE.sub('<REDACTED_ID>', str(prev_rev['manuscript_title'] or ''))}"
-                baseline_text = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(prev_rev["column_a_snapshot_md"] or ""))
+                baseline_title = f"同树前序已审基线（已脱敏）: {sanitize_blind_str(str(prev_rev['manuscript_title'] or ''), extra_ids=sensitive_ids)}"
+                baseline_text = sanitize_blind_str(str(prev_rev["column_a_snapshot_md"] or ""), extra_ids=sensitive_ids)
+                baseline_paper_rel = str(prev_rev["manuscript_dir_rel_path"] or "").strip()
                 spath = str(prev_rev["artifact_snapshot_abs_path"] or "").strip()
                 if spath and Path(spath).is_dir():
                     baseline_dir = Path(spath)
@@ -343,20 +361,23 @@ def _stage_parent_baseline_and_diff(
     parent_dst = submission_dir / "parent_baseline_readonly"
     parent_dst.mkdir(parents=True, exist_ok=True)
     if baseline_dir is not None:
-        # 严禁将父节点 retained_candidate/runs/ 内成千上万中间跑测碎文件灌入盲审基线（防止拖爆 60s 装填超时）
+        # 堵死泄密暗道：优先仅挂母稿论文目录，并物理排除节点微仓库内部 README.md（含 node_xxx / fam_xxx）！
+        mount_src = (baseline_dir / baseline_paper_rel) if (baseline_paper_rel and (baseline_dir / baseline_paper_rel).is_dir()) else baseline_dir
         _copy_sanitized_tree(
-            baseline_dir,
+            mount_src,
             parent_dst,
             sandbox_root=sandbox_dir,
             staged_files=staged_files,
-            skip_dirs=frozenset({"runs", "inputs", ".parent_archive", ".greatwall_donors", ".greatwall_intra_donors", ".greatwall_library"}),
+            skip_dirs=frozenset({"runs", "inputs", ".parent_archive", ".greatwall_donors", ".greatwall_intra_donors", ".greatwall_library", ".greatwall_trace"}),
+            skip_root_files=frozenset({"README.md", "OMITTED_LARGE_DATA.md"}),
+            sensitive_ids=sensitive_ids,
         )
     else:
         bfp = parent_dst / "baseline_paper.md"
         bfp.write_text(baseline_text, encoding="utf-8")
         staged_files.append(bfp.relative_to(sandbox_dir).as_posix())
 
-    cur_text = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(rev["column_a_snapshot_md"] or ""))
+    cur_text = sanitize_blind_str(str(rev["column_a_snapshot_md"] or ""), extra_ids=sensitive_ids)
     diff_lines = list(
         difflib.unified_diff(
             baseline_text.splitlines(),
@@ -371,13 +392,16 @@ def _stage_parent_baseline_and_diff(
     if len(diff_lines) > 220:
         diff_preview += f"\n... (共 {len(diff_lines)} 行差异，已截断前 220 行)"
     code_diff = str(rev["sanitized_code_diff_md"] or "").strip() if "sanitized_code_diff_md" in rev.keys() else ""
+    code_diff_snip = code_diff[:3000]
+    if code_diff_snip.count("```") % 2 == 1:
+        code_diff_snip += "\n```"
     inc_md = (
         f"# 增量审稿对照摘要 (INCREMENTAL_DIFF)\n\n"
         f"- **对照基线**: {baseline_title}\n"
         f"- **声明取代旧条目 (`supersedes`)**: `{sup_ids}`\n"
         f"- **审稿指引**: 对照基线已在馆审定或处于前序退修记录，本次请重点核验下方增量修改段与新增实验声称，无需重复重审未改部分。\n\n"
         f"## 论文正文 Unified Diff\n\n```diff\n{diff_preview or '(正文无行级差异)'}\n```\n"
-        + (f"\n## 代码快照增量 Diff\n\n{code_diff[:3000]}\n" if code_diff else "")
+        + (f"\n## 代码快照增量 Diff\n\n{code_diff_snip}\n" if code_diff_snip else "")
     )
     diff_fp = submission_dir / "INCREMENTAL_DIFF.md"
     diff_fp.write_text(inc_md, encoding="utf-8")
@@ -467,11 +491,13 @@ def stage_blind_review_sandbox(
     if rev is None:
         raise FailClosedError(ERR_NOT_FOUND, f"盲审单 {review_id!r} 不存在")
 
+    sensitive_ids = collect_db_sensitive_ids(conn)
     # 1. 写入脱敏论文正文 submission/paper.md（若含总控复审焦点 chief_audit_focus_md 则置顶提示）
-    col_a = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(rev["column_a_snapshot_md"] or ""))
+    col_a = sanitize_blind_str(str(rev["column_a_snapshot_md"] or ""), extra_ids=sensitive_ids)
     focus_md = str(rev["chief_audit_focus_md"] or "").strip() if "chief_audit_focus_md" in rev.keys() else ""
     focus_banner = f"> **[总控独立复审核查焦点]**\n> {focus_md}\n\n" if focus_md else ""
-    paper_content = f"# {rev['manuscript_title']}\n\n{focus_banner}{col_a}\n"
+    safe_title = sanitize_blind_str(str(rev["manuscript_title"] or ""), extra_ids=sensitive_ids)
+    paper_content = f"# {safe_title}\n\n{focus_banner}{col_a}\n"
     (submission_dir / "paper.md").write_text(paper_content, encoding="utf-8")
     staged_files.append("submission/paper.md")
 
@@ -502,6 +528,7 @@ def stage_blind_review_sandbox(
                 staged_files=staged_files,
                 omitted_large_data=omitted_large_data,
                 rel_prefix="appendix",
+                sensitive_ids=sensitive_ids,
             )
             _copy_sanitized_tree(
                 pdir_src / "supporting",
@@ -510,8 +537,26 @@ def stage_blind_review_sandbox(
                 staged_files=staged_files,
                 omitted_large_data=omitted_large_data,
                 rel_prefix="supporting",
+                sensitive_ids=sensitive_ids,
             )
-        # 若未通过论文包 appendix/ 拷入独立入口脚本，则补拷到 submission/appendix/（避免产生 submission/appendix/papers/.../appendix/... 畸形重复路径）
+        # v0.4.3-alpha.7：同步镜像快照内同级 deliverables/code、deliverables/logs、dev 等真实代码与日志目录（防盲审官漏看同级代码）
+        for sibling_rel, dst_sub_dir in (
+            ("deliverables/code", submission_dir / "appendix" / "deliverables" / "code"),
+            ("deliverables/logs", submission_dir / "supporting" / "deliverables" / "logs"),
+            ("dev", submission_dir / "appendix" / "dev"),
+        ):
+            sib_src = src_base / sibling_rel
+            if sib_src.is_dir():
+                _copy_sanitized_tree(
+                    sib_src,
+                    dst_sub_dir,
+                    sandbox_root=sandbox_dir,
+                    staged_files=staged_files,
+                    omitted_large_data=omitted_large_data,
+                    rel_prefix=sibling_rel,
+                    sensitive_ids=sensitive_ids,
+                )
+        # 若未通过论文包 appendix/ 拷入独立入口脚本，则原样二进制补拷到 submission/appendix/（源码 100% 字节不可变！）
         if art_rel and (src_base / art_rel).is_file():
             art_src_real = (src_base / art_rel).resolve()
             already_in_pdir_appendix = False
@@ -522,17 +567,19 @@ def stage_blind_review_sandbox(
                 except ValueError:
                     already_in_pdir_appendix = False
             if not already_in_pdir_appendix:
-                raw_code = (src_base / art_rel).read_text(encoding="utf-8", errors="replace")
-                sanitized_code = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", raw_code)
                 dst_art = submission_dir / "appendix" / Path(art_rel)
                 dst_art.parent.mkdir(parents=True, exist_ok=True)
-                dst_art.write_text(sanitized_code, encoding="utf-8")
+                shutil.copy2(src_base / art_rel, dst_art)
                 staged_files.append(dst_art.relative_to(sandbox_dir).as_posix())
         if (src_base / "tools").is_dir():
-            _copy_sanitized_tree(src_base / "tools", submission_dir / "appendix" / "tools", sandbox_root=sandbox_dir, staged_files=staged_files)
-            # 顶层兼容 tools/ 视图直接复用已脱敏的 submission/appendix/tools（同卷零拷贝硬链接）
-            _hardlink_or_copy_tree_exact(submission_dir / "appendix" / "tools", sandbox_dir / "tools")
-        # v0.4.3-alpha.2：废除旧版兜底拷贝根目录 runs/ 逻辑，论文胶囊须严格自包含于 papers/<slug>/{appendix/,supporting/} 与 tools/
+            _copy_sanitized_tree(
+                src_base / "tools",
+                submission_dir / "appendix" / "tools",
+                sandbox_root=sandbox_dir,
+                staged_files=staged_files,
+                sensitive_ids=sensitive_ids,
+            )
+        # v0.4.3-alpha.7：不再把快照旧 tools/ 硬链接到盲审沙箱顶层（防与官方 instruments_readonly/ 冲突混淆）
 
     if omitted_large_data:
         omit_lines = [
@@ -562,8 +609,8 @@ def stage_blind_review_sandbox(
             if not isinstance(c, dict):
                 continue
             cid = str(c.get("claim_id") or f"C{idx}")
-            stmt = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(c.get("statement_md") or ""))
-            chk = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", str(c.get("falsification_check_md") or ""))
+            stmt = sanitize_blind_str(str(c.get("statement_md") or ""), extra_ids=sensitive_ids)
+            chk = sanitize_blind_str(str(c.get("falsification_check_md") or ""), extra_ids=sensitive_ids)
             c_lines.append(f"## {cid}")
             c_lines.append(f"- **待验主张**: {stmt}")
             if chk:
@@ -596,9 +643,14 @@ def stage_blind_review_sandbox(
                     raise FailClosedError(ERR_NOT_FOUND, f"观测 {r['obs_id']} 的冻结代码快照缺失或越界")
                 code_snapshot = f"submission/obs_snapshots/{r['obs_id']}"
                 dst = sandbox_dir / code_snapshot
-                shutil.copytree(src, dst, symlinks=False, dirs_exist_ok=True)
-                staged_files.extend(
-                    fp.relative_to(sandbox_dir).as_posix() for fp in sorted(dst.rglob("*")) if fp.is_file()
+                _copy_sanitized_tree(
+                    src,
+                    dst,
+                    sandbox_root=sandbox_dir,
+                    staged_files=staged_files,
+                    omitted_large_data=omitted_large_data,
+                    rel_prefix=code_snapshot,
+                    sensitive_ids=sensitive_ids,
                 )
             obs_records.append(
                 {
@@ -609,7 +661,7 @@ def stage_blind_review_sandbox(
                     "tier": str(r["tier"]),
                     "obs_status": str(r["obs_status"]),
                     "tracks": json.loads(r["tracks_json"] or "{}"),
-                    "details": str(r["details_text"] or ""),
+                    "details": sanitize_blind_str(str(r["details_text"] or ""), extra_ids=sensitive_ids),
                     "created_at": str(r["created_at"]),
                     "code_snapshot_rel_path": code_snapshot,
                 }
@@ -642,7 +694,11 @@ def stage_blind_review_sandbox(
         ).fetchall()
         if len(entries) != len(ids):
             raise FailClosedError(ERR_NOT_FOUND, "组合完备核验的子论文缺失")
-        comp_json = _SENSITIVE_COMMENT_RE.sub("<REDACTED_ID>", json.dumps([dict(r) for r in entries], ensure_ascii=False))
+        comp_rows = [
+            {k: v for k, v in dict(r).items() if k != "capsule_dir_abs_path"}
+            for r in entries
+        ]
+        comp_json = sanitize_blind_str(json.dumps(comp_rows, ensure_ascii=False), extra_ids=sensitive_ids)
         (submission_dir / "composite_entries.json").write_text(comp_json, encoding="utf-8")
         (sandbox_dir / "composite_entries.json").write_text(comp_json, encoding="utf-8")
         staged_files.append("submission/composite_entries.json")
@@ -650,7 +706,7 @@ def stage_blind_review_sandbox(
         for ent in entries:
             cpath = str(ent["capsule_dir_abs_path"] or "").strip()
             if cpath and Path(cpath).is_dir():
-                _copy_sanitized_tree(Path(cpath), caps_dst / str(ent["entry_id"]), sandbox_root=sandbox_dir, staged_files=staged_files)
+                _copy_sanitized_tree(Path(cpath), caps_dst / str(ent["entry_id"]), sandbox_root=sandbox_dir, staged_files=staged_files, sensitive_ids=sensitive_ids)
 
     # 7. 只读拷入公开题面与手稿绑定 spec_revision 的裁决文档
     try:
@@ -679,6 +735,52 @@ def stage_blind_review_sandbox(
             spec_revision=rev_spec,
             question_id=str(rev["question_id"] or "") or None,
         )
+
+    # 单一出口收口：锁只读前对 submission/ 下全部非公开输入/仪器的叙述文档（.md / .txt，绝不动代码与 .sha256）
+    # 以及 3 类结构化元信息 JSON（obs_snapshots/*.json、logs/*.json、cited_premises_blind.json）统一复洗，封死路径/学派泄露
+    def _sanitize_json_obj(val: Any) -> Any:
+        if isinstance(val, str):
+            return sanitize_blind_str(val, extra_ids=sensitive_ids)
+        if isinstance(val, list):
+            return [_sanitize_json_obj(x) for x in val]
+        if isinstance(val, dict):
+            return {
+                (sanitize_blind_str(k, extra_ids=sensitive_ids) if isinstance(k, str) else k): _sanitize_json_obj(v)
+                for k, v in val.items()
+            }
+        return val
+
+    for doc_fp in sorted(submission_dir.rglob("*")):
+        if not doc_fp.is_file():
+            continue
+        rel_parts = doc_fp.relative_to(submission_dir).parts
+        if rel_parts and rel_parts[0] in ("inputs", "instruments_readonly"):
+            continue
+        if doc_fp.name.lower().endswith(".sha256"):
+            continue
+        suf = doc_fp.suffix.lower()
+        if suf in _TEXT_SANITIZE_EXTS:
+            try:
+                raw_doc = doc_fp.read_text(encoding="utf-8", errors="replace")
+                clean_doc, hits = sanitize_blind_text(raw_doc, extra_ids=sensitive_ids)
+                if hits > 0:
+                    doc_fp.write_text(clean_doc, encoding="utf-8")
+            except OSError:
+                pass
+        elif suf == ".json" and (
+            (rel_parts and rel_parts[0] == "obs_snapshots")
+            or ("logs" in rel_parts)
+            or (doc_fp.name in ("cited_premises_blind.json", "observations.json"))
+        ):
+            try:
+                raw_j = doc_fp.read_text(encoding="utf-8", errors="replace")
+                parsed_j = json.loads(raw_j)
+                cleaned_j = _sanitize_json_obj(parsed_j)
+                new_j = json.dumps(cleaned_j, ensure_ascii=False, indent=2)
+                if new_j != raw_j:
+                    doc_fp.write_text(new_j, encoding="utf-8")
+            except (OSError, ValueError):
+                pass
 
     # 仅锁死 submission/ 与顶层兼容文件为只读，保持 reviewer_scratch/ 可写（跳过已锁的 submission/ 防二次全树 chmod）
     _set_tree_readonly(submission_dir, True)

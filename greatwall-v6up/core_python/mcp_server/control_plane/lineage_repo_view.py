@@ -27,14 +27,17 @@ from ..db_schema import (
     FailClosedError,
     resolve_storage_paths,
 )
-from .subproblem_locks import get_subproblem_active_spec_revision
+from .conference_sandbox import (
+    _chmod_tree_readonly,
+    project_family_tree_to_workspace,
+    stage_conference_sandbox,
+)
 from .tree_frontier import resolve_library_access_tier
 from .workspace_sync import (
     _force_remove_tree,
     _safe_copy_file,
     copy_tree_clean,
     list_snapshot_repo_files,
-    sync_approved_public_inputs,
 )
 
 _SKIP_CHECKOUT_DIRS = frozenset(
@@ -136,77 +139,12 @@ def _fetch_family_dead_end_counts(conn: sqlite3.Connection, family_id: str) -> d
     return {str(r["node_id"]): int(r["cnt"] or 0) for r in rows}
 
 
-def _chmod_tree_readonly(root: Path) -> None:
-    """将研讨会只读工作区检出副本或 inputs 设为只读权限，物理防止误写。"""
-    for fp in root.rglob("*"):
-        if fp.is_file():
-            try:
-                os.chmod(fp, 0o444)
-            except OSError:
-                pass
-
-
-def stage_conference_sandbox(
-    conn: sqlite3.Connection,
-    *,
-    workspace_root: str,
-    conference_id: str,
-    refresh_inputs: bool = False,
-) -> dict[str, Any]:
-    """为研讨会主席幂等装配专属只读工作区 `$PLUGIN_DATA/workspaces/<ws_hash>/conference_sandboxes/<conf_id>/`（含只读公开 inputs/）。"""
-    cid = str(conference_id or "").strip()
-    if not cid:
-        raise FailClosedError(ERR_INVALID_INPUT, "conference_id 不能为空")
-    conf = conn.execute(
-        "SELECT conference_id, question_id FROM wave_conferences WHERE conference_id = ?",
-        (cid,),
-    ).fetchone()
-    if conf is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"研讨会 {cid!r} 不存在")
-    qid = str(conf["question_id"] or "").strip()
-    safe_cid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", cid) or "conf"
-    paths = resolve_storage_paths(workspace_root, create_dirs=True)
-    sb_dir = paths["conference_sandboxes_dir"] / safe_cid
-    sb_dir.mkdir(parents=True, exist_ok=True)
-
-    p0_row = conn.execute("SELECT shared_inputs_json FROM parse0_contract WHERE contract_id = 'active'").fetchone()
-    shared_rels = _loads_list(p0_row["shared_inputs_json"]) if p0_row else []
-    q_rev = get_subproblem_active_spec_revision(conn, qid) if qid else 0
-    mounted_inputs: list[str] = []
-    if workspace_root and Path(workspace_root).is_dir():
-        inputs_dir = sb_dir / "inputs"
-        if refresh_inputs or not inputs_dir.is_dir():
-            if inputs_dir.exists():
-                _force_remove_tree(inputs_dir)
-            mounted_inputs = sync_approved_public_inputs(
-                workspace_root,
-                sb_dir,
-                [str(x) for x in shared_rels if str(x).strip()],
-                spec_revision=q_rev,
-                question_id=qid or None,
-            )
-            if inputs_dir.is_dir():
-                _chmod_tree_readonly(inputs_dir)
-        else:
-            mounted_inputs = sorted(
-                fp.relative_to(sb_dir).as_posix()
-                for fp in inputs_dir.rglob("*")
-                if fp.is_file()
-            )
-    return {
-        "conference_id": cid,
-        "question_id": qid,
-        "sandbox_abs_path": str(Path(os.path.realpath(str(sb_dir)))),
-        "mounted_inputs_count": len(mounted_inputs),
-    }
-
-
 def render_family_tree_markdown(
     conn: sqlite3.Connection,
     *,
     family_id: str,
     focus_node_id: str = "",
-    max_bytes: int = _MAX_TREE_UTF8_BYTES,
+    max_bytes: int | None = _MAX_TREE_UTF8_BYTES,
 ) -> dict[str, Any]:
     """构建 < 10 KB 的类 GitHub 缩进式多叉演化树图、完整 OPEN 工单池（<=20）与待决夜科学假说。"""
     fam = conn.execute("SELECT * FROM method_families WHERE family_id = ?", (family_id,)).fetchone()
@@ -220,7 +158,7 @@ def render_family_tree_markdown(
                packages_json, tree_verified, active_claim_md, intra_merge_node_ids_json,
                is_pruned, holiday_bet_json, created_at
         FROM lineage_nodes
-        WHERE family_id = ?
+        WHERE family_id = ? AND COALESCE(is_revise_leaf, 0) = 0
         ORDER BY generation ASC, created_at ASC
         """,
         (family_id,),
@@ -228,10 +166,33 @@ def render_family_tree_markdown(
 
     open_leads = conn.execute(
         """
-        SELECT lead_id, lead_kind, anchor_node_id, goal_md, priority
+        SELECT lead_id, lead_kind, anchor_node_id, created_by_source, goal_md, priority
         FROM tree_frontier_leads
-        WHERE family_id = ? AND status = 'OPEN'
-        ORDER BY priority DESC, created_at ASC LIMIT 20
+        WHERE family_id = ? AND status = 'OPEN' AND COALESCE(lead_kind, 'EXTEND') != 'REVISE_MANUSCRIPT'
+        ORDER BY CASE WHEN created_by_source = 'companion' THEN MIN(100, MAX(1, priority)) ELSE priority END DESC,
+                 created_at DESC LIMIT 20
+        """,
+        (family_id,),
+    ).fetchall()
+
+    revise_open_leads = conn.execute(
+        """
+        SELECT lead_id, target_review_id, COALESCE(revision_mode, 'FIX') AS revision_mode,
+               anchor_node_id, goal_md, priority
+        FROM tree_frontier_leads
+        WHERE family_id = ? AND status = 'OPEN' AND lead_kind = 'REVISE_MANUSCRIPT'
+        ORDER BY priority DESC, created_at DESC LIMIT 10
+        """,
+        (family_id,),
+    ).fetchall()
+    revise_leaves = conn.execute(
+        """
+        SELECT node_id, COALESCE(origin_research_node_id, parent_node_id) AS origin_node_id,
+               COALESCE(revision_mode, 'FIX') AS revision_mode, COALESCE(revision_round, 1) AS revision_round,
+               node_status, active_claim_md
+        FROM lineage_nodes
+        WHERE family_id = ? AND COALESCE(is_revise_leaf, 0) = 1
+        ORDER BY created_at DESC LIMIT 8
         """,
         (family_id,),
     ).fetchall()
@@ -307,7 +268,49 @@ def render_family_tree_markdown(
             out.append(f"{sub_indent}Packages: {', '.join(pkgs)}")
         return out
 
-    def _render_all(compact_non_key: bool) -> str:
+    def _render_tail_sections() -> list[str]:
+        tail: list[str] = []
+        if open_leads:
+            tail.append("")
+            tail.append(f"## 待挖前沿池 (Open Frontier Leads, {len(open_leads)})")
+            for ld in open_leads:
+                goal_one = " ".join(str(ld["goal_md"] or "").split())[:130]
+                anc = f" @ `{ld['anchor_node_id']}`" if ld["anchor_node_id"] else ""
+                prio_val = int(ld["priority"] or 0)
+                if prio_val > 100:
+                    src_l = str(ld["created_by_source"] or "").strip().lower()
+                    tag_map = {
+                        "chief_human": "系统置顶·人类注入",
+                        "gap_fulfilled": "系统置顶·悬赏唤醒",
+                        "parse0_seed": "系统置顶·初始种子",
+                        "conference_communique": "系统置顶·新树/合体首单",
+                    }
+                    prio_disp = tag_map.get(src_l, "系统置顶")
+                else:
+                    prio_disp = f"P={prio_val}"
+                tail.append(f"- `{ld['lead_id']}` [{ld['lead_kind']}{anc}] ({prio_disp}): {goal_one}")
+
+        if untested_bets:
+            tail.append("")
+            tail.append(f"## 本树待决夜科学假说 (Untested Holiday Bets, {len(untested_bets)})")
+            for hb in untested_bets:
+                tail.append(f"- `{hb['node_id']}`: {hb['hypothesis']}")
+
+        if revise_open_leads or revise_leaves:
+            tail.append("")
+            tail.append(f"## 稿件退修轨 (Revision Track · 待认领 {len(revise_open_leads)} / 近期退修叶 {len(revise_leaves)})")
+            for rl in revise_open_leads:
+                rmode = str(rl["revision_mode"] or "FIX")
+                g_one = " ".join(str(rl["goal_md"] or "").split())[:100]
+                tail.append(f"- [OPEN · {rmode}] `{rl['lead_id']}` -> `{rl['target_review_id'] or ''}`: {g_one}")
+            for rv in revise_leaves:
+                rmode = str(rv["revision_mode"] or "FIX")
+                rround = int(rv["revision_round"] or 1)
+                claim_one = " ".join(str(rv["active_claim_md"] or "").split())[:80]
+                tail.append(f"- [{rv['node_status']} · {rmode} R{rround}] `{rv['node_id']}` (归属 `{rv['origin_node_id'] or ''}`): {claim_one}")
+        return tail
+
+    def _render_tree_body(compact_non_key: bool) -> list[str]:
         body: list[str] = ["", "## 多叉演化树图 (Evolution Tree)"]
         if not nodes:
             body.append("- （尚无历史节点）")
@@ -334,43 +337,38 @@ def render_family_tree_markdown(
                         _walk(kids, next_prefix, False)
 
             _walk(roots, "", True)
+        return body
 
-        if open_leads:
-            body.append("")
-            body.append(f"## 待挖前沿池 (Open Frontier Leads, {len(open_leads)})")
-            for ld in open_leads:
-                goal_one = " ".join(str(ld["goal_md"] or "").split())[:130]
-                anc = f" @ `{ld['anchor_node_id']}`" if ld["anchor_node_id"] else ""
-                body.append(f"- `{ld['lead_id']}` [{ld['lead_kind']}{anc}] (P={ld['priority']}): {goal_one}")
-
-        if untested_bets:
-            body.append("")
-            body.append(f"## 本树待决夜科学假说 (Untested Holiday Bets, {len(untested_bets)})")
-            for hb in untested_bets:
-                body.append(f"- `{hb['node_id']}`: {hb['hypothesis']}")
-
-        return "\n".join(header_lines + body)
-
-    tree_md = _render_all(compact_non_key=False)
-    if len(tree_md.encode("utf-8")) > max_bytes:
-        tree_md = _render_all(compact_non_key=True)
-    if len(tree_md.encode("utf-8")) > max_bytes:
-        # 极端超大树保底保留头信息 + 关键活跃/徽章节点摘要，确保活跃末端永不被切丢且 < 10KB
-        pinned_tail = [
+    tail_lines = _render_tail_sections()
+    tree_md = "\n".join(header_lines + _render_tree_body(compact_non_key=False) + tail_lines)
+    if max_bytes is not None and max_bytes > 0 and len(tree_md.encode("utf-8")) > max_bytes:
+        tree_md = "\n".join(header_lines + _render_tree_body(compact_non_key=True) + tail_lines)
+    if max_bytes is not None and max_bytes > 0 and len(tree_md.encode("utf-8")) > max_bytes:
+        # v0.4.3-alpha.7：绝不截断学派头、OPEN 工单池与待决夜科学假说！超限时仅折叠中间历史演化树节点。
+        pinned_active = [
             f"- `{r['node_id']}` (G{r['generation']}) {resolve_node_badge(r, core_l3_map=core_l3_map, dead_end_counts=de_counts)}"
             for r in nodes
             if str(r["node_status"]) in ("EXPLORING", "ACTIVE_REVISING") or str(r["node_id"]) == focus_node_id
         ]
-        tail_block = ("\n## 当前活跃前线\n" + "\n".join(pinned_tail)) if pinned_tail else ""
-        budget = max(500, max_bytes - len(tail_block.encode("utf-8")) - 130)
-        encoded = tree_md.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
-        tree_md = encoded.rsplit("\n", 1)[0] + "\n...（历史次要节点已按 <10KB 预算折叠，可用 mode='filter'|'readme' 精查）" + tail_block
+        active_block = ("\n## 当前活跃前线\n" + "\n".join(pinned_active)) if pinned_active else ""
+        header_text = "\n".join(header_lines)
+        tail_text = "\n".join(tail_lines)
+        fixed_bytes = len((header_text + active_block + tail_text).encode("utf-8")) + 160
+        tree_body_text = "\n".join(_render_tree_body(compact_non_key=True))
+        body_budget = max(300, max_bytes - fixed_bytes)
+        if len(tree_body_text.encode("utf-8")) > body_budget:
+            clipped_body = tree_body_text.encode("utf-8")[:body_budget].decode("utf-8", errors="ignore").rsplit("\n", 1)[0]
+            clipped_body += "\n...（历史次要节点已折叠，完整无损树已同步至 `.greatwall_lineage/<family_id>_tree.md`）"
+        else:
+            clipped_body = tree_body_text
+        tree_md = f"{header_text}\n{clipped_body}{active_block}\n{tail_text}".strip()
 
     return {
         "family_id": family_id,
         "family_status": str(fam["family_status"]),
         "node_count": len(nodes),
         "open_leads_count": len(open_leads),
+        "open_revise_leads_count": len(revise_open_leads),
         "untested_holiday_bets_count": len(untested_bets),
         "tree_markdown": tree_md,
     }
@@ -477,15 +475,33 @@ def execute_pull_lineage(
             conference_id=cid_clean,
         )
         if mode_l == "tree":
-            tree_res = render_family_tree_markdown(
-                conn,
-                family_id=eff_fid,
-                focus_node_id="" if (is_cross_donor or caller_node is None) else str(caller_node["node_id"]),
+            focus_id = "" if (is_cross_donor or caller_node is None) else str(caller_node["node_id"])
+            tree_res = render_family_tree_markdown(conn, family_id=eff_fid, focus_node_id=focus_id)
+            target_root: Path | None = None
+            if role == "conference_chair" and cid_clean:
+                staged = stage_conference_sandbox(conn, workspace_root=workspace_root, conference_id=cid_clean)
+                target_root = Path(os.path.realpath(str(staged["sandbox_abs_path"])))
+            elif caller_node is not None:
+                wt_str = str(caller_node["worktree_abs_path"] or "").strip()
+                if wt_str and Path(wt_str).is_dir():
+                    target_root = Path(os.path.realpath(wt_str))
+            tree_file_rel = (
+                project_family_tree_to_workspace(
+                    conn,
+                    target_root=target_root,
+                    family_id=eff_fid,
+                    focus_node_id=focus_id,
+                    readonly=is_conf_ro,
+                    render_fn=render_family_tree_markdown,
+                )
+                if target_root is not None
+                else None
             )
             return {
                 "mode": "tree",
                 "is_cross_donor": is_cross_donor,
                 "conference_readonly": is_conf_ro,
+                **({"tree_file_rel_path": tree_file_rel} if tree_file_rel else {}),
                 **tree_res,
             }
         q_kw = str(topic or "").strip().lower()
@@ -498,7 +514,7 @@ def execute_pull_lineage(
             SELECT node_id, generation, node_status, evidence_grade, about_md, topics_json,
                    headline_summary, readme_md, packages_json, tree_verified, active_claim_md, is_pruned
             FROM lineage_nodes
-            WHERE family_id = ?
+            WHERE family_id = ? AND COALESCE(is_revise_leaf, 0) = 0
             ORDER BY generation DESC, created_at DESC
             """,
             (eff_fid,),
@@ -615,6 +631,31 @@ def execute_pull_lineage(
             for d in de_rows
         ]
 
+        verified_reviews = [
+            {
+                "review_id": str(vr["review_id"]),
+                "source_node_id": str(vr["source_node_id"]),
+                "review_status": str(vr["review_status"]),
+                "final_verdict": str(vr["final_verdict"] or ""),
+                "manuscript_title": str(vr["manuscript_title"] or ""),
+                "rigor_score": vr["rigor_score"],
+                "entry_id": vr["entry_id"],
+            }
+            for vr in conn.execute(
+                """
+                SELECT r.review_id, r.source_node_id, r.review_status, r.final_verdict,
+                       r.manuscript_title, r.rigor_score,
+                       (SELECT l.entry_id FROM internal_research_ledger l
+                        WHERE l.verified_review_id = r.review_id AND l.ledger_type = 'L3_VERIFIED' LIMIT 1) AS entry_id
+                FROM review_queue r
+                WHERE COALESCE(NULLIF(r.origin_research_node_id, ''), r.source_node_id) = ?
+                  AND r.review_status IN ('CLOSED_ACCEPTED', 'CLOSED_TREE_VERIFIED')
+                ORDER BY r.final_locked_at DESC, r.created_at DESC
+                """,
+                (tgt_id,),
+            ).fetchall()
+        ]
+
         # 100% 物理剥离数据库运维列，仅投影干净学术微仓库视图
         return {
             "mode": "readme",
@@ -636,6 +677,7 @@ def execute_pull_lineage(
                 "tree_verified": bool(int(trow["tree_verified"] or 0)),
                 "verifier_receipt_md": str(trow["verifier_receipt_md"] or ""),
                 "verified_review_id": trow["verified_review_id"],
+                "verified_reviews": verified_reviews,
                 "packages": _loads_list(trow["packages_json"]),
                 "formal_observations": obs_list,
                 "scoped_dead_ends": dead_ends_clean,
@@ -752,3 +794,35 @@ def execute_pull_lineage(
         "local_writable": not is_conf_ro,
         "checked_out_files": checked_out,
     }
+
+
+def fetch_ancestor_revision_hints(conn: sqlite3.Connection, parent_node_id: str | None) -> list[str]:
+    """若祖先正线节点有成功退修转正（CORE L3 或 Tree-Verified）记录，返回简洁只读复用提示供 PRE_SPAWN 参考。"""
+    anc = str(parent_node_id or "").strip()
+    if not anc:
+        return []
+    hints: list[str] = []
+    visited: set[str] = set()
+    for _ in range(3):
+        if not anc or anc in visited:
+            break
+        visited.add(anc)
+        rows = conn.execute(
+            """
+            SELECT r.review_id, r.source_node_id, r.review_status, r.manuscript_title,
+                   (SELECT l.entry_id FROM internal_research_ledger l
+                    WHERE l.verified_review_id = r.review_id AND l.ledger_type = 'L3_VERIFIED' LIMIT 1) AS entry_id
+            FROM review_queue r
+            WHERE r.origin_research_node_id = ? AND r.source_node_id != ?
+              AND r.review_status IN ('CLOSED_ACCEPTED', 'CLOSED_TREE_VERIFIED')
+            ORDER BY r.final_locked_at DESC LIMIT 2
+            """,
+            (anc, anc),
+        ).fetchall()
+        for r in rows:
+            eid = str(r["entry_id"] or "").strip()
+            ref_hint = f"优先复用已入馆胶囊 `{eid}`" if eid else f"可参考退修通过快照 `{r['source_node_id']}`"
+            hints.append(f"祖先节点 `{anc}` 经退修转正（`{r['review_id']}`：{r['manuscript_title']}），{ref_hint}。")
+        prow = conn.execute("SELECT parent_node_id FROM lineage_nodes WHERE node_id = ?", (anc,)).fetchone()
+        anc = str(prow["parent_node_id"] or "").strip() if prow else ""
+    return hints[:3]

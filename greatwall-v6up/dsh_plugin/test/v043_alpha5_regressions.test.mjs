@@ -82,7 +82,7 @@ test('alpha.5-2: WaveConferenceRunner 双大区推进、免陪跑活跃集、被
       return 0.78
     },
     async resumeOrSpawnAgent(opts) {
-      calls.push({ role: opts.role, sessionId: opts.sessionId, nodeId: opts.nodeId, sandboxAbsPath: opts.sandboxAbsPath, prompt: opts.prompt })
+      calls.push({ role: opts.role, sessionId: opts.sessionId, nodeId: opts.nodeId, sandboxAbsPath: opts.sandboxAbsPath, allowedMcpOverride: opts.allowedMcpOverride, prompt: opts.prompt })
       return { isAbnormalEnd: false }
     },
   }
@@ -122,9 +122,9 @@ test('alpha.5-2: WaveConferenceRunner 双大区推进、免陪跑活跃集、被
   assert.equal(r3.advanced, true)
   assert.deepEqual(calls.map((c) => c.nodeId).sort(), ['n2', 'n3'], 'R3 必须跳过已静坐免陪跑的 n1')
   const n3Call = calls.find((c) => c.nodeId === 'n3')
-  assert.ok(n3Call.prompt.includes('被点名反驳唤醒'), '被点名反驳的代表必须收到显式唤醒提示')
-  assert.ok(n3Call.prompt.includes('人类总预备队代表'), '必须显式标注人类总预备队身份')
-  assert.ok(n3Call.prompt.includes('慢分支代父出征'), '必须显式标注慢分支代父出征身份')
+  assert.ok(n3Call.prompt.includes('被同行质疑唤醒'), '被点名反驳的代表必须收到显式唤醒提示')
+  assert.ok(n3Call.prompt.includes('人类研究线代表'), '必须显式标注人类研究线身份')
+  assert.ok(n3Call.prompt.includes('慢分支父代代表'), '必须显式标注慢分支父代身份')
 
   // 2) 算力区 P3 触发 78% 伴随上下文保护阀 -> 不唤醒伴随，直接调 control_plane/force_conference_moderation 交棒主席
   calls.length = 0
@@ -154,7 +154,8 @@ test('alpha.5-2: WaveConferenceRunner 双大区推进、免陪跑活跃集、被
   assert.equal(pm.nextExpectedStatus, 'PORTFOLIO_FOLLOWUP_OR_ADJUDICATING')
   assert.equal(calls[0].role, 'conference_chair')
   assert.equal(calls[0].sandboxAbsPath, '/tmp/ws_a5/conference_sandboxes/wc_a5')
-  assert.ok(calls[0].prompt.includes('78% 上下文保护阀已触发'))
+  assert.ok(calls[0].prompt.includes('上下文保护阀已触发'))
+  assert.ok(Array.isArray(calls[0].allowedMcpOverride) && !calls[0].allowedMcpOverride.includes('submit_conference_verdict'), 'PORTFOLIO_MODERATION 必须物理卸载 submit_conference_verdict 防抢跑')
 })
 
 test('alpha.5-3: pair_lifecycle 实时消费 pressurePct 零滞后 + 退修纯叶子标题「退修极简收尾」', async () => {
@@ -325,7 +326,7 @@ test('alpha.5-4: dispatchStage2Step 完整覆盖双大区 PORTFOLIO_* 状态且�
   assert.ok(fp1.includes(':pf=1'), `指纹应含 :pf=1，实得 ${fp1}`)
 })
 
-test('alpha.5-5: 重塑后研讨会提示词坚守「探索优先 + 吹哨启发 + 权界留白 + 原题判据」气质', async () => {
+test('alpha.5-5: 重塑后研讨会提示词去黑话瘦身且完整保留学术纪要、核源码与原题判据', async () => {
   const {
     buildAcademicFreePrompt,
     buildAcademicChairModerationPrompt,
@@ -338,23 +339,24 @@ test('alpha.5-5: 重塑后研讨会提示词坚守「探索优先 + 吹哨启发
     cid: 'wc_1', waveNo: 2, p, curRound: 2, sectionRound: 2, sectionMaxRounds: 10,
     peerIds: ['n2'], isWoken: false, readyNodes: [], agendaText: '',
   })
-  assert.ok(freePrompt.includes('探索优先、严谨在后'), '学术自由讨论必须强调探索优先、严谨在后')
+  assert.ok(freePrompt.includes('pull_lineage(mode="checkout"'), '学术自由讨论必须引导按需核查源码')
+  assert.ok(freePrompt.includes('无需重复调用 `get_companion_context`'), 'R2+ 不得诱发重复拉取上下文')
 
   const modPrompt = buildAcademicChairModerationPrompt({
     cid: 'wc_1', waveNo: 2, used: 0, participants: [p], agendaText: '', contextGuardTriggered: false,
   })
-  assert.ok(modPrompt.includes('开放、启发式的问题'), '主席学术追辩必须要求抛开放启发式问题')
-  assert.ok(modPrompt.includes('绝不自带预设立场替一线设计实验'), '主席追辩严禁带预设立场设计实验')
+  assert.ok(modPrompt.includes('开放启发式问题'), '主席学术追辩必须要求抛开放启发式问题')
 
+  const longMinutes = '学术纪要前段。' + '核心论证与破局火种。'.repeat(300) + 'TAIL_MINUTE_MARKER_4000'
   const portPrompt = buildPortfolioDiscussionPrompt({
     cid: 'wc_1', waveNo: 2, p, curRound: 4, sectionRound: 1, sectionMaxRounds: 10,
-    peerIds: ['n2'], isWoken: false, readyNodes: [], academicMinutes: '纪要', portfolioAgendaText: '', participants: [p],
+    peerIds: ['n2'], isWoken: false, readyNodes: [], academicMinutes: longMinutes, portfolioAgendaText: '', participants: [p],
   })
-  assert.ok(portPrompt.includes('不自造题外死门'), '算力区收敛评估必须紧扣原题判据、不自造题外死门')
+  assert.ok(portPrompt.includes('TAIL_MINUTE_MARKER_4000'), '算力区必须完整收到学术纪要，绝不截断在 2600 字')
+  assert.ok(portPrompt.includes('question_goal_md') && portPrompt.includes('latest_ruling_summary_md'), '算力区收敛评估必须紧扣最高题面与人类裁决')
 
   const adjPrompt = buildAdjudicatingPrompt({
     cid: 'wc_1', waveNo: 2, agendaText: '', portfolioAgendaText: '',
   })
-  assert.ok(adjPrompt.includes('不越权给已过盲审的'), '公报裁决必须守住三权分立，不越权降格 CORE L3')
-  assert.ok(adjPrompt.includes('Phase 1a') && adjPrompt.includes('Phase 1b'), '公报裁决必须写清 4 阶段拓扑序')
+  assert.ok(adjPrompt.includes('不代写微观实现') && adjPrompt.includes('宁可休耕'), '公报裁决必须守住权界留白与宁可休耕')
 })

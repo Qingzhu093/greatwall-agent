@@ -1,13 +1,4 @@
-"""长城 V6-Up (v3.0) 通用跨进程隔离仪器容器与校准集回归引擎（零第三方依赖）。
-
-核心工程规格（对齐 09 第四章 & agent_kb/04）：
-1. 极薄零过拟合容器（plugin is everything）：不硬编码任何学科误差门禁、零解禁令或题名黑名单；
-2. 统一三档四态协议：`evaluate(artifact, spec, tier) -> {status, verdict, tracks, details}`；
-   四态物理隔离（OK / CANDIDATE_ERROR / INSTRUMENT_ERROR / INFRA_ERROR），判不了绝不判负；
-3. 四元复合缓存键：`sha256(candidate_entry_sha256 + recursive_tools_dir_sha256 + spec_sha256(含 tier + data_slice) + instrument_sha256)`；
-4. Stage A 外部持久化至 `$PLUGIN_DATA/workspaces/<ws_hash>/eval_artifacts/<obs_id>/stage_a_output.json`，支持 Stage B 诚实重评；
-5. 独立校准集回归引擎：独立子进程逐条核对自声明 `(expected_status, expected_verdict)` 100% 匹配。
-"""
+"""长城 V6-Up (v3.0) 通用跨进程隔离仪器容器与校准集回归引擎（零第三方依赖 · 内置 Win32 Job Object 内存护栏）。"""
 
 from __future__ import annotations
 
@@ -23,77 +14,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-_OBS_CODE_SNAPSHOT_LIMIT = 10 * 1024 * 1024
-_OBS_CODE_SNAPSHOT_IGNORE = shutil.ignore_patterns(".git", "__pycache__", "*.pyc", ".pytest_cache")
-
-
-def _resolve_custom_cand_dir(artifact: Path, worktree: Path) -> tuple[Path, Path] | None:
-    """若候选脚本位于工作树内自由组织的源码子目录（非根目录/tools/inputs/.greatwall_*），返回 (包根目录绝对路径, 相对路径)。"""
-    try:
-        wt_real = worktree.resolve()
-        art_real = artifact.resolve()
-        cand_dir = art_real.parent if art_real.is_file() else art_real
-        if cand_dir == wt_real:
-            return None
-        rel_dir = cand_dir.relative_to(wt_real)
-    except Exception:
-        return None
-    if not rel_dir.parts:
-        return None
-    top = rel_dir.parts[0]
-    if top in ("tools", "inputs", ".git", "__pycache__") or top.startswith(".greatwall_"):
-        return None
-    # 论文目录 papers/<slug>/... 仅冻结该篇论文子目录；普通自由包目录如 my_solver/sub/kernel.py 冻结顶层包目录 my_solver/ 保留包内相对导入
-    if top == "papers" and len(rel_dir.parts) >= 2:
-        pkg_rel = Path(top) / rel_dir.parts[1]
-    else:
-        pkg_rel = Path(top)
-    pkg_dir = wt_real / pkg_rel
-    if pkg_dir.is_dir() and not pkg_dir.is_symlink():
-        return pkg_dir, pkg_rel
-    return None
-
-
-def _freeze_obs_code_snapshot(artifact: Path, worktree: Path, destination: Path) -> None:
-    """冻结待运行的入口、所属本地源码子目录与 tools/，观测持久化只需重命名暂存目录。"""
-    from ..mcp_server.db.enums import ERR_INVALID_INPUT, FailClosedError
-
-    total_bytes = 0
-
-    def copy_code(source: str | Path, target: str | Path) -> str:
-        nonlocal total_bytes
-        file = Path(source)
-        if file.is_symlink() or not file.is_file():
-            raise FailClosedError(ERR_INVALID_INPUT, f"观测快照只接受常规文件：{file.name}")
-        with file.open("rb") as src:
-            contents = src.read(_OBS_CODE_SNAPSHOT_LIMIT - total_bytes + 1)
-        total_bytes += len(contents)
-        if total_bytes > _OBS_CODE_SNAPSHOT_LIMIT:
-            try:
-                rel_offender = file.resolve().relative_to(worktree.resolve()).as_posix()
-            except Exception:
-                rel_offender = file.name
-            raise FailClosedError(
-                ERR_INVALID_INPUT,
-                f"观测入口与相关源码快照超过 10 MB（触线文件：{rel_offender}，当前累计 > {_OBS_CODE_SNAPSHOT_LIMIT // (1024 * 1024)} MB）；请清理源码子目录/tools 内的大体积数据文件后重试",
-            )
-        Path(target).write_bytes(contents)
-        return str(target)
-
-    def ignore_links(directory: str, names: list[str]) -> set[str]:
-        ignored = _OBS_CODE_SNAPSHOT_IGNORE(directory, names)
-        return ignored | {name for name in names if (Path(directory) / name).is_symlink()}
-
-    destination.mkdir(parents=True, exist_ok=True)
-    if artifact.is_file():
-        copy_code(artifact, destination / artifact.name)
-    custom_pkg = _resolve_custom_cand_dir(artifact, worktree)
-    if custom_pkg is not None:
-        src_pkg, rel_pkg = custom_pkg
-        shutil.copytree(src_pkg, destination / rel_pkg, ignore=ignore_links, copy_function=copy_code, dirs_exist_ok=True)
-    tools = worktree / "tools"
-    if tools.is_dir() and not tools.is_symlink():
-        shutil.copytree(tools, destination / "tools", ignore=ignore_links, copy_function=copy_code)
+from .obs_snapshot_freeze import (
+    _OBS_CODE_SNAPSHOT_IGNORE,  # noqa: F401
+    _OBS_CODE_SNAPSHOT_LIMIT,  # noqa: F401
+    _freeze_obs_code_snapshot,
+    _resolve_custom_cand_dir,  # noqa: F401
+)
+from .win32_job_guard import win32_job_guard
 
 
 class RequestCancelledError(RuntimeError):
@@ -160,26 +87,27 @@ def _run_subprocess_cancellable(
 
     proc = subprocess.Popen(cmd, **popen_kwargs)
     deadline = time.monotonic() + max(0.5, float(timeout_sec))
-    try:
-        while True:
-            if cancel_event is not None and cancel_event.is_set():
-                _terminate_process_tree(proc)
-                raise RequestCancelledError("请求已取消，已强制终止隔离评测子进程树")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                _terminate_process_tree(proc)
-                raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout_sec)
-            slice_sec = min(0.05, remaining) if cancel_event is not None else remaining
-            try:
-                stdout_txt, stderr_txt = proc.communicate(timeout=slice_sec)
-                return subprocess.CompletedProcess(cmd, proc.returncode, stdout_txt, stderr_txt)
-            except subprocess.TimeoutExpired:
-                if cancel_event is None:
+    with win32_job_guard(proc.pid):
+        try:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
                     _terminate_process_tree(proc)
-                    raise
-    except Exception:
-        _terminate_process_tree(proc)
-        raise
+                    raise RequestCancelledError("请求已取消，已强制终止隔离评测子进程树")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _terminate_process_tree(proc)
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout_sec)
+                slice_sec = min(0.05, remaining) if cancel_event is not None else remaining
+                try:
+                    stdout_txt, stderr_txt = proc.communicate(timeout=slice_sec)
+                    return subprocess.CompletedProcess(cmd, proc.returncode, stdout_txt, stderr_txt)
+                except subprocess.TimeoutExpired:
+                    if cancel_event is None:
+                        _terminate_process_tree(proc)
+                        raise
+        except Exception:
+            _terminate_process_tree(proc)
+            raise
 
 from .base_instrument import (
     ALLOWED_INSTRUMENT_TIERS,
@@ -260,6 +188,8 @@ def _build_clean_env(extra_pythonpath: list[str] | None = None) -> dict[str, str
             env[k] = v
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
+    for th_k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        env[th_k] = "2"
     if extra_pythonpath:
         env["PYTHONPATH"] = os.pathsep.join(extra_pythonpath)
     return env
@@ -594,7 +524,20 @@ def _run_stage_b_instrument(
         art_file.write_text(json.dumps(artifact_payload, ensure_ascii=False), encoding="utf-8")
         spec_file.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
 
-        env = _build_clean_env([_CORE_PYTHON_DIR, _PROJECT_ROOT_DIR, str(instrument_file.parent)])
+        stage_b_pp = [_CORE_PYTHON_DIR, _PROJECT_ROOT_DIR, str(instrument_file.parent)]
+        if isinstance(artifact_payload, dict):
+            ap_raw = str(artifact_payload.get("artifact_path") or artifact_payload.get("module_path") or "").strip()
+            if ap_raw:
+                ap_parent = Path(ap_raw).parent
+                if ap_parent.is_dir():
+                    stage_b_pp.append(str(ap_parent))
+            snap_raw = str(artifact_payload.get("snapshot_dir") or "").strip()
+            if snap_raw and Path(snap_raw).is_dir():
+                stage_b_pp.append(snap_raw)
+                snap_tools = Path(snap_raw) / "tools"
+                if snap_tools.is_dir():
+                    stage_b_pp.append(str(snap_tools))
+        env = _build_clean_env(list(dict.fromkeys(stage_b_pp)))
         try:
             proc = _run_subprocess_cancellable(
                 [
@@ -707,10 +650,20 @@ def run_isolated_instrument(
         }
 
     orig_art_file = art_file
+    frozen_rel_posix = ""
     if code_snapshot_path is not None:
         _freeze_obs_code_snapshot(art_file, Path(worktree_root), code_snapshot_path)
         if art_file.is_file():
-            art_file = code_snapshot_path / art_file.name
+            try:
+                rel_from_wt = orig_art_file.resolve().relative_to(Path(worktree_root).resolve())
+                nested_cand = code_snapshot_path / rel_from_wt
+                if nested_cand.is_file():
+                    art_file = nested_cand
+                    frozen_rel_posix = rel_from_wt.as_posix()
+                else:
+                    art_file = code_snapshot_path / art_file.name
+            except Exception:
+                art_file = code_snapshot_path / art_file.name
 
     eff_spec = dict(spec) if isinstance(spec, dict) else {}
     timeout_sec = max(1.0, min(600.0, float(eff_spec.get("timeout_sec", 60.0))))
@@ -774,6 +727,8 @@ def run_isolated_instrument(
                 "path": str(art_file),
                 "module_path": str(art_file),
                 "artifact_name": art_file.name,
+                "artifact_rel_path": frozen_rel_posix or art_file.name,
+                "snapshot_dir": str(code_snapshot_path) if code_snapshot_path is not None else "",
                 "artifact_text": txt,
             }
         else:
@@ -837,10 +792,17 @@ def run_stage_b_revaluation(
             "incompatible": False,
         }
 
-    if code_snapshot_path and isinstance(artifact_payload, dict) and "artifact_name" in artifact_payload:
-        frozen_entry = str(Path(code_snapshot_path) / artifact_payload["artifact_name"])
+    if code_snapshot_path and isinstance(artifact_payload, dict) and ("artifact_rel_path" in artifact_payload or "artifact_name" in artifact_payload):
+        snap_root = Path(code_snapshot_path)
+        rel_entry = str(artifact_payload.get("artifact_rel_path") or "").strip()
+        cand_rel = (snap_root / rel_entry) if rel_entry else None
+        if cand_rel is not None and cand_rel.is_file():
+            frozen_entry = str(cand_rel)
+        else:
+            frozen_entry = str(snap_root / str(artifact_payload.get("artifact_name") or ""))
         for key in ("artifact_path", "path", "module_path"):
             artifact_payload[key] = frozen_entry
+        artifact_payload["snapshot_dir"] = str(snap_root)
 
     eff_spec = dict(spec) if isinstance(spec, dict) else {}
     timeout_sec = max(1.0, min(600.0, float(eff_spec.get("timeout_sec", 60.0))))

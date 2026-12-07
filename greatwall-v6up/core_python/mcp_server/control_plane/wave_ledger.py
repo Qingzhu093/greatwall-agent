@@ -6,7 +6,8 @@ import json
 import sqlite3
 from typing import Any
 
-from ..mcp_core_helpers import load_runtime_config
+from ..db_schema import ERR_NOT_FOUND, FailClosedError, rw_immediate_tx, utc_now_iso
+from ..mcp_core_helpers import load_runtime_config, load_subproblem_constitution
 from .operator_policy import active_arrangements, effective_policy
 from .snapshot_queries import fetch_streetlight_warning_questions
 
@@ -138,9 +139,36 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
             ).fetchone()["c"]
             or 0
         )
+        open_lead_rows = conn.execute(
+            """
+            SELECT lead_id, lead_kind, priority, goal_md
+            FROM tree_frontier_leads
+            WHERE question_id = ? AND family_id = ? AND status = 'OPEN' AND COALESCE(lead_kind, 'EXTEND') != 'REVISE_MANUSCRIPT'
+            ORDER BY CASE WHEN created_by_source = 'companion' THEN MIN(100, MAX(1, priority)) ELSE priority END DESC,
+                     created_at DESC
+            LIMIT 12
+            """,
+            (qid, fid),
+        ).fetchall()
         open_leads = int(
             conn.execute(
-                "SELECT COUNT(*) AS c FROM tree_frontier_leads WHERE question_id = ? AND family_id = ? AND status = 'OPEN'",
+                "SELECT COUNT(*) AS c FROM tree_frontier_leads WHERE question_id = ? AND family_id = ? AND status = 'OPEN' AND COALESCE(lead_kind, 'EXTEND') != 'REVISE_MANUSCRIPT'",
+                (qid, fid),
+            ).fetchone()["c"]
+            or 0
+        )
+        open_leads_preview = [
+            {
+                "lead_id": str(lr["lead_id"]),
+                "lead_kind": str(lr["lead_kind"] or "EXTEND"),
+                "priority": int(lr["priority"] or 0),
+                "goal_preview": " ".join(str(lr["goal_md"] or "").split())[:96],
+            }
+            for lr in open_lead_rows
+        ]
+        open_revise_leads = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM tree_frontier_leads WHERE question_id = ? AND family_id = ? AND status = 'OPEN' AND lead_kind = 'REVISE_MANUSCRIPT'",
                 (qid, fid),
             ).fetchone()["c"]
             or 0
@@ -183,6 +211,8 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
                 "slot_quota": sq,
                 "in_flight_shovels": in_flight,
                 "open_frontier_leads_count": open_leads,
+                "open_leads": open_leads_preview,
+                "open_revise_leads_count": open_revise_leads,
                 "sealed_nodes_count": sealed_cnt,
                 "protection_waves_left": prot,
                 "is_initial_unsealed_protected": is_initial_unsealed,
@@ -471,7 +501,11 @@ def build_wave_hard_ledger(conn: sqlite3.Connection, question_id: str) -> dict[s
             },
         },
         "original_completion_card": {
-            "goal_and_completion_md": str(p0["goal_and_completion_md"] or "") if p0 else "",
+            **(lambda _c: {
+                "question_goal_md": _c["question_goal_md"],
+                "goal_and_completion_md": _c["question_goal_md"],
+                "latest_ruling_summary_md": _c["latest_ruling_summary_md"],
+            })(load_subproblem_constitution(conn, qid, max_goal_chars=2400, max_ruling_chars=1800)),
             "active_spec_revision": active_rev,
             "verified_core_l3_count": len(core_l3_rows),
             "open_load_bearing_gaps_count": len(open_gaps),
@@ -676,6 +710,99 @@ def _collect_sealed_conference_participants(conn: sqlite3.Connection, question_i
             }
         )
     return participants
+
+
+def refresh_conference_live_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    conference_id: str,
+) -> dict[str, Any]:
+    """每推进一新轮或主席控场前实时刷新研讨会看板快照（最新 L3/L2/在审队列/前沿池与代表徽章），根治会中快照陈旧。"""
+    conf = conn.execute("SELECT * FROM wave_conferences WHERE conference_id = ?", (str(conference_id),)).fetchone()
+    if conf is None:
+        raise FailClosedError(ERR_NOT_FOUND, f"脉冲研讨会 {conference_id!r} 不存在")
+    qid = str(conf["question_id"])
+    now = utc_now_iso()
+    hard_ledger = build_wave_hard_ledger(conn, qid)
+
+    core_l3_rows = conn.execute(
+        """
+        SELECT entry_id, author_node_id, author_family_id
+        FROM internal_research_ledger
+        WHERE question_id = ? AND ledger_type = 'L3_VERIFIED' AND is_active = 1
+          AND COALESCE(entry_tier, 'CORE') = 'CORE'
+          AND COALESCE(superseded_by_entry_id, '') = ''
+        ORDER BY created_at ASC, entry_id ASC
+        """,
+        (qid,),
+    ).fetchall()
+
+    participants = _loads_list(conf["participant_nodes_json"])
+    l3_by_node: dict[str, list[str]] = {}
+    for row in core_l3_rows:
+        anid = str(row["author_node_id"] or "").strip()
+        if anid:
+            l3_by_node.setdefault(anid, []).append(str(row["entry_id"] or ""))
+    for p in participants:
+        if not isinstance(p, dict) or not p.get("node_id"):
+            continue
+        nid = str(p["node_id"])
+        nrow = conn.execute("SELECT tree_verified, verified_review_id FROM lineage_nodes WHERE node_id = ?", (nid,)).fetchone()
+        if nrow is not None:
+            p["tree_verified"] = bool(int(nrow["tree_verified"] or 0))
+            p["verified_review_id"] = nrow["verified_review_id"]
+        p["core_l3_ids"] = l3_by_node.get(nid, [])
+
+    agenda_obj = json.loads(conf["agenda_json"] or "{}")
+    if not isinstance(agenda_obj, dict):
+        agenda_obj = {}
+    card3 = (hard_ledger.get("three_cards") or {}).get("card3_convergence_maturity_summary") or {}
+    fam_matrix = list(hard_ledger.get("family_tree_matrix") or [])
+    in_flight_revise = int(
+        conn.execute(
+            "SELECT COUNT(*) AS c FROM lineage_nodes WHERE question_id = ? AND is_revise_leaf = 1 AND node_status IN ('EXPLORING', 'ACTIVE_REVISING')",
+            (qid,),
+        ).fetchone()["c"]
+        or 0
+    )
+    live_summary = {
+        "refreshed_at": now,
+        "core_l3_count": len(core_l3_rows),
+        "core_l3_ids": [str(x["entry_id"] or "") for x in core_l3_rows[:16]],
+        "l2_count": int(hard_ledger.get("refuted_l2_count") or 0),
+        "in_flight_stage2_core": int(card3.get("in_flight_core_pipeline_count") or 0),
+        "in_flight_revise_shovels": in_flight_revise,
+        "families": [
+            {
+                "family_id": str(f.get("family_id") or ""),
+                "slot_quota": int(f.get("slot_quota") or 0),
+                "core_l3_count": int(f.get("core_l3_count") or 0),
+                "open_frontier_leads_count": int(f.get("open_frontier_leads_count") or 0),
+                "open_revise_leads_count": int(f.get("open_revise_leads_count") or 0),
+            }
+            for f in fam_matrix
+        ],
+    }
+    agenda_obj["live_snapshot_at"] = now
+    agenda_obj["live_summary"] = live_summary
+    sat_sig = (hard_ledger.get("increment_and_saturation_signals") or {}).get("saturation_signal")
+    if sat_sig:
+        agenda_obj["saturation_signal"] = sat_sig
+
+    with rw_immediate_tx(conn):
+        conn.execute(
+            "UPDATE wave_conferences SET participant_nodes_json = ?, agenda_json = ? WHERE conference_id = ?",
+            (json.dumps(participants, ensure_ascii=False), json.dumps(agenda_obj, ensure_ascii=False), str(conference_id)),
+        )
+    return {
+        "conference_id": str(conference_id),
+        "question_id": qid,
+        "refreshed_at": now,
+        "agenda": agenda_obj,
+        "human_agenda_md": str(conf["human_agenda_md"] or "").strip(),
+        "live_summary": live_summary,
+        "participants_count": len(participants),
+    }
 
 
 from .wave_board_reader import (  # noqa: E402, F401

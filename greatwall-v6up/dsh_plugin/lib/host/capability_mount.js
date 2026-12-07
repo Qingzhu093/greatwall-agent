@@ -18,6 +18,7 @@ export function mountCapabilitiesOnAgentSession(
   agent,
   {
     role,
+    promptKey = '',
     nodeId = '',
     reviewId = '',
     conferenceId = '',
@@ -34,6 +35,7 @@ export function mountCapabilitiesOnAgentSession(
     turnSignals = [],
     onNativeThresholdHit = null,
     sessionEpochId = 1,
+    sessionEffectiveContextWindow = 0,
   },
 ) {
   if (agentCtx && typeof agentCtx === 'object') {
@@ -90,6 +92,9 @@ export function mountCapabilitiesOnAgentSession(
     }),
   )
 
+  const effContextWindow = Number(sessionEffectiveContextWindow || 0) > 0
+    ? Number(sessionEffectiveContextWindow)
+    : hostDeps.effectiveContextWindow
   if (!readonly) {
     cleanupFns.push(
       installFactLogMiddleware(agentCtx, {
@@ -97,7 +102,7 @@ export function mountCapabilitiesOnAgentSession(
       }),
       installLiveClockObservers({
         rootCtx: hostDeps.rootCtx, agentCtx, agent, bridge: hostDeps.bridge, workspaceRoot: hostDeps.workspaceRoot,
-        nodeId, role, contextWindowTokens: hostDeps.effectiveContextWindow, onNativeThresholdHit,
+        nodeId, role, contextWindowTokens: effContextWindow, onNativeThresholdHit,
         contextHolidayPct: hostDeps.contextHolidayPct,
         isReadonlyPhase: () => hostDeps.isSessionReadonly(sessionKey),
         getReadonlyPhase: () => hostDeps.getSessionReadonlyPhase?.(sessionKey),
@@ -105,10 +110,10 @@ export function mountCapabilitiesOnAgentSession(
     )
   }
 
-  const rolePromptText = hostDeps.rolePrompts?.[role] || `# Role: ${role}`
+  const rolePromptText = (promptKey && hostDeps.rolePrompts?.[promptKey]) || hostDeps.rolePrompts?.[role] || `# Role: ${role}`
   cleanupFns.push(
     agentCtx.systemPrompt.section({
-      name: `greatwall:contract:${role}`,
+      name: `greatwall:contract:${promptKey || role}`,
       order: 10,
       text: rolePromptText,
       interpolate: false,
@@ -183,7 +188,7 @@ export function mountCapabilitiesOnAgentSession(
       nodeId,
       reviewId,
       conferenceId,
-      contextWindowTokens: hostDeps.effectiveContextWindow,
+      contextWindowTokens: effContextWindow,
       onHolidayCompleted: () => {
         if (hostDeps.getSessionReadonlyPhase?.(sessionKey) === 'HOLIDAY_52') hostDeps.setSessionReadonly(sessionKey, false)
       },

@@ -469,7 +469,6 @@ def tool_submit_stage1_triage_decision(
 
 from .tools_verifier_stage2 import (  # noqa: F401, E402
     tool_get_blind_verify_sandbox,
-    tool_propose_salvaged_lemma,
     tool_submit_stage2_verify_verdict,
 )
 from .tools_verifier_merge import _stage3_final_audit  # noqa: F401, E402

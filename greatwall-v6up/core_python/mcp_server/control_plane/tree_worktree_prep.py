@@ -10,6 +10,7 @@ import sqlite3
 import stat
 from pathlib import Path
 
+from .local_git_ops import init_local_worktree_git
 from .subproblem_locks import get_subproblem_active_spec_revision
 from .workspace_sync import (
     copy_tree_clean,
@@ -130,13 +131,17 @@ def _prepare_revision_task_bundle(
     target_review_id: str,
     wt_dir: Path,
     anchor_node: sqlite3.Row | None = None,
+    revision_mode: str = "FIX",
 ) -> None:
-    """`REVISE_MANUSCRIPT` 专属装配：首次退修恢复母稿快照；中断接盘续修优先继承前任杂务已改一半的代码与正文，并生成 `REVISION_TASK.md`。"""
+    """`REVISE_MANUSCRIPT` 专属装配：首次退修恢复母稿快照；中断接盘续修优先继承前任退修已改一半的代码与正文，并按 FIX/SALVAGE 生成 `REVISION_TASK.md`。"""
     rrow = conn.execute("SELECT * FROM review_queue WHERE review_id = ?", (target_review_id,)).fetchone()
     if rrow is None:
         return
+    mode_u = str(revision_mode or "FIX").strip().upper()
+    if mode_u not in ("FIX", "SALVAGE"):
+        mode_u = "FIX"
 
-    # 暗雷 1 修复：若为中断接盘续修（anchor_node 不是原始母稿源节点），严禁用旧母稿快照覆写前任杂务已修改的工作树！
+    # 暗雷 1 修复：若为中断接盘续修（anchor_node 不是原始母稿源节点），严禁用旧母稿快照覆写前任退修已修改的工作树！
     is_resuming_interrupted = (
         anchor_node is not None and str(anchor_node["node_id"] or "") != str(rrow["source_node_id"] or "")
     )
@@ -159,32 +164,40 @@ def _prepare_revision_task_bundle(
     except Exception:
         rev_reqs = []
 
-    # 暗雷 2 修复：新架构中红队验真账本位于 stage2_ledger_json（兼容旧库回退 stage1_ledger_json），并同步附上 Stage 1 锁定的 claims_to_verify
     claims_md = ""
+    claim_ids_seq: list[str] = []
     try:
         s1_obj = json.loads(rrow["stage1_ledger_json"] or "{}")
         if isinstance(s1_obj, dict) and isinstance(s1_obj.get("claims_to_verify"), list):
             c_lines = []
             for idx, c in enumerate(s1_obj["claims_to_verify"], 1):
                 if isinstance(c, dict) and str(c.get("statement_md") or "").strip():
-                    c_lines.append(f"- **{c.get('claim_id') or f'C{idx}'}**: {c['statement_md']}")
+                    cid = str(c.get("claim_id") or f"C{idx}").strip()
+                    claim_ids_seq.append(cid)
+                    c_lines.append(f"- **{cid}**: {c['statement_md']}")
             claims_md = "\n".join(c_lines)
     except Exception:
         claims_md = ""
 
     ledger_md = ""
     reviewer_comment_md = ""
+    salvage_target_md = str(rrow["salvage_target_md"] or "").strip() if "salvage_target_md" in rrow.keys() else ""
     try:
         raw_s2 = (rrow["stage2_ledger_json"] if "stage2_ledger_json" in rrow.keys() else None) or rrow["stage1_ledger_json"] or "{}"
         l_obj = json.loads(raw_s2)
         if isinstance(l_obj, dict):
             reviewer_comment_md = str(l_obj.get("reviewer_comment_md") or "").strip()
+            if not salvage_target_md:
+                salvage_target_md = str(l_obj.get("salvage_target_md") or "").strip()
             items = l_obj.get("ledger_items") or []
             lines = []
-            for it in items[:10]:
+            for idx, it in enumerate(items[:10]):
                 if isinstance(it, dict):
                     mark = "✅" if it.get("is_verified") else "❌"
-                    lines.append(f"  - {mark} {it.get('claim', '')}: {it.get('sandbox_check_cmd_or_note') or it.get('evidence_location_and_quote') or ''}")
+                    cid = str(it.get("claim_id") or (claim_ids_seq[idx] if idx < len(claim_ids_seq) else f"C{idx + 1}")).strip()
+                    lines.append(
+                        f"  - {mark} [{cid}] {it.get('claim', '')}: {it.get('sandbox_check_cmd_or_note') or it.get('evidence_location_and_quote') or ''}"
+                    )
             ledger_md = "\n".join(lines)
     except Exception:
         ledger_md = ""
@@ -194,21 +207,34 @@ def _prepare_revision_task_bundle(
     req_bullets = "\n".join(f"{i}. {req}" for i, req in enumerate(rev_reqs, 1)) or "（请对照下方红队验真账本消除核心硬伤）"
     dir_hint = str(rrow["manuscript_dir_rel_path"] or "").strip() or "papers/<slug>"
     resume_note = (
-        f"- **续修接盘提示**：本工作树已继承前任中断杂务节点 `{anchor_node['node_id']}` 的在研代码与正文修改，请先核查现有进度再补齐剩余硬伤。\n"
+        f"- **续修接盘提示**：本工作树已继承前任中断退修节点 `{anchor_node['node_id']}` 的在研代码与正文修改，请先核查现有进度再补齐剩余内容。\n"
         if is_resuming_interrupted and anchor_node is not None
         else ""
     )
-    task_md = (
-        f"# 异步盲审退修任务单 (`{target_review_id}`)\n\n"
-        f"- **原稿标题**：{rrow['manuscript_title']}\n"
-        f"- **原稿目录**：`{dir_hint}`\n"
-        f"{resume_note}"
-        f"- **重投契约**：请严格围绕原锁定待验主张补齐下方 1–3 条核心硬伤（严禁偷换为无关新命题），自测通过后直接总结修改清单并结束回合，由伴随通过 `manuscript_submissions` 传入 `revises_review_id='{target_review_id}'` 直通 Stage 2 重投。\n\n"
-        + (f"## 原锁定核心待验主张 (claims_to_verify)\n{claims_md}\n\n" if claims_md else "")
-        + f"## 红队硬伤修改要求 (1–3 条)\n{req_bullets}\n\n"
-        + (f"## Stage 2 审稿人总评与详细批注\n{reviewer_comment_md}\n\n" if reviewer_comment_md else "")
-        + f"## Stage 2 红队验真账本摘要\n{ledger_md or '（无附加账本明细）'}\n"
-    )
+    if mode_u == "SALVAGE":
+        task_md = (
+            f"# 沉船局部成果打捞任务单 (`{target_review_id}` · 模式 `SALVAGE` · 限 1 轮)\n\n"
+            f"- **原被证伪母稿标题**：{rrow['manuscript_title']}\n"
+            f"- **原母稿参考目录**：`{dir_hint}`\n"
+            f"{resume_note}"
+            f"- **打捞契约**：原稿主命题已被 Stage 2 红队证伪并记入 `[L2]` 反例架。请彻底剥离已被证伪的主命题，针对下方审稿人指出的可打捞局部成果，新建独立干净目录 `papers/<new_slug>/` 重写完全自包含的新短稿并独立验证；完成后直接总结并结束回合，由伴随作为独立新稿送审（内核将自动绑定 `salvaged_from_review_id='{target_review_id}'` 并重走 Stage 1 定档）。若复查后确认无法独立成立，请如实写明原因直接放弃（不会重复记 L2）。\n\n"
+            f"## 审稿人指出的可独立打捞目标 (`salvage_target_md`)\n{salvage_target_md or '（请参见下方审稿人总评）'}\n\n"
+            + (f"## 原稿待验主张对照 (claims_to_verify)\n{claims_md}\n\n" if claims_md else "")
+            + (f"## Stage 2 审稿人总评与证伪边界\n{reviewer_comment_md}\n\n" if reviewer_comment_md else "")
+            + f"## Stage 2 红队验真账本摘要\n{ledger_md or '（无附加账本明细）'}\n"
+        )
+    else:
+        task_md = (
+            f"# 异步盲审退修任务单 (`{target_review_id}` · 模式 `FIX`)\n\n"
+            f"- **原稿标题**：{rrow['manuscript_title']}\n"
+            f"- **原稿目录**：`{dir_hint}`\n"
+            f"{resume_note}"
+            f"- **重投契约**：请严格围绕原锁定待验主张补齐下方 1–3 条核心硬伤（严禁偷换为无关新命题），改完后通读全文并核对 `git diff`，自测通过后直接总结修改清单并结束回合，由伴随通过 `manuscript_submissions` 传入 `revises_review_id='{target_review_id}'` 直通 Stage 2 重投。\n\n"
+            + (f"## 原锁定核心待验主张 (claims_to_verify)\n{claims_md}\n\n" if claims_md else "")
+            + f"## 红队硬伤修改要求 (1–3 条)\n{req_bullets}\n\n"
+            + (f"## Stage 2 审稿人总评与详细批注\n{reviewer_comment_md}\n\n" if reviewer_comment_md else "")
+            + f"## Stage 2 红队验真账本摘要\n{ledger_md or '（无附加账本明细）'}\n"
+        )
     (wt_dir / "REVISION_TASK.md").write_text(task_md, encoding="utf-8")
 
 
@@ -226,6 +252,7 @@ def prepare_node_worktree(
     lead_kind: str = "EXTEND",
     clean_slate: bool = False,
     target_review_id: str | None = None,
+    revision_mode: str = "FIX",
 ) -> Path:
     """v0.4.3-alpha.3 极简工作树装配：
     1. 常规 5 类探索节点（初代 / 顺延 / 回溯 / 同树交融 / 跨树合体）一律从干净空白工作台起步（仅同步只读 inputs/ 与仪器手册），
@@ -239,7 +266,13 @@ def prepare_node_worktree(
 
     kind_u = str(lead_kind or "EXTEND").strip().upper()
     if kind_u == "REVISE_MANUSCRIPT" and target_review_id:
-        _prepare_revision_task_bundle(conn, target_review_id=str(target_review_id), wt_dir=wt_dir, anchor_node=anchor_node)
+        _prepare_revision_task_bundle(
+            conn,
+            target_review_id=str(target_review_id),
+            wt_dir=wt_dir,
+            anchor_node=anchor_node,
+            revision_mode=revision_mode,
+        )
         write_published_markers_to_worktree(conn, str(family_row["family_id"]), wt_dir)
 
     p0 = conn.execute("SELECT shared_inputs_json FROM parse0_contract WHERE contract_id = 'active'").fetchone()
@@ -253,4 +286,64 @@ def prepare_node_worktree(
         inputs_dir.mkdir(parents=True, exist_ok=True)
         (inputs_dir / "human_seed_blueprint.md").write_text(blueprint_md.strip(), encoding="utf-8")
 
+    # 路线 B 黄金轻 Git：单节点工作树内本地 git init + base commit（绝对无 remote、零裸库锁竞争）
+    init_local_worktree_git(wt_dir, base_message="base")
     return wt_dir
+
+
+def resolve_revise_leaf_lineage(
+    conn: sqlite3.Connection,
+    *,
+    node_id: str,
+    anchor_id: str | None,
+    anchor_row: sqlite3.Row | None,
+    target_rev_id: str,
+    target_rev_row: sqlite3.Row | None,
+    lead_rev_mode: str,
+    default_gen: int,
+) -> tuple[str, int, int]:
+    """解析退修叶的 `(origin_research_node_id, inherited_generation, revision_round)`，严守不污染正线代数。"""
+    orig_cand = ""
+    if target_rev_row is not None and "origin_research_node_id" in target_rev_row.keys():
+        orig_cand = str(target_rev_row["origin_research_node_id"] or "").strip()
+    if not orig_cand and anchor_row is not None:
+        orig_cand = (
+            str(anchor_row["origin_research_node_id"] or "").strip()
+            if "origin_research_node_id" in anchor_row.keys()
+            else ""
+        ) or str(anchor_row["node_id"])
+    if not orig_cand and target_rev_row is not None:
+        orig_cand = str(target_rev_row["source_node_id"] or "").strip()
+    origin_nid = orig_cand or anchor_id or node_id
+
+    orig_node_row = conn.execute("SELECT generation FROM lineage_nodes WHERE node_id = ?", (origin_nid,)).fetchone()
+    if orig_node_row is not None:
+        eff_gen = int(orig_node_row["generation"] or 1)
+    elif anchor_row is not None:
+        eff_gen = int(anchor_row["generation"] or 1)
+    else:
+        eff_gen = default_gen
+
+    if lead_rev_mode == "SALVAGE":
+        rev_round = 1
+    elif (
+        anchor_row is not None
+        and int(anchor_row["is_revise_leaf"] or 0) == 1
+        and str(anchor_row["node_id"]) != str(target_rev_row["source_node_id"] if target_rev_row else "")
+    ):
+        rev_round = max(1, int(anchor_row["revision_round"] or 1) if "revision_round" in anchor_row.keys() else 1)
+    elif target_rev_row is not None:
+        lkey = str(target_rev_row["manuscript_lineage_key"] or target_rev_id)
+        rev_round = max(
+            1,
+            int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM review_queue WHERE manuscript_lineage_key = ? AND review_status = 'CLOSED_REVISE'",
+                    (lkey,),
+                ).fetchone()["c"]
+                or 1
+            ),
+        )
+    else:
+        rev_round = 1
+    return origin_nid, eff_gen, rev_round

@@ -1,6 +1,6 @@
 # GreatWall Agent 后勤与谱系工程架构与运行机制详述白皮书（Logistics & Lineage Engineering）
 
-> **适用版本**：GreatWall Agent `v0.4.3-alpha.5`  
+> **适用版本**：GreatWall Agent `v0.4.3-alpha.7`  
 > **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，完整详述 GreatWall Agent 的**后勤与谱系工程（Logistics & Lineage Engineering）**。如果说图书馆与研讨会是全院的“学术共同体广场”，那么后勤与谱系工程就是每一条学派路线赖以运转的“研究实验室与代际传承引擎”。阅读本文后，你可以完整复述：学派谱系树（DAG）如何与动态并发槽位解耦、类 GitHub 节点微仓库与 `pull_lineage` 四模式如何替代传统八股交班、统一空白工作台与伴随自主 Push/PRE_SPAWN Clone 对称交融模型如何运作、主线/预备队探索节点如何按 `0% → 37% → 62% → 85%` 匀称节律协同、前沿排班的四档品味标尺与开放悬赏备忘池如何流转、盲审退修任务（`REVISE_MANUSCRIPT`）为何被精确隔离为纯叶子而不束缚总预备队槽位，以及五档跨树信息隔离真值表。  
 > **阅读说明**：本文以 **`v0.4.3` 完整系统设计规范**为主线撰写，所有机制、状态流转与源码锚点均经查证，并在第 9 章列出下一阶段代码重构的精确对齐清单。
 
@@ -76,7 +76,8 @@
 | **`readme_md`** | `300–3,000` 字 / 熔断 `12,000` 字 | `lineage_companion`（`HANDOFF_SEAL`） | 自然学术散文笔记：研究动机、核心推导/实测、带精确前提的失效边界与正式 `[Obs-###]` |
 | **`headline_summary`** | 内核自动派生（`<= 240` 字） | Python 内核（由 `about_md` 回填） | 关键成果徽章短语（如 `[📌 双侧分辨率窗定理]`），无需伴随重复填报 |
 | **`packages_json`** | 自动扫描 JSON 数组（源码优先排序） | Python 内核自动生成 | 自动清点本节点微仓库真实入库的资产清单（源码/论文/配置优先于纯数据/日志） |
-| **`tree_verified` / `verifier_receipt_md` / `verified_review_id`** | 异步回写列（封存锁豁免） | `library_verifier`（Stage 2） | 常规有效稿件获颁 `VERIFIED_IN_TREE` 时原子回写 `[✅ Tree-Verified]` 荣誉徽章与审稿回执 |
+| **`tree_verified` / `verifier_receipt_md` / `verified_review_id`** | 异步回写列（封存锁豁免） | `library_verifier`（Stage 2） | 常规有效稿件获颁 `VERIFIED_IN_TREE` 时原子回写 `[✅ Tree-Verified]` 徽章与回执至源正线节点 `origin_research_node_id`；单节点多稿审稿回执经 `review_queue.origin_research_node_id` 全量聚合不覆盖 |
+| **`origin_research_node_id` / `revision_round` / `revision_mode`** | 退修轨双列解耦（不递增 `generation`） | 内核派生退修叶时固化 | `parent_node_id` 在退修叶上专指代码物理承接源（第 2 轮接第 1 轮代码），`origin_research_node_id` 永久指回最初正线科研源节点，确保 `CORE L3` 与 `Tree-Verified` 金章源头归属正线节点 |
 
 > **封存不可变锁的精确豁免**：节点一旦封存（`briefing_sealed_at IS NOT NULL`），数据库触发器 `trg_nodes_lock_sealed_handoff` 永久锁死 `about_md / topics_json / readme_md / explorer_summary_md / headline_summary / bound_obs_ids_json / candidate_rel_path`，**同时显式豁免 `tree_verified / verifier_receipt_md / verified_review_id`**，确保异步盲审结束后能够零报错回写树内验真徽章。
 
@@ -84,8 +85,9 @@
 
 探索者、伴随导师与研讨会主席统一通过 [`pull_lineage`](../../greatwall-v6up/core_python/mcp_server/control_plane/lineage_repo_view.py) 读取谱系（普通分支探索期 `0%–85%` 物理禁止跨树 `pull_lineage`，跨学派知识复用走中央图书馆公开 `CORE L3` 胶囊与专题综述；跨树合体树全代特许传入双亲 `family_id`；进入研讨会后，`conference_chair` 与已封存参会态 `lineage_companion` 在各自只读工作区内统一享有全院跨树只读 `pull_lineage` 与本地 Clone）：
 
-1. **`mode="tree"`（`< 10 KB` 类 GitHub 缩进式多叉演化树图与三池窗口）**：
-   - Python 实时将整棵学派树编译为紧凑 Markdown 仓库主页：顶部呈现不可变 `mechanism_signature`、`orthogonal_contrast` 与 `latest_tree_mandate_md` 战略聚焦，下方按父子缩进展示各代节点及其客观硬徽章（`[🏆 CORE L3-###]`、`[✅ Tree-Verified]`、`[📌 headline]`、`[❌ Scoped-Failure]`、`[🚧 EXPLORING]`）、`#topics`、一句话 `About` 与可检出 `Packages`，并完整列出**该树 `OPEN` 待挖前沿工单池（最多 20 条，含 `lead_id / lead_kind / priority / anchor_node_id / goal`）**与**该树当前待决的 `UNTESTED` 夜科学假说**；
+1. **`mode="tree"`（`< 10 KB` 类 GitHub 缩进式多叉演化树图、主线前沿池与独立退修轨）**：
+   - Python 实时将整棵学派树编译为紧凑 Markdown 仓库主页：顶部呈现不可变 `mechanism_signature`、`orthogonal_contrast` 与 `latest_tree_mandate_md` 战略聚焦，下方 `## 多叉演化树图` **物理过滤 `is_revise_leaf = 0`（仅展示正线科研演化树）**，各代节点直接挂其真实归属徽章（`[🏆 CORE L3-###]`、`[✅ Tree-Verified]`、`[📌 headline]`、`[❌ Scoped-Failure]`、`[🚧 EXPLORING]`）、`#topics`、一句话 `About` 与可检出 `Packages`；
+   - `## 待挖前沿池` 仅列主线 `OPEN` 工单（排除 `REVISE_MANUSCRIPT`，最多 20 条）；下方单列 **`## 稿件退修轨 (Revision Track)`** 展示退修队列与退修叶状态，以及该树待决 `UNTESTED` 夜科学假说；**在 `< 10 KB` 预算下优先折叠远祖历史行，硬保障全部 `OPEN` 工单 `lead_id` 与待决夜科学假说永不被尾部截断**；
    - 每次节点交班 `push` 或研讨会清池时自动随表刷新，无需大模型手工维护，即使演化至 20–30 节点依然清晰无截断。
 2. **`mode="readme"`（单节点微仓库干净主页）**：
    - 投影指定 `target_node_id` 的完整 `about_md`、`topics`、`readme_md`、关联 `lineage_dead_ends`、正式 `[Obs-###]` 记录、盲审 `verifier_receipt_md` 与 `packages` 清单，**100% 物理剥离数据库运维脏列**。
@@ -110,7 +112,9 @@
 | **5. 跨树对称合体** (`SYNTHESIS_MERGE`) | 洁净空白工作台 + 只读 `inputs/` | **全新中立伴随**享有 `TIER_2_SYN`，平等读双亲两棵树并 `checkout` 双亲核心微仓库（及按需 `get_library_entry` 预拉双亲 `CORE L3`）；**全生命周期（`Gen 1, Gen 2+`）永久继承 `SYNTHESIS` 血统不断奶**，支持借槽归还 | 双亲副本平等可写，全代持续保留双亲溯源与 `CORE L3` 权限 |
 | **6. 盲审退修任务** (`REVISE_MANUSCRIPT`) | **唯一由内核直接还原的轻快特例**：完整原样拷贝原送审冻结快照（可写）+ 生成含 `claims_to_verify / revision_requests / reviewer_comment_md` 的 `REVISION_TASK.md`，并在 `init_spawn_guidance` 中附学派 `latest_tree_mandate_md` 精炼摘录 | 跳过 `PRE_SPAWN / 37% / 62%`（仅修完后拉起极简收尾伴随核对重投，UI 标为「退修极简收尾」） | 精准外科手术消解 1–3 条硬伤后即自然收口重投 |
 
-> **写锁外单次自主 `Push` 快照**：节点 85% 交班封存时，本代伴随导师先用只读 `glob / read` 盘点工作树，自主通过 `curated_packages` 指定本节点要 `Push` 入库的文件/目录清单（本次送审论文与 `candidate_rel_path` 自动并入）；内核在 `_SINGLE_WRITER_LOCK` **写锁之外**一次性拷贝铸造不可变微仓库 `snapshots/<node_id>/` 并落盘唯一 `README.md`，仅保留纯物理防爆优雅省略（超 `32 MB / 128 文件` 自动跳过超大纯数据/日志并写 `OMITTED_LARGE_DATA.md`），绝不用人类先验教条卡伴随的脖子。
+> **本地轻 Git 工作台（路线 B+）× 写锁外单次自主 `Push` 快照 × Post-Seal GC**：
+> 1. **单节点本地轻 `git init` 与防污染 `.gitignore`（零中央裸库、零 `origin`）**：工作树开局装配完毕后，若本机存在 `git`，内核仅在该节点自己的 `worktrees/<node_id>/` 内初始化本地 Git 仓库（`.gitignore` 默认屏蔽 `inputs / tools / .greatwall_* / __pycache__ / runs`，彻底阻止 `git add -A` 把仪器科脚本反复打进 `.git`）并提交初始基线 Commit，**绝不配置任何 `remote`**；只读公共输入与公共仪器统一收口 `inputs/`（取消 `tools/shared_probes/` 双份重复拷贝），同卷优先使用硬链接 `os.link` 极大节省磁盘空间；
+> 2. **跨路径指纹去噪清单、跨父代目录级 Diff 与 Post-Seal GC**：`worktree_inventory` 对比父节点快照 SHA-256（支持跨路径识别标注 `UNCHANGED_COPY_OF:<parent_rel>`，叠加本地 `git status` 标注 `[NEW] / [MODIFIED] / [UNCHANGED]`）；85% 交班封存时，伴随自主核定 `curated_packages`（解除 `MEASURED` 强绑官方 `Obs` 与脱节 `artifact_dirty_since_last_obs` 硬锁），内核在写锁外一次性铸造不可变快照 `snapshots/<node_id>/`、计算跨父代目录级 Diff，并在快照校验落盘后自动执行 `cleanup_worktree_post_seal` 清理工作树临时垃圾，稳健遏制磁盘膨胀。
 
 ---
 
@@ -159,15 +163,16 @@ sequenceDiagram
 
 - **有效窗口锚定 `360,000` tokens**（`W = min(360000, 模型物理窗口)`）：避免超长会话注意力腐化；
 - **开局 `0%` 单题完整注入与学派承诺期守夜**：直接读取 `subproblem_runtime_state.question_goal_md` 完整单子题定义，绝不对多题总契约做截断腰斩；初代（`Gen 1`）或本树尚未真正实现并实测过其核心正交范式（`orthogonal_contrast`）前，伴随导师在 `PRE_SPAWN` 必须护航探索者直面本学派核心机制构造最小原型，严禁命其先绕去做他派基线；
-- **`37%` 外部专家双镜头反思（移植并扩展自 *The Station*）**：
-  - 不设 `evalCount >= 1` 限制，纯数学理论推导节点同样准时在 `37%` 获得问诊与全馆解锁；
-  - 由内核 RNG 从 [`meta_reflection_categories.yaml`](../../greatwall-v6up/core_python/prompts/meta_reflection_categories.yaml) 的 **11 大通用科学品味维度（`S01–S11`）** 中随机抽取 2 个不同维度（涵盖：深度理解 vs 短视刷分、知识结晶、反过度声称、原题因果距离与长程瓶颈、逃离局部吸引子与元工程内卷、挑战共享假设、定力与换向平衡、认识论诚实、独特学术品味、**`S10` 主目标杠杆 vs 局部洁癖与机会成本**，以及 **`S11` 范式忠实度与高风险结构跃迁**），并同步附带 `< 4 KB` 分层清单 `worktree_inventory` 防盲扫、`REFLECT_37` 回执中显式注入本树不可变立树基因做「学派范式忠实度体检」（若探索者刚开局就滑离本树 `orthogonal_contrast` 去复刻他派基线，37% 当场纠偏），严禁伴随自己挑软柿子题或跳过问答直接解锁；第 2 拍完整透传探索者真实答辩（上限对齐 `4,000` 字，彻底废除 `480` 字截断）；同时摒弃伴随硬塞推荐清单的 `recommended_entry_ids` 设计，解锁后由探索者自主调 `get_library_overview` 按轻索引选读；
+- **`37%` 博导元反思与配对时间线把脉（借鉴 *The Station*）**：
+  - 不设 `evalCount >= 1` 限制，纯数学理论推导节点同样准时在 `37%` 获得反思与全馆解锁；
+  - 宿主升级 `blackbox_projection.js`，将探索者 **`0% → 37%` 全程动作压缩为 `<= 12 KB` 紧凑配对时间线**（每步保留精简思考意图 `<= 220` 字 + 工具动作 + 实测结果配对）直接随 37% 首轮 `User Message` 任务书推给伴随（保住伴随固定精简顶部 System Prompt 的 95%+ KV Cache）；
+  - 内核 RNG 从完整深度还原版 [`meta_reflection_categories.yaml`](../../greatwall-v6up/core_python/prompts/meta_reflection_categories.yaml) 的 11 大博导反思维度（`S01–S11`，单次仅随机抽 2 维入窗约 `3 KB`，既厚实又不撑上下文）中抽取 2 个不同维度，伴随以**温和但直击本质的博导视角**（废除冷酷审稿人错位人设与 `450` 字限制）与探索者开展 **1–2 轮**（最多 3 轮硬顶、单轮倡导 `<= 1,500` 字）自然苏格拉底对话，同步核对立树正交基因防止未试先逃，解锁全馆 `TIER_2`；
   - 解锁全馆后秉持 **「校准而非跟风（Calibration, Not Herding）」**：先扫轻索引，再显式 `get_library_entry` 将目标条目独立拷贝（本地可写）进 `.greatwall_library/<ID>/` 用原生 `read / grep / import` 按需取用与本地实验改造，同时坚守本学派核心正交视角。
-- **`62%` 夜科学漫游（Night Science）与收尾轻触对拍**：精准落在 `37%` 与 `85%` 的黄金中点，短暂停码 2 回合做跨领域类比联想（`submit_holiday_bet` 仅在此窗口由宿主动态挂载，杜绝 `0%–62%` 提前撞墙）；**保持 2 回合只读思考纯净不插队**，仅在夜科学结束、恢复写码权限后的首条续推提示中轻提按需扫一次 `get_library_overview` 对拍最新综述/异树边界；若在 `62%–85%` 内来不及完成实验验证的大构想，允许免罚标为 `UNTESTED` 汇入研讨会未测种子池；
-- **`85%` 清醒收官（`HANDOFF_SEAL` · 相位豁免 + 类 `git status` 盘点）**：
-  - 废除精确小数催命横幅（防止探索者在 `84.x%` 干等空转），改用**粗粒度研究节律相位横幅 + `state_snapshot.clock_band`**；并设临近交班带安全阀（`continueAliveAgent` 实时同步并透出 `pressurePct` 零滞后，仅当水位 $\ge 82\%$ 且探索者连续 2 轮零工具纯文本输出时和平切入遗嘱回合，0%–81% 深耕纪律不松动）；
-  - **只读相位物理豁免时钟看门狗**：进入只读 `REFLECT_37 / HOLIDAY_52 / HANDOFF_SEAL` 后，实时时钟钩子严禁发 `cancel` 中断当前只读回合；且 `continueAliveAgent` 严格仅从本轮新增消息切片提取遗嘱（空回复干净补发 1 次，绝不捞上一轮文本冒充遗嘱）；
-  - 探索者提交**四栏强类型科研遗嘱**后，伴随在 `get_companion_context(HANDOFF_SEAL)` 中直接拿到内置的类 `git status` 分层清洁清单 **`worktree_inventory`**（含 `< 4 KB` 总 UTF-8 字节预算逐级降级折叠护栏，自动折叠 `inputs / .greatwall_donors / .greatwall_library / __pycache__` 与超 25 文件的大批量运行产物目录如 `runs/`，禁根目录盲调 `glob("**/*")`），自主通过 `curated_packages` 核定入库资产并自动落盘唯一 `README.md`，铸造不可变节点微仓库 `snapshots/<node_id>/`。
+- **`62%` 双拍夜科学脱锚绿洲（Night Science · 24 题全中文题库）**：精准落在 `37%` 与 `85%` 的黄金中点，彻底升级为双拍脱锚绿洲——Turn 1（`HOLIDAY_BUFFER`）切入只读且**物理不挂载 `submit_holiday_bet`**，结合 24 张全中文高密度启发卡（`holiday_prompts.yaml` id 1–24，另附 3 张导师卡 id 25–27）先无功利放空审视主线假设；Turn 2（`HOLIDAY_52`）解锁挂载 `submit_holiday_bet`，凝练可证伪猜想落盘后立即恢复写权，并在恢复写码的首条续推提示中轻提按需扫一次 `get_library_overview` 对拍最新边界；
+- **`85%` 双拍传灯仪式（`HANDOFF_SEAL` · 优先级高于 `holidayDue`）**：
+  - 废除精确小数催命横幅，改用粗粒度相位横幅与 `>= 82%` 实时防空转安全阀；**时序上硬保障 `HANDOFF_SEAL` 优先级高于 `holidayDue`**，杜绝 85% 触顶时被未跑的 62% 夜科学抢跑截胡；
+  - **只读相位物理豁免时钟看门狗**，并分两拍完成传灯——Turn 1（终生自省）引导探索者先切换为导师视角复盘这一代的机理、盲区、未竟 `open` 与夜科学线索；Turn 2（导师落墨）正式写出四栏科研遗嘱（仅取本轮新增消息切片，空回复干净补发 1 次）；
+  - 伴随在 `get_companion_context(HANDOFF_SEAL)` 中拿到 `< 4 KB` 分层清洁清单 `worktree_inventory`（含跨路径 `UNCHANGED_COPY_OF` 去噪），自主核定 `curated_packages` 落盘唯一 `README.md` 与不可变快照 `snapshots/<node_id>/`，随后内核执行 `cleanup_worktree_post_seal` 清理工作树冗余临时文件。
 
 ---
 
@@ -190,26 +195,22 @@ sequenceDiagram
 - 伴随在 `HANDOFF_SEAL` 可通过 `pull_lineage(mode="tree")` 一眼看清本树全部现有 `OPEN` 工单避免重复造单；`proposed_frontier_leads` 彻底废除“每代硬凑高/中/低 3 条”的八股，改为按实填报 **`0..2` 条**：只有一个明确主攻方向就只写 1 条，若本支路确已走完或被实证证伪可直接传 `[]`（内核尊重显式空数组，绝不强塞兜底工单）；
 - 废除 `tree_frontier.py` 原死板 `Top-5` 静态截断，改为随树配额弹性缓冲上限 `max(12, slot_quota * 6)`，将过时/误吹高优旧单的语义淘汰与重排权干净交还研讨会算力区的 `MANAGE_FRONTIER_POOL`！
 
-### 6.2 盲审退修任务（`REVISE_MANUSCRIPT`）纯叶子生命周期与三暗道隔离
+### 6.2 独立稿件退修轨（`REVISE_MANUSCRIPT`）：双模式（修 `FIX` / 捞 `SALVAGE`）纯叶子与三暗道隔离
 
-> **核心边界重申**：**纯叶子限制（Dead-end Leaf）仅绑定在 `lead_kind == 'REVISE_MANUSCRIPT'`（盲审退修任务，建节点时由数据库布尔列 `lineage_nodes.is_revise_leaf = 1` 固化）这一种任务语义上，绝不限制总预备队槽位（`lineage_nodes.is_human_reserve = 1`）！** 全院控制面（Python）与执行面（Node）统一采用**真三桶并发槽位模型**，三类配额均支持在 `Parse 0` 与运行期安排动态调节：
-> - **`normal`（主线研究槽）**：按 `max_concurrent_workers` 分配给活跃学派主线探索；
-> - **`revise_short`（按需退修短槽）**：**不设冗余全局硬上限，严格遵循单树上限运行（`max_revise_per_family`，默认每棵活跃树按需 `+1`）**，既不挤占主线槽，也不会在主线满载时饿死，且在 `SET_TREE_SLOTS` 学派缩槽排空时物理豁免；
-> - **`human_reserve`（总预备队保留槽）**：按 `human_reserve_slots`（默认 `1`）独立记账并持久化 `is_human_reserve = 1`（Python 侧 `count_active_shovels_*` 与 Node 侧 `WorkerSlotAllocator` 双端一致排除，既不抢占主线位也不在缩编时误伤），坐落其上的人类点穴验证或突发加急科研节点依然是一等公民，完全自由演化、分支并带专属身份标签出席研讨会。
+> **核心边界重申**：**纯叶子限制（Dead-end Leaf）仅绑定在 `lead_kind == 'REVISE_MANUSCRIPT'`（盲审退修轨任务，建节点时固化 `is_revise_leaf = 1`、`origin_research_node_id`、`revision_round`、`revision_mode`，不递增 `generation`），绝不限制总预备队槽位（`is_human_reserve = 1`）！** 全院采用 Parse 0 全显式落库的三桶并发槽位模型（`max_concurrent_workers` / `human_reserve_slots` / `max_revise_per_family`）。
 
-对于 `lead_kind == 'REVISE_MANUSCRIPT'` 退修任务，系统为其量身定制了完整、轻快、零污染的**纯叶子生命周期**：
+对于 `lead_kind == 'REVISE_MANUSCRIPT'` 退修轨任务，按 `revision_mode` 清晰分为两类，共用独立退修专员提示词 `reviser.md` 与纯叶子隔离：
 
-1. **轻快启动、完整评语与半场极简收尾伴随**：
-   - 自动恢复原送审冻结快照并生成完整内联 `claims_to_verify`、1–3 条红队硬伤清单与**盲审综合评语 `reviewer_comment_md`** 的 `REVISION_TASK.md`，并在 `init_spawn_guidance` 附该学派最新 `latest_tree_mandate_md` 精炼摘录；
-   - **跳过 `PRE_SPAWN` 导师寄语会话**与 **`37% / 62%` 强推循环**——只要探索者针对硬伤修改完毕、复跑验真并自然结束回合，宿主即直接拉起一次性**退修极简收尾伴随**（核对 `worktree_inventory` 与修订后的 `papers/<slug>/`，调用 `submit_node_handoff` 以 `revises_review_id` 直通 Stage 2 重投，后端物理封死其一切主线写权）；
-2. **三条谱系污染暗道物理封死**：
-   - **暗道 1（禁止派生主线前沿）**：退修节点交班时，内核忽略/拒绝一切新增 `EXTEND / BACKTRACK_BRANCH / INTRA_MERGE` 主线前沿的企图，不触动本树 `tree_frontier_leads` 主队列；
-   - **暗道 2（禁止向主线写阻塞悬赏）**：退修节点不得通过 `WAIT_FOR_LEMMA` 把整棵活跃学派树置为 `BLOCKED`；
-   - **暗道 3（禁止入席脉冲研讨会）**：退修纯叶子节点不计入波次研讨会触发阈值，也永不进入研讨会参会席位列表，绝不让“改稿补丁”混进学术共同体前沿议事桌；
-3. **三种收口分支闭环**：
-   - **正常修完重投**：提交修订稿后自动继承原 `manuscript_lineage_key`，**直通盲审 Stage 2** 凭自动生成的 `INCREMENTAL_DIFF.md` 复核（免重复跑 Stage 1 价值横评），本退修叶子随即自然封存释槽；
-   - **宿主被动中断恢复**：若退修节点在半途遭遇断电、进程崩溃或超时等被动中断，内核允许原路派生续修接盘**至多 1 次**，防无限卡死；
-   - **探索者正常确认无法修复（空手放弃）**：若探索者经实证发现红队指出的硬伤确属根本性无法修补，交班未重投新稿件时，内核优雅收口该退修链并将原审稿单沉淀至 `[L2]`（`UNRESOLVED_OBJECTION`），绝不反复拉起无效退修。
+1. **轻快启动、`claim_id` 精确对照与独立退修专员**：
+   - 自动恢复原送审冻结快照（或前任中断退修工作树）并生成内联 `claims_to_verify`（带 `C1/C2/C3` 逐条对照）、`revision_requests`（或 `salvage_target_md`）与审稿人总评的 `REVISION_TASK.md`，挂载专属轻快 `reviser.md` 系统提示词；
+   - 跳过 `PRE_SPAWN` 与 `37%/62%` 强推循环，修/捞完后由极简收尾伴随核对重投；退修转正入 `CORE L3` 或 `Tree-Verified` 时，数据库源头将金章与 `author_node_id` 归属回 **`origin_research_node_id`（最初正线节点）**，且祖先退修转正后在下代正线 `PRE_SPAWN` 自动透出只读复用提示；
+2. **三条谱系污染暗道与跨轨引用物理封死**：
+   - 退修叶物理不渲染入 `## 多叉演化树图`（单列于 `## 稿件退修轨`），非 `REVISE_MANUSCRIPT` 工单引用 `is_revise_leaf = 1` 节点一律 Fail-Closed 拦截；
+   - 物理封禁派生主线前沿、阻塞整棵树与入席研讨会；
+3. **双模式精确路由与三态收口**：
+   - **模式 A（修 `revision_mode='FIX'` · 源自 `NEEDS_CRITICAL_FIX`）**：`CORE_L3` 最多 2 轮、`TREE_VERIFIED` 最多 1 轮；重投传 `revises_review_id` 继承 `manuscript_lineage_key` **跳过 Stage 1 直通 Stage 2**；主动空手放弃沉 `[L2]` (`UNRESOLVED_OBJECTION`)；
+   - **模式 B（捞 `revision_mode='SALVAGE'` · 源自 `REFUTED` + `salvage_target_md`）**：最多 1 轮（禁二次套娃打捞）；退修专员剥离被击穿主命题重写独立局部引理短稿，重投时内核写入 `salvaged_from_review_id`、新开独立 `manuscript_lineage_key` 并**强制重走 Stage 1 重新定档与提炼新 `claims_to_verify`**；因母稿主命题已写过 `[L2]`，主动空手放弃时优雅收口**严禁重复写 `[L2]`**；
+   - **被动中断续修**：任一模式遭遇进程崩溃或被动中断，均允许继承 `revision_mode` 与 `origin_research_node_id` 原路续修至多 1 次。
 
 ---
 
@@ -261,8 +262,8 @@ sequenceDiagram
 ### 9.2 现行代码基线与 `v0.4.3` 对齐清单
 
 > [!NOTE]
-> **现行 `v0.4.3-alpha.5` 已对齐说明**：
-> 1. **统一弹性字数熔断配置已全量对齐**：`save_spawn_guidance (2400)`、`about_md (600)`、`readme_md (12000)`、`record_reflection_and_unlock_pull (4000)`、`submit_holiday_bet (2000)` 均统一收口至 `core_python/config.json`；
-> 2. **已彻底下线 `pinned_axioms_json` 业务暴露**（保留历史列兼容旧库），全面落实「学派独立性四根承重柱」、伴随 `0..2` 零凑数弹性池与“归档权严守归研讨会/人类、单树挖空仅休耕”机制；
-> 3. **总预备队与 `REVISE_MANUSCRIPT` 退修纯叶子双端彻底对齐**：Python/Node 双侧 `is_human_reserve = 1` 独立记账不挤占主线槽、退修纯叶子豁免缩编误杀并补全 `REVISION_TASK.md` 综合评语与委任状摘录；
-> 4. **夜科学内部阶段枚举名兼容说明**：配置与文档统一使用 `62%`（`context_holiday_pct = 0.62`），Node 内部历史只读阶段枚举字符串暂沿用 `'HOLIDAY_52'` 以保持旧日志向后兼容（实际阈值严格由 `config.json` 驱动）。
+> **现行 `v0.4.3-alpha.7` 已对齐说明**：
+> 1. **高品味提示词重铸与双拍认知节律**：重写 `lineage_companion.md`、`explorer.md` (§6) 与 4 份保 KV Cache 伴随任务书；扩充 `holiday_prompts.yaml` 为 24+3 全中文高密度夜科学题库；落地 62% 双拍脱锚绿洲（`HOLIDAY_BUFFER → HOLIDAY_52`）、85% 双拍传灯仪式（终生自省 → 导师落墨，且 `HANDOFF_SEAL` 优先于 `holidayDue`）以及 37% 反思第四态 `PIVOT_CONSTRUCTIVE_BET`；
+> 2. **Git 路线 B+ 卫生大修与交班松绑**：`.gitignore` 补齐 `tools/` 与 `.greatwall_lineage/`；只读输入/工具统一收口单一 `inputs/` 并优先同卷硬链接；`worktree_inventory` 新增跨路径 `UNCHANGED_COPY_OF` 去噪；封存后自动运行 `cleanup_worktree_post_seal`；解除 `MEASURED` 强绑官方 `Obs` 与脱节 `artifact_dirty_since_last_obs` 硬锁；
+> 3. **正线演化树与退修轨双列解耦 + `pull_lineage(tree)` 永不截断关键池**：`< 10 KB` 预算下硬保底不截断 `OPEN` 主线工单与待决夜科学假说。
+> 4. **夜科学内部阶段枚举名兼容说明**：配置与文档统一使用 `62%`（`context_holiday_pct = 0.62`），Node 内部两拍阶段枚举名为 `'HOLIDAY_BUFFER'` 与 `'HOLIDAY_52'` 以保持旧日志向后兼容。

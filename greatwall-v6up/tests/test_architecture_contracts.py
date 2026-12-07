@@ -80,7 +80,7 @@ class TestArchitectureContracts(unittest.TestCase):
         py_all = sorted({tool for tools in py_snap["role_mcp_tools"].values() for tool in tools})
         py_roles_sorted = {r: sorted(ts) for r, ts in py_snap["role_mcp_tools"].items()}
 
-        self.assertEqual(py_snap["tool_count"], 43)
+        self.assertEqual(py_snap["tool_count"], 42)
         self.assertEqual(node_snap["all_tools"], py_all)
         self.assertEqual(node_snap["all_31_alias"], py_all)
         self.assertEqual(node_snap["roles"], py_roles_sorted)
@@ -117,6 +117,11 @@ class TestArchitectureContracts(unittest.TestCase):
                 [],
                 f"角色提示词 {role}.md 遗漏授权工具声明: {missing}",
             )
+        for sub_role in ("reviser", "library_verifier_s1", "library_verifier_s2"):
+            self.assertTrue((agents_dir / f"{sub_role}.md").is_file(), f"缺少细分角色提示词: {sub_role}.md")
+        prompts_dir = ROOT_DIR / "core_python" / "prompts"
+        for p_name in ("companion_pre_spawn.md", "companion_reflect_37.md", "companion_handoff.md", "companion_conference.md"):
+            self.assertTrue((prompts_dir / p_name).is_file(), f"缺少伴随分阶段任务书: {p_name}")
 
     def test_4_python_layering_no_reverse_imports(self) -> None:
         mcp_dir = ROOT_DIR / "core_python" / "mcp_server"
@@ -158,7 +163,15 @@ class TestArchitectureContracts(unittest.TestCase):
 
     def test_5_backend_module_line_count_guard(self) -> None:
         mcp_dir = ROOT_DIR / "core_python" / "mcp_server"
-        for py_file in [*sorted(mcp_dir.glob("*.py")), *sorted((mcp_dir / "control_plane").glob("*.py"))]:
+        eval_dir = ROOT_DIR / "core_python" / "evaluators"
+        db_dir = mcp_dir / "db"
+        py_targets = [
+            *sorted(mcp_dir.glob("*.py")),
+            *sorted((mcp_dir / "control_plane").glob("*.py")),
+            *(sorted(eval_dir.glob("*.py")) if eval_dir.is_dir() else []),
+            *(sorted(db_dir.glob("*.py")) if db_dir.is_dir() else []),
+        ]
+        for py_file in py_targets:
             line_count = len(py_file.read_text(encoding="utf-8").splitlines())
             self.assertLess(
                 line_count,

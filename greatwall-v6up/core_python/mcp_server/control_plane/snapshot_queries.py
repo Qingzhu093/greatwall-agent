@@ -323,11 +323,13 @@ def fetch_snapshot_queues_and_tables(conn: sqlite3.Connection) -> dict[str, Any]
                    n.control_generation, n.personal_turn_active, n.human_modified, n.artifact_dirty_since_last_obs,
                    n.worktree_abs_path, n.requires_json, n.premise_revoked, n.pressure_tokens,
                    n.effective_context_window, n.spec_revision, n.active_claim_md, n.intra_merge_node_ids_json,
-                   n.is_pruned, n.first_reflection_unlocked, n.last_revision_requests_json, n.lane_assignment,
-                   n.about_md, n.topics_json, n.spawn_guidance_md, n.readme_md, n.headline_summary,
+                   n.is_pruned, n.is_revise_leaf, n.is_human_reserve, n.origin_research_node_id,
+                   n.revision_round, n.revision_mode, n.first_reflection_unlocked, n.last_revision_requests_json,
+                   n.lane_assignment, n.about_md, n.topics_json, n.spawn_guidance_md, n.readme_md, n.headline_summary,
                    n.tree_verified, n.explorer_summary_md, n.pending_handoff_mode, n.pending_handoff_reason, n.updated_at,
                    COALESCE(f.family_status, 'ACTIVE') AS family_status,
-                   COALESCE((SELECT l.lead_kind FROM tree_frontier_leads l WHERE l.claimed_by_node_id = n.node_id LIMIT 1), '') AS claimed_lead_kind
+                   COALESCE((SELECT l.lead_kind FROM tree_frontier_leads l WHERE l.claimed_by_node_id = n.node_id LIMIT 1), '') AS claimed_lead_kind,
+                   COALESCE((SELECT l.target_review_id FROM tree_frontier_leads l WHERE l.claimed_by_node_id = n.node_id LIMIT 1), '') AS target_review_id
             FROM lineage_nodes n
             LEFT JOIN method_families f ON f.family_id = n.family_id
             WHERE n.node_status IN ('EXPLORING', 'ACTIVE_REVISING')

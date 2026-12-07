@@ -44,6 +44,9 @@ function createScriptedDshContext({ modelWindow = 272_000, onAgentTurn }) {
       },
     },
     llm: {
+      async listModels() {
+        return [{ provider: 'deepseek-account', id: 'deepseek-flash', model: 'deepseek-flash' }]
+      },
       async resolveModelInfo() {
         return { contextWindow: modelWindow, reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }] } }
       },
@@ -502,7 +505,7 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           assert.equal(sb.ok, true, JSON.stringify(sb))
           return '开局聚焦寄语已落库。'
         }
-        if (api.promptText.includes('第 2 拍')) {
+        if (api.promptText.includes('第 2 拍') || api.promptText.includes('审阅第 1 轮回答') || api.promptText.includes('最终收口解锁')) {
           const unl = await api.callTool('record_reflection_and_unlock_pull', {
             node_id: createdNodeId,
             selected_categories: ['S05_ESCAPING_ATTRACTOR_PSEUDO_WORK'],
@@ -569,7 +572,24 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
 
       // 6) 探索者：验证公开 inputs/ 可读 + _hidden 越界被拦 + 272k 窗口 37% -> 62% -> 85% + 85% 只读禁写
       if (sid.startsWith('gw-exp-') || sid.startsWith('gw_exp_')) {
-        if (api.promptText.includes('暂停编程反思')) {
+        if (api.promptText.includes('夜科学绿洲 · 第一拍')) {
+          for (const [name, args] of [
+            ['write', { file_path: path.join(api.cwd, 'holiday_probe.py'), content: 'x=1' }],
+            [process.platform === 'win32' ? 'pwsh' : 'bash', { command: 'echo example' }],
+            ['run_isolated_eval', {}],
+            ['submit_holiday_bet', {
+              node_id: createdNodeId,
+              anomaly_or_analogy_md: '过早交表',
+              testable_hypothesis_md: '第一拍物理不可交表',
+              falsification_experiment_md: '应被拒绝',
+            }],
+          ]) {
+            const blocked = await api.callTool(name, args)
+            assert.equal(blocked.ok, false, `夜科学第一拍必须物理阻断 ${name}`)
+          }
+          return '第一拍脱锚漫游：设想将最小覆盖圆问题对偶为弹簧势能平衡或最远点博弈。'
+        }
+        if (api.promptText.includes('夜科学绿洲 · 第二拍')) {
           for (const [name, args] of [
             ['write', { file_path: path.join(api.cwd, 'holiday_probe.py'), content: 'x=1' }],
             [process.platform === 'win32' ? 'pwsh' : 'bash', { command: 'echo example' }],
@@ -590,15 +610,22 @@ test('L2 剧本 1：零费用假模型全链路沙盘（272k 自适应窗口 + �
           auditTrail.holidayUnlockedInTurn = true
           return '已记录可证伪赌注并恢复工具。'
         }
-        if (api.promptText.includes('85% HANDOFF_SEAL 清醒交班')) {
+        if (api.promptText.includes('85% 终局第一拍')) {
+          const badW = await api.callTool('write', { file_path: path.join(api.cwd, 'forbidden_edit.py'), content: 'x=1' })
+          if (!badW?.ok && String(badW?.error || '').includes('只读态')) {
+            auditTrail.explorerReadonlyWriteBlocked = true
+          }
+          return '终生自省：本代通过 Helly 三点归约看透了锐角与钝角极值支撑结构。'
+        }
+        if (api.promptText.includes('85% 终局第二拍') || api.promptText.includes('85% HANDOFF_SEAL 清醒交班')) {
           // 实测 85% 只读态尝试写文件被真实沙箱 Guard 拦截！
           const badW = await api.callTool('write', { file_path: path.join(api.cwd, 'forbidden_edit.py'), content: 'x=1' })
           if (!badW?.ok && String(badW?.error || '').includes('只读态')) {
             auditTrail.explorerReadonlyWriteBlocked = true
           }
-          return '亲笔研究总结：proof_check.py 与完整分情况证明已完成，请交伴随导师核验封存入微仓库。'
+          return '亲笔传灯遗嘱：proof_check.py 与完整分情况证明已完成，请交伴随导师核验封存入微仓库。'
         }
-        if (api.promptText.includes('【37% 苏格拉底专家问诊') || api.promptText.includes('伴随助手 37% 专家诊断')) {
+        if (api.promptText.includes('【37% 苏格拉底专家问诊') || api.promptText.includes('【37% 科研同行研讨') || api.promptText.includes('伴随助手 37% 专家诊断')) {
           return '钝角三角形外接圆直接以最长边为直径，锐角情形正弦定理给出紧上界 d/sqrt(3)。'
         }
         expStep += 1

@@ -284,6 +284,16 @@ def compact_hard_ledger(ledger: dict[str, Any], *, max_bytes: int = 18000) -> di
             "slot_quota": f.get("slot_quota"),
             "in_flight_shovels": f.get("in_flight_shovels"),
             "open_frontier_leads_count": f.get("open_frontier_leads_count"),
+            "open_leads": [
+                {
+                    "lead_id": str(ld.get("lead_id") or ""),
+                    "lead_kind": str(ld.get("lead_kind") or "EXTEND"),
+                    "priority": int(ld.get("priority") or 0),
+                    "goal_preview": " ".join(str(ld.get("goal_preview") or "").split())[:72],
+                }
+                for ld in (f.get("open_leads") or [])[:8]
+            ],
+            "open_revise_leads_count": int(f.get("open_revise_leads_count") or 0),
             "core_l3_count": f.get("core_l3_count"),
             "l2_count": f.get("l2_count"),
         }
@@ -317,17 +327,33 @@ def compact_hard_ledger(ledger: dict[str, Any], *, max_bytes: int = 18000) -> di
         }
         for i in (card2.get("recent_open_ideas") or [])[:6]
     ]
+    orig_card = ledger.get("original_completion_card") or {}
+    compact_constitution = {
+        "question_goal_md": str(orig_card.get("question_goal_md") or orig_card.get("goal_and_completion_md") or "")[:4000],
+        "latest_ruling_summary_md": str(orig_card.get("latest_ruling_summary_md") or "")[:2000],
+        "active_spec_revision": orig_card.get("active_spec_revision", ledger.get("active_spec_revision")),
+    }
     compact = {
         "question_id": ledger.get("question_id"),
         "active_spec_revision": ledger.get("active_spec_revision"),
         "max_active_branches": ledger.get("max_active_branches"),
         "free_maneuver_slots": ledger.get("free_maneuver_slots"),
         "completed_nodes_since_last_l3": ledger.get("completed_nodes_since_last_l3"),
+        "original_completion_card": compact_constitution,
         "three_cards": {
             "card1_tree_evolution_and_signatures": {
                 "max_slots": card1.get("max_slots"),
                 "allocated_slots": card1.get("allocated_slots"),
                 "free_slots": card1.get("free_slots"),
+                "slot_summary": {
+                    "max_slots": card1.get("max_slots"),
+                    "allocated_slots": card1.get("allocated_slots"),
+                    "free_slots": card1.get("free_slots"),
+                    "fallow_families_count": sum(
+                        1 for f in (card1.get("families") or [])
+                        if str(f.get("family_status") or "") == "ACTIVE" and int(f.get("slot_quota") or 0) == 0
+                    ),
+                },
                 "families": families,
                 "discriminator_direct_evals": (card1.get("discriminator_direct_evals") or [])[:4],
             },
@@ -341,6 +367,7 @@ def compact_hard_ledger(ledger: dict[str, Any], *, max_bytes: int = 18000) -> di
         "increment_and_saturation_signals": ledger.get("increment_and_saturation_signals"),
     }
     if len(json.dumps(compact, ensure_ascii=False).encode("utf-8")) > max_bytes:
+        # 最高宪法永不参与超限截断，仅收缩学派摘要与非核心长列表
         for f in families:
             f["mechanism_signature"] = str(f.get("mechanism_signature") or "")[:120]
             f["orthogonal_contrast"] = str(f.get("orthogonal_contrast") or "")[:180]

@@ -128,6 +128,7 @@ export class TelemetryCollector {
   recordSessionStart({
     sessionId,
     role,
+    promptKey = '',
     questionId = '',
     nodeId = '',
     branchId = '',
@@ -144,6 +145,7 @@ export class TelemetryCollector {
     this.state.sessions[sessionId] = {
       sessionId,
       role,
+      promptKey: String(promptKey || this.state.sessions[sessionId]?.promptKey || ''),
       questionId,
       nodeId,
       branchId,

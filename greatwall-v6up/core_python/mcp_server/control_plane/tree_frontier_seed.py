@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from typing import Any
 
-from ..db_schema import rw_immediate_tx, utc_now_iso
+from ..db_schema import ERR_INVALID_INPUT, FailClosedError, rw_immediate_tx, utc_now_iso
 from ..mcp_core_helpers import load_runtime_config
 
 
@@ -78,7 +78,7 @@ def ensure_parse0_seed_trees(
             fid = _slugify_id(raw_fid, "fam") if raw_fid else _slugify_id(f"fam_{qid.lower()}_seed{idx + 1}", "fam")
             contrast = str(item.get("orthogonal_contrast") or item.get("contrast") or f"Parse 0 种子正交方向 #{idx + 1}").strip()
             exp_q = int(item["slot_quota"]) if "slot_quota" in item and item["slot_quota"] is not None else None
-            goal_md = str(item.get("seed_goal_md") or item.get("goal_md") or f"围绕学派 `{sig}` 开展首代探索与实证。").strip()
+            goal_md = str(item.get("seed_goal_md") or item.get("seed_prompt") or item.get("goal_md") or f"围绕学派 `{sig}` 开展首代探索与实证。").strip()
             parsed_by_q.setdefault(qid, []).append(
                 {
                     "fid": fid,
@@ -96,9 +96,6 @@ def ensure_parse0_seed_trees(
             qrow = conn.execute("SELECT * FROM subproblem_runtime_state WHERE question_id = ?", (qid,)).fetchone()
             q_pol = effective_policy(arrs, question_id=qid, base=dict(qrow) if qrow else None)
             max_m = max(1, int(q_pol.get("max_active_branches") or (qrow["max_active_branches"] if qrow else 0) or cfg.get("max_active_branches_per_question", 4)))
-            # 当 M >= 4 且未显式传入 slot_quota 时，开局最多激活 M-1 席，保留 1 机动席供首轮合体/新树零阻力点火
-            all_implicit = all(s["explicit_quota"] is None for s in seeds)
-            budget = (max_m - 1) if (max_m >= 4 and all_implicit and len(seeds) >= max_m) else max_m
             used = int(
                 conn.execute(
                     "SELECT COALESCE(SUM(slot_quota), 0) AS s FROM method_families WHERE question_id = ? AND family_status = 'ACTIVE'",
@@ -110,20 +107,15 @@ def ensure_parse0_seed_trees(
                 s for s in seeds
                 if conn.execute("SELECT 1 FROM method_families WHERE family_id = ?", (s["fid"],)).fetchone() is None
             ]
-            # 公平水填充配额：当显式 slot_quota 之和超过子题预算时，先给每棵正需求种子树保底 1 席，避免后排学派饿死
-            remaining = max(0, budget - used)
+            # v0.4.3-alpha.6 支柱 4：彻底拔除暗扣机动席与静默水填充砍槽！严格按声明 slot_quota 建树，超限直接 Fail-Closed 报错
             wanted_list = [max(0, int(s["explicit_quota"])) if s["explicit_quota"] is not None else 1 for s in pending_seeds]
-            alloc = [0] * len(pending_seeds)
-            while remaining > 0:
-                progressed = False
-                for i, w in enumerate(wanted_list):
-                    if alloc[i] < w and remaining > 0:
-                        alloc[i] += 1
-                        remaining -= 1
-                        progressed = True
-                if not progressed:
-                    break
-            for s, quota in zip(pending_seeds, alloc):
+            total_needed = used + sum(wanted_list)
+            if total_needed > max_m:
+                raise FailClosedError(
+                    ERR_INVALID_INPUT,
+                    f"三桶算力守恒拦截：子题 {qid} 已有活跃配额 ({used}) + 新增种子学派配额之和 ({sum(wanted_list)}) = {total_needed} > 单题上限 max_active_branches({max_m})，拒绝静默砍槽！",
+                )
+            for s, quota in zip(pending_seeds, wanted_list):
                 fid = s["fid"]
                 used += quota
                 conn.execute(

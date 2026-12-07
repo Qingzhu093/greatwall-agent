@@ -66,8 +66,11 @@ export function normalizeInitParse0Payload(args = {}) {
   const rawBudget = src.total_budget ?? src.totalBudget
   const rawShared = src.shared_inputs_rel_paths ?? src.sharedInputsRelPaths
   const rawEpochId = src.epoch_id ?? src.epochId
+  const rawMaxWorkers = src.max_concurrent_workers ?? src.maxConcurrentWorkers
   const rawMaxRevise = src.max_revise_per_family ?? src.maxRevisePerFamily
   const rawHumanReserve = src.human_reserve_slots ?? src.humanReserveSlots
+  const rawMaxActivePerQ = src.max_active_branches_per_question ?? src.maxActiveBranchesPerQuestion ?? src.max_active_branches ?? src.maxActiveBranches
+  const rawMaxActiveByQ = src.max_active_branches_by_question ?? src.maxActiveBranchesByQuestion
   return {
     goalAndCompletionMd: goalText,
     subquestions: subQs,
@@ -89,8 +92,11 @@ export function normalizeInitParse0Payload(args = {}) {
     epochId: rawEpochId == null ? null : Number(rawEpochId),
     humanSignedAt: normalizeHumanSignedAt(src.human_signed_at ?? src.humanSignedAt ?? null),
     autonomyMode: src.autonomy_mode ?? src.autonomyMode ?? null,
+    maxConcurrentWorkers: rawMaxWorkers == null || rawMaxWorkers === '' ? null : Number(rawMaxWorkers),
     maxRevisePerFamily: rawMaxRevise == null || rawMaxRevise === '' ? null : Number(rawMaxRevise),
     humanReserveSlots: rawHumanReserve == null || rawHumanReserve === '' ? null : Number(rawHumanReserve),
+    maxActiveBranchesPerQuestion: rawMaxActivePerQ == null || rawMaxActivePerQ === '' ? null : Number(rawMaxActivePerQ),
+    maxActiveBranchesByQuestion: rawMaxActiveByQ && typeof rawMaxActiveByQ === 'object' && !Array.isArray(rawMaxActiveByQ) ? rawMaxActiveByQ : null,
   }
 }
 
@@ -240,8 +246,11 @@ export class GreatwallControlService {
           ...(Number.isInteger(norm.epochId) ? { epoch_id: norm.epochId } : {}),
           ...(norm.humanSignedAt ? { human_signed_at: norm.humanSignedAt } : {}),
           ...(norm.autonomyMode ? { autonomy_mode: norm.autonomyMode } : {}),
+          ...(Number.isInteger(norm.maxConcurrentWorkers) ? { max_concurrent_workers: norm.maxConcurrentWorkers } : {}),
           ...(Number.isInteger(norm.maxRevisePerFamily) ? { max_revise_per_family: norm.maxRevisePerFamily } : {}),
           ...(Number.isInteger(norm.humanReserveSlots) ? { human_reserve_slots: norm.humanReserveSlots } : {}),
+          ...(Number.isInteger(norm.maxActiveBranchesPerQuestion) ? { max_active_branches_per_question: norm.maxActiveBranchesPerQuestion } : {}),
+          ...(norm.maxActiveBranchesByQuestion ? { max_active_branches_by_question: norm.maxActiveBranchesByQuestion } : {}),
         })
         if (res?.ok) {
           orchestrator.host.sharedInputPaths = Array.isArray(res?.data?.shared_inputs_rel_paths)

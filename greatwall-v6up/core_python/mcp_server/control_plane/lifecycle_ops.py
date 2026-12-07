@@ -139,8 +139,12 @@ def init_parse0_contract(
     epoch_id: int = 1,
     human_signed_at: str | None = None,
     autonomy_mode: str = "AUTOPILOT",
+    max_concurrent_workers: int | None = None,
     max_revise_per_family: int | None = None,
     human_reserve_slots: int | None = None,
+    max_active_branches_per_question: int | None = None,
+    max_active_branches_by_question: dict[str, int] | None = None,
+    model_routing_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """写入或更新 active Parse 0 六项启动契约表单（同事务自动初始化 subproblem_runtime_state）。"""
     clean_goal = str(goal_and_completion_md or "").strip()
@@ -169,8 +173,93 @@ def init_parse0_contract(
     if eff_autonomy not in ALLOWED_AUTONOMY_MODES:
         eff_autonomy = "AUTOPILOT"
     cfg_rt = load_runtime_config()
-    eff_max_revise = max(0, min(5, int(cfg_rt.get("max_revise_per_family", 1) if max_revise_per_family is None else max_revise_per_family)))
-    eff_human_reserve = max(0, min(5, int(cfg_rt.get("human_priority_reserved_slots", 1) if human_reserve_slots is None else human_reserve_slots)))
+    hard_cap = max(1, int(cfg_rt.get("max_concurrent_workers_hard_cap", 10) or 10))
+    # v0.4.3-alpha.6 支柱 4：全显式三桶算力纯数学守恒 Fail-Closed 校验（绝不暗扣机动席、绝不静默砍槽、绝不隐式抬槽！）
+    if max_revise_per_family is not None:
+        if isinstance(max_revise_per_family, bool) or not isinstance(max_revise_per_family, int) or not (0 <= max_revise_per_family <= 5):
+            raise FailClosedError(ERR_INVALID_INPUT, f"max_revise_per_family 须为 0..5 的整数（实收 {max_revise_per_family!r}）")
+        eff_max_revise = max_revise_per_family
+    else:
+        eff_max_revise = max(0, min(5, int(cfg_rt.get("max_revise_per_family", 1))))
+
+    if human_reserve_slots is not None:
+        if isinstance(human_reserve_slots, bool) or not isinstance(human_reserve_slots, int) or not (0 <= human_reserve_slots <= 5):
+            raise FailClosedError(ERR_INVALID_INPUT, f"human_reserve_slots 须为 0..5 的整数（实收 {human_reserve_slots!r}）")
+        eff_human_reserve = human_reserve_slots
+    else:
+        eff_human_reserve = max(0, min(5, int(cfg_rt.get("human_priority_reserved_slots", 1))))
+
+    if max_concurrent_workers is not None:
+        if isinstance(max_concurrent_workers, bool) or not isinstance(max_concurrent_workers, int) or not (1 <= max_concurrent_workers <= hard_cap):
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                f"三桶算力守恒拦截：max_concurrent_workers 须满足 1 <= max_concurrent_workers <= hard_cap({hard_cap})（实收 {max_concurrent_workers!r}）",
+            )
+        eff_max_workers = max_concurrent_workers
+    else:
+        eff_max_workers = max(1, min(hard_cap, int(cfg_rt.get("max_concurrent_workers", 6))))
+
+    # 统计每道子题的种子学派 slot_quota 之和，校验纯数学守恒不等式：0 <= sum(slot_quota) <= max_active_branches[q] <= max_concurrent_workers <= hard_cap
+    seed_sum_by_q: dict[str, int] = {q: 0 for q in qs}
+    default_q = qs[0]
+    raw_seed_items: list[Any] = []
+    if isinstance(seed_families, list):
+        raw_seed_items = seed_families
+    elif isinstance(seed_families, dict):
+        for sq, items in seed_families.items():
+            if isinstance(items, list):
+                for it in items:
+                    raw_seed_items.append({"question_id": sq, **(it if isinstance(it, dict) else {"mechanism_signature": str(it)})})
+    for sf in raw_seed_items:
+        if isinstance(sf, dict):
+            sq_qid = str(sf.get("question_id") or default_q).strip() or default_q
+            raw_sq = sf.get("slot_quota")
+            if raw_sq is None:
+                sq_val = 1
+            else:
+                if isinstance(raw_sq, bool) or not isinstance(raw_sq, int) or raw_sq < 0:
+                    raise FailClosedError(ERR_INVALID_INPUT, f"seed_families[{sq_qid}] 含非法 slot_quota={raw_sq!r}（须为非负整数）")
+                sq_val = raw_sq
+            seed_sum_by_q[sq_qid] = seed_sum_by_q.get(sq_qid, 0) + sq_val
+        elif isinstance(sf, str) and sf.strip():
+            seed_sum_by_q[default_q] = seed_sum_by_q.get(default_q, 0) + 1
+
+    by_q_map = max_active_branches_by_question if isinstance(max_active_branches_by_question, dict) else {}
+    resolved_m_by_q: dict[str, int] = {}
+    for qid in qs:
+        explicit_m = by_q_map.get(qid)
+        if explicit_m is None:
+            explicit_m = max_active_branches_per_question
+        seed_sum = seed_sum_by_q.get(qid, 0)
+        if explicit_m is not None:
+            if isinstance(explicit_m, bool) or not isinstance(explicit_m, int) or explicit_m < 1:
+                raise FailClosedError(ERR_INVALID_INPUT, f"子题 {qid} 的 max_active_branches 须为 >= 1 的整数（实收 {explicit_m!r}）")
+            if explicit_m > eff_max_workers:
+                raise FailClosedError(
+                    ERR_INVALID_INPUT,
+                    f"三桶算力守恒拦截：子题 {qid} 的 max_active_branches({explicit_m}) 超过全局并发上限 max_concurrent_workers({eff_max_workers})！",
+                )
+            if seed_sum > explicit_m:
+                raise FailClosedError(
+                    ERR_INVALID_INPUT,
+                    f"三桶算力守恒拦截：子题 {qid} 种子学派 slot_quota 之和 ({seed_sum}) 超过单题上限 max_active_branches({explicit_m})，请显式调整配额而非依赖隐式改槽！",
+                )
+            resolved_m_by_q[qid] = explicit_m
+        else:
+            default_m = min(eff_max_workers, max(3, seed_sum))
+            if seed_sum > eff_max_workers:
+                raise FailClosedError(
+                    ERR_INVALID_INPUT,
+                    f"三桶算力守恒拦截：子题 {qid} 种子学派 slot_quota 之和 ({seed_sum}) 超过全局并发上限 max_concurrent_workers({eff_max_workers})！",
+                )
+            resolved_m_by_q[qid] = default_m
+
+    from .model_routing import validate_model_routing_policy
+
+    clean_model_routing = validate_model_routing_policy(model_routing_policy) if model_routing_policy is not None else None
+    model_routing_update_sql = "model_routing_json = excluded.model_routing_json," if clean_model_routing is not None else ""
+    model_routing_json_val = json.dumps(clean_model_routing or {}, ensure_ascii=False)
+
     now = utc_now_iso()
     signed_ts = str(human_signed_at or now)
     explicit_stage = stage if stage in ("STAGE1_PARSE0", "STAGE2_EVOLVE", "STAGE3_CONSOLIDATE", "CLOSED_VERIFIED") else None
@@ -183,10 +272,10 @@ def init_parse0_contract(
             INSERT INTO parse0_contract(
                 contract_id, goal_and_completion_md, subquestions_json, question_order_json,
                 initial_instruments_json, seed_families_json, total_budget_json,
-                min_commitment_window_sec, delivery_spec_md, shared_inputs_json, autonomy_mode,
-                max_revise_per_family, human_reserve_slots,
+                min_commitment_window_sec, max_concurrent_workers, delivery_spec_md, shared_inputs_json, autonomy_mode,
+                max_revise_per_family, human_reserve_slots, model_routing_json,
                 human_signed_at, stage, consecutive_non_l1_handoffs, epoch_id, created_at, updated_at
-            ) VALUES ('active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            ) VALUES ('active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             ON CONFLICT(contract_id) DO UPDATE SET
                 goal_and_completion_md = excluded.goal_and_completion_md,
                 subquestions_json = excluded.subquestions_json,
@@ -195,11 +284,13 @@ def init_parse0_contract(
                 seed_families_json = excluded.seed_families_json,
                 total_budget_json = excluded.total_budget_json,
                 min_commitment_window_sec = excluded.min_commitment_window_sec,
+                max_concurrent_workers = excluded.max_concurrent_workers,
                 delivery_spec_md = excluded.delivery_spec_md,
                 shared_inputs_json = excluded.shared_inputs_json,
                 autonomy_mode = excluded.autonomy_mode,
                 max_revise_per_family = excluded.max_revise_per_family,
                 human_reserve_slots = excluded.human_reserve_slots,
+                {model_routing_update_sql}
                 human_signed_at = excluded.human_signed_at,
                 {stage_update_sql}
                 epoch_id = excluded.epoch_id,
@@ -213,11 +304,13 @@ def init_parse0_contract(
                 json.dumps(seed_families or [], ensure_ascii=False),
                 json.dumps(total_budget or {}, ensure_ascii=False),
                 max(0, int(min_commitment_window_sec or 0)),
+                eff_max_workers,
                 str(delivery_spec_md or ""),
                 json.dumps(clean_shared_inputs, ensure_ascii=False),
                 eff_autonomy,
                 eff_max_revise,
                 eff_human_reserve,
+                model_routing_json_val,
                 signed_ts,
                 insert_stage,
                 int(epoch_id or 1),
@@ -243,6 +336,11 @@ def init_parse0_contract(
             active_spec_revision=cur_rev,
             started_at=signed_ts,
         )
+        for qid, target_m in resolved_m_by_q.items():
+            conn.execute(
+                "UPDATE subproblem_runtime_state SET max_active_branches = ?, updated_at = ? WHERE question_id = ?",
+                (target_m, now, qid),
+            )
         for qid, q_goal_md in extracted_goals.items():
             if qid in qs and q_goal_md:
                 conn.execute(
@@ -256,6 +354,10 @@ def init_parse0_contract(
         "question_order": order_list,
         "shared_inputs_rel_paths": clean_shared_inputs,
         "min_commitment_window_sec": max(0, int(min_commitment_window_sec or 0)),
+        "max_concurrent_workers": eff_max_workers,
+        "max_active_branches_by_question": resolved_m_by_q,
+        "max_revise_per_family": eff_max_revise,
+        "human_reserve_slots": eff_human_reserve,
         "autonomy_mode": eff_autonomy,
         "stage": eff_stage,
         "human_signed_at": signed_ts,

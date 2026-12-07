@@ -13,12 +13,14 @@ import { WorkerSlotAllocator } from './runtime/worker_slots.js'
 import { RuntimeEffectsConsumer, deliverBranchNote, runArchiveMapRefresh } from './runtime/effects_consumer.js'
 import { HumanTakeoverCoordinator } from './sessions/human_takeover.js'
 import { GovernanceItemCircuitBreaker, selectDispatchableExplorers } from './orchestrator/circuit_breaker.js'
+import { buildOrchestratorControlStatus } from './orchestrator/status_view.js'
 import { assertValidBlindSandboxResult, buildDispatchRuntimePort } from './orchestrator/runtime_port.js'
 import { WaveConferenceRunner } from './orchestrator/wave_conference_runner.js'
 import { dispatchStage1Step } from './orchestrator/dispatch_stage1.js'
 import { dispatchPendingHandoffRecoveries, dispatchStage2Step, runBlindReviewWithSandbox } from './orchestrator/dispatch_stage2.js'
 import { configureClockThresholds, getClockThresholds } from './clock_and_turn_gap.js'
 import { dispatchStage3Step } from './orchestrator/dispatch_stage3.js'
+import { ManagedMemoryGuard } from './host/memory_guard.js'
 
 export { GovernanceItemCircuitBreaker, selectDispatchableExplorers }
 
@@ -60,6 +62,7 @@ export class GreatwallOrchestrator {
       Number(orchCfg.max_revise_per_family ?? 1),
     )
     this.humanTakeover = new HumanTakeoverCoordinator({ ctx, bridge, workspaceRoot: this.workspaceRoot, telemetry: this.telemetry })
+    this.memoryGuard = new ManagedMemoryGuard({ workspaceRoot: this.workspaceRoot, dataDir, telemetry: this.telemetry })
     this.host = new AgentSessionHost({
       ctx, bridge, workspaceRoot: this.workspaceRoot, rolePrompts: this.rolePrompts,
       parentAgent: this.parentAgent, protectedDirs, defaultAgentOptions,
@@ -173,14 +176,18 @@ export class GreatwallOrchestrator {
   isGovTaskRunning(taskKey) { return this._runningGov.has(taskKey) }
   isBreakerOpen(key, fp) { return this._itemBreaker.isBroken(key, fp) }
   launchGovTask(taskKey, runner) { return this._launchGovTask(taskKey, runner) }
-  evaluateBreakerAfterTask(roleLabel, items, extractAfterMap) { return this._evaluateBreakerAfterTask(roleLabel, items, extractAfterMap) }
+  evaluateBreakerAfterTask(roleLabel, items, extractAfterMap, opts) { return this._evaluateBreakerAfterTask(roleLabel, items, extractAfterMap, opts) }
   launchExplorer(node, snap, sig) { return this._launchExplorerWorker(node, snap, sig) }
   runBlindReview(rev, sig) { return runBlindReviewWithSandbox(this.createDispatchRuntimePort(), rev, sig) }
   advanceWaveConference(conf, sig) { return new WaveConferenceRunner(this.createDispatchRuntimePort()).advanceConference(conf, sig) }
+  getContextReflectPct() { return getClockThresholds().reflectPct }
   getContextHolidayPct() { return this.host.contextHolidayPct }
   getContextHandoffPct() { return getClockThresholds().handoffPct }
   getWaveCompanionContextGuardPct() {
-    const raw = Number(this.runtimeConfig?.wave_companion_context_guard_pct)
+    const raw = Number(
+      this.runtimeConfig?.orchestration_and_eval?.wave_companion_context_guard_pct
+      ?? this.runtimeConfig?.wave_companion_context_guard_pct,
+    )
     return Number.isFinite(raw) && raw > 0.3 && raw < 0.98 ? raw : 0.78
   }
   getSessionContextPct(sid) { return this.host.getSessionContextPct(sid) }
@@ -560,38 +567,20 @@ export class GreatwallOrchestrator {
   }
 
   async getControlStatus() {
-    let snapData = null
-    let kernelAlive = false
-    let statusError = this._lastError || null
-    try {
-      const res = await this.bridge.control('control_plane/schedule_snapshot', { workspace_root: this.workspaceRoot })
-      if (res?.ok && res?.data) { snapData = res.data; kernelAlive = true } else statusError = String(res?.error || 'schedule_snapshot 返回失败')
-    } catch (err) { statusError = String(err?.message || err) }
-
-    return {
+    return buildOrchestratorControlStatus({
+      bridge: this.bridge,
+      workspaceRoot: this.workspaceRoot,
       poolState: this._poolState,
-      state: this._poolState,
-      kernelAlive,
-      lastError: statusError,
-      initialized: snapData ? Boolean(snapData.initialized ?? true) : false,
-      stage: snapData?.stage || this.telemetry.state.stage,
-      autonomyMode: snapData?.autonomy_mode || 'WAVE_CONFIRM',
-      closureStatus: snapData?.closure_state?.status || 'OPEN',
-      humanStopActive: Boolean(snapData?.human_stop_active),
-      slotAllocation: this.slotAllocator.snapshot(), modelBinding: this._modelBinding,
+      lastError: this._lastError,
+      telemetry: this.telemetry,
+      slotAllocator: this.slotAllocator,
+      modelBinding: this._modelBinding,
       effectiveContextWindow: this.host.effectiveContextWindow,
-      latestSpecRevision: Number(snapData?.latest_spec_revision || 0),
-      runningExplorersCount: this._runningExplorers.size,
-      runningExplorers: [...this._runningExplorers.values()].map((e) => ({ nodeId: e.node.node_id, questionId: e.node.question_id, sessionId: e.sessionId, startedAt: e.startedAt || null })),
-      runningGovernanceTasks: [...this._runningGov.keys()],
-      circuitBrokenItems: this._itemBreaker.getBrokenItems(),
-      activeSessions: [...this.liveSessions.entries()].map(([sid, s]) => ({ sessionId: sid, role: s.role, questionId: s.questionId, nodeId: s.nodeId, label: s.uiLabel, startedAt: s.startedAt })),
-      pendingHandoffNodes: (snapData?.pending_handoff_nodes || []).map((n) => n.node_id),
-      pendingProposalsCount: (snapData?.pending_proposals || []).length,
-      subproblemStates: Array.isArray(snapData?.subproblem_runtime_state) ? snapData.subproblem_runtime_state : Object.values(snapData?.subproblem_states || {}),
-      closureAllowed: Boolean(snapData?.closure_gate?.closure_allowed), snapshot: snapData,
-      telemetry: this.telemetry.getSummary(),
-    }
+      runningExplorers: this._runningExplorers,
+      runningGov: this._runningGov,
+      itemBreaker: this._itemBreaker,
+      liveSessions: this.liveSessions,
+    })
   }
 
   _launchGovTask(taskKey, runner) {
@@ -620,12 +609,12 @@ export class GreatwallOrchestrator {
     return true
   }
 
-  async _evaluateBreakerAfterTask(roleLabel, dispatchedItems, extractAfterMap) {
+  async _evaluateBreakerAfterTask(roleLabel, dispatchedItems, extractAfterMap, opts = {}) {
     if (!dispatchedItems?.length) return []
     try {
       const postRes = await this.bridge.control('control_plane/schedule_snapshot', { workspace_root: this.workspaceRoot })
       if (!postRes?.ok || !postRes?.data) return []
-      const evals = this._itemBreaker.evaluateBatch(dispatchedItems, extractAfterMap(postRes.data))
+      const evals = this._itemBreaker.evaluateBatch(dispatchedItems, extractAfterMap(postRes.data), opts)
       for (const ev of evals) {
         if (ev.newlyBroken) this.telemetry.recordEvent('governance_item_circuit_broken', { role: roleLabel, itemKey: ev.key, stalledCount: ev.stalledCount })
       }
@@ -720,14 +709,10 @@ export class GreatwallOrchestrator {
 
   async _runAsyncEventPool({ maxConcurrentWorkers = null } = {}) {
     const sig = this._loopAbortController.signal
-    let idleStreak = 0
-    let snapshotErrorStreak = 0
-    let nextOperatorTick = 0
-    let nextSlotReconcileAt = 0
-
-    // 重型实验崩溃恢复放到后台异步执行，绝不阻塞主循环消费 Outbox 快控制
+    let idleStreak = 0, snapshotErrorStreak = 0, nextOperatorTick = 0, nextSlotReconcileAt = 0
+    this.memoryGuard.start()
+    try {
     void this.bridge.control('control_plane/recover_heavy_jobs', { workspace_root: this.workspaceRoot }, { signal: sig }).catch(() => {})
-
     await this.bridge.control('control_plane/operator_slot_recover', {
       workspace_root: this.workspaceRoot, owner_id: this.instanceLock.ownerId,
       live_node_ids: [...this._runningExplorers.keys()],
@@ -753,20 +738,20 @@ export class GreatwallOrchestrator {
       const snapRes = await this.bridge.control('control_plane/schedule_snapshot', {
         workspace_root: this.workspaceRoot,
         max_concurrent_workers: maxConcurrentWorkers,
-      })
+      }).catch((err) => ({ ok: false, error: String(err?.message || err) }))
       if (!snapRes?.ok || !snapRes?.data) {
         snapshotErrorStreak += 1
         this.telemetry.recordEvent('orchestrator_snapshot_error', {
           error: String(snapRes?.error || 'schedule_snapshot 返回失败'),
           streak: snapshotErrorStreak,
         })
-        if (snapshotErrorStreak >= 3) {
+        if (snapshotErrorStreak >= 5) {
           this._lastError = String(snapRes?.error || 'schedule_snapshot 连续失败')
           this._poolState = 'error'
           this.telemetry.setOrchestratorState('error', 'ERROR')
           break
         }
-        await this._waitWakeOrTimeout(250)
+        await this._waitWakeOrTimeout(1200)
         continue
       }
       snapshotErrorStreak = 0
@@ -846,6 +831,7 @@ export class GreatwallOrchestrator {
       } else { idleStreak = 0 }
       await this._waitWakeOrTimeout(250)
     }
+    } finally { this.memoryGuard.stop() }
   }
 
   async runUntilClosed({ signal = null, maxConcurrentWorkers = null, agentOptions = {}, callerAgent = null } = {}) {
@@ -885,6 +871,7 @@ export class GreatwallOrchestrator {
   }
 
   async disposeAll() {
+    this.memoryGuard.stop()
     await this.stopBackground('DISPOSE_ALL')
     await this.host.disposeAllSessions()
     this.instanceLock.release()

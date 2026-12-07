@@ -152,6 +152,7 @@ def _search_openalex(query: str, limit: int) -> list[dict[str, Any]]:
                 "source": "openalex",
                 "title": str(item.get("display_name") or item.get("title") or ""),
                 "year": item.get("publication_year"),
+                "published_date": str(item.get("publication_date") or ""),
                 "authors": [a for a in authors if a],
                 "cited_by_count": int(item.get("cited_by_count") or 0),
                 "doi": str(item.get("doi") or ""),
@@ -206,13 +207,26 @@ def _search_crossref(query: str, limit: int) -> list[dict[str, Any]]:
             f"{a.get('given', '')} {a.get('family', '')}".strip()
             for a in (it.get("author") or [])[:5]
         ]
-        issued = (((it.get("issued") or {}).get("date-parts")) or [[None]])[0]
+        date_parts = (
+            ((it.get("published") or {}).get("date-parts"))
+            or ((it.get("posted") or {}).get("date-parts"))
+            or ((it.get("issued") or {}).get("date-parts"))
+            or [[None]]
+        )[0]
+        pub_date = ""
+        if isinstance(date_parts, list) and date_parts and date_parts[0] is not None:
+            pub_date = "-".join(
+                f"{int(part):04d}" if idx == 0 else f"{int(part):02d}"
+                for idx, part in enumerate(date_parts[:3])
+                if part is not None
+            )
         raw_abs = re.sub(r"<[^>]+>", " ", str(it.get("abstract") or "")).strip()
         out.append(
             {
                 "source": "crossref",
                 "title": str(titles[0] if titles else ""),
-                "year": issued[0] if issued else None,
+                "year": date_parts[0] if date_parts else None,
+                "published_date": pub_date,
                 "authors": [a for a in authors if a],
                 "doi": f"https://doi.org/{it['DOI']}" if it.get("DOI") else "",
                 "container_title": str((it.get("container-title") or [""])[0]),

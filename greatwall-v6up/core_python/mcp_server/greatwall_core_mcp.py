@@ -86,7 +86,6 @@ from .tools_operator import (  # noqa: E402
 from .tools_verifier import (  # noqa: E402
     tool_get_blind_verify_sandbox,
     tool_get_triage_manuscript_and_peers,
-    tool_propose_salvaged_lemma,
     tool_submit_stage1_triage_decision,
     tool_submit_stage2_verify_verdict,
 )
@@ -172,12 +171,11 @@ _TOOL_HANDLERS: dict[str, Any] = {
     "submit_conference_verdict": tool_submit_conference_verdict,
     # 全院共享报修 (1)
     "submit_works_ticket": tool_submit_works_ticket,
-    # library_verifier (5)
+    # library_verifier (4)
     "get_triage_manuscript_and_peers": tool_get_triage_manuscript_and_peers,
     "submit_stage1_triage_decision": tool_submit_stage1_triage_decision,
     "get_blind_verify_sandbox": tool_get_blind_verify_sandbox,
     "submit_stage2_verify_verdict": tool_submit_stage2_verify_verdict,
-    "propose_salvaged_lemma": tool_propose_salvaged_lemma,
     # works_engineer (5)
     "get_works_engineering_queue": tool_get_works_engineering_queue,
     "register_question_instrument": tool_register_question_instrument,
@@ -234,6 +232,69 @@ class CancelRegistry:
                 ev.set()
 
 
+def _coerce_value_by_schema(val: Any, schema: dict[str, Any] | None) -> Any:
+    """温和按 JSON Schema 还原异构模型（如 StepFun / OpenAI-compat 网关）字符串化的标量与容器参数。"""
+    if val is None or not isinstance(schema, dict):
+        return val
+    raw_type = schema.get("type")
+    types = [raw_type] if isinstance(raw_type, str) else ([str(t) for t in raw_type] if isinstance(raw_type, list) else [])
+    if "integer" in types and not isinstance(val, bool):
+        if isinstance(val, str):
+            s = val.strip()
+            if s and (s.isdigit() or (s[0] in "+-" and s[1:].isdigit())):
+                return int(s)
+        elif isinstance(val, float) and math.isfinite(val) and val.is_integer():
+            return int(val)
+    elif "number" in types and not isinstance(val, bool):
+        if isinstance(val, str):
+            try:
+                f = float(val.strip())
+                if math.isfinite(f):
+                    return f
+            except ValueError:
+                pass
+    elif "boolean" in types:
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low == "true":
+                return True
+            if low == "false":
+                return False
+    elif "object" in types:
+        if isinstance(val, str):
+            try:
+                parsed = json.loads(val)
+                if isinstance(parsed, dict):
+                    val = parsed
+            except Exception:
+                pass
+        if isinstance(val, dict):
+            props = schema.get("properties")
+            if isinstance(props, dict):
+                return {k: _coerce_value_by_schema(v, props.get(k)) for k, v in val.items()}
+    elif "array" in types:
+        if isinstance(val, str):
+            try:
+                parsed = json.loads(val)
+                if isinstance(parsed, list):
+                    val = parsed
+            except Exception:
+                pass
+        if isinstance(val, list):
+            item_schema = schema.get("items")
+            if isinstance(item_schema, dict):
+                return [_coerce_value_by_schema(x, item_schema) for x in val]
+    return val
+
+
+def _coerce_args_by_schema(tool_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
+    spec = TOOL_SPEC_BY_NAME.get(tool_name)
+    props = ((spec or {}).get("inputSchema") or {}).get("properties") if isinstance(spec, dict) else None
+    if not isinstance(props, dict) or not props:
+        return raw_args
+    return {k: _coerce_value_by_schema(v, props.get(k)) for k, v in raw_args.items()}
+
+
 def dispatch_tool_call(
     name: str,
     arguments: dict[str, Any] | None,
@@ -261,6 +322,7 @@ def dispatch_tool_call(
 
     for spoof_k in ("workspace_root", "caller_role", "role", "session_id", "caller_node_id", "human_rpc_id", "human_message", "session_epoch_id", "bound_node_id", "bound_review_id", "bound_conference_id", "_enforce_manual"):
         raw_args.pop(spoof_k, None)
+    raw_args = _coerce_args_by_schema(name, raw_args)
 
     if host_meta is not None:
         meta = {}

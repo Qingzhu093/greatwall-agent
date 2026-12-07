@@ -8,7 +8,7 @@
     "context_handoff_pct": 0.85,
     "allow_early_voluntary_handoff": false,
     "reflection_sequential_turn_boundary": true,
-    "reflection_max_turns": 2,
+    "reflection_max_turns": 3,
     "reflection_max_chars_per_turn_soft": 1500,
     "reflection_max_chars_per_turn": 4000,
     "handoff_explorer_final_summary_turn": true,
@@ -37,6 +37,69 @@
     "version": "0.4.3",
     "require_explicit_model_binding": true,
     "role_model_overrides": {},
+    "model_routing": {
+      "enabled": false,
+      "default_strategy": "FIXED_BY_ROLE",
+      "model_pool": [
+        {
+          "id": "dsf",
+          "provider": "deepseek-thesis",
+          "model": "deepseek-v4.1-flash",
+          "physical_window": 1000000,
+          "reasoning_effort": "high",
+          "weight": 0.65,
+          "tags": ["fast", "long_context", "explorer"],
+          "enabled": true
+        },
+        {
+          "id": "step5",
+          "provider": "stepfun-thesis",
+          "model": "step-5",
+          "physical_window": 256000,
+          "reasoning_effort": "medium",
+          "weight": 0.35,
+          "tags": ["reasoning", "verifier", "chair"],
+          "enabled": true
+        }
+      ],
+      "role_policies": {
+        "explorer": {
+          "strategy": "WEIGHTED_RANDOM",
+          "pool_ids": ["dsf", "step5"],
+          "weights": { "dsf": 0.65, "step5": 0.35 },
+          "conditions": {
+            "avoid_parent_model": false,
+            "avoid_active_family_siblings": true
+          }
+        },
+        "lineage_companion": {
+          "strategy": "CONDITIONAL_HETEROGENEOUS",
+          "pool_ids": ["dsf", "step5"],
+          "conditions": {
+            "anti_homophily_with_explorer": true
+          }
+        },
+        "library_verifier": {
+          "strategy": "CONDITIONAL_HETEROGENEOUS",
+          "pool_ids": ["step5", "dsf"],
+          "conditions": {
+            "avoid_author_model": true
+          }
+        },
+        "conference_chair": {
+          "strategy": "FIXED",
+          "model_id": "step5"
+        },
+        "library_chronicler": {
+          "strategy": "FIXED",
+          "model_id": "step5"
+        }
+      },
+      "window_safety": {
+        "min_handoff_reserve_tokens": 16000,
+        "default_cap_tokens": 360000
+      }
+    },
     "stage1_always_verify_initial_instruments": true,
     "governance_item_circuit_breaker_max_stalled_runs": 2,
     "versioned_spec_revision_binding": true,

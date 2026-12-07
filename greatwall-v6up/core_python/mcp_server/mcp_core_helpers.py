@@ -104,63 +104,75 @@ def _parse_yaml_scalar(raw: str) -> str:
 
 @lru_cache(maxsize=1)
 def load_meta_reflection_categories() -> dict[str, str]:
-    """兼容加载 meta_reflection_categories.yaml 的映射式（顶层或 categories: 缩进下）与列表式两种 YAML 结构。
-
-    映射式：
-      categories:
-        S01_DEEP_UNDERSTANDING_VS_CHASING_METRICS: "..."
-    列表式：
-      - id: S01_...
-        lens: "..."
-    """
+    """加载 meta_reflection_categories.yaml（优先 yaml.safe_load，零依赖降级完整支持 `|` / `>` 多行块标量）。"""
     resource = core_python_root() / "prompts" / "meta_reflection_categories.yaml"
     if not resource.is_file():
         return {}
+    raw_text = resource.read_text(encoding="utf-8")
+
+    # 1. 优先使用标准 PyYAML，彻底避免手写解析器偏离标准 YAML 语法
+    try:
+        import yaml  # type: ignore
+
+        loaded = yaml.safe_load(raw_text)
+        if isinstance(loaded, dict):
+            mapping = loaded.get("categories") or loaded.get("lenses") or loaded.get("dimensions") or loaded
+            if isinstance(mapping, dict):
+                out = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in mapping.items()
+                    if str(k).strip() and isinstance(v, str) and str(v).strip()
+                }
+                if out:
+                    return out
+    except Exception:
+        pass
+
+    # 2. 零第三方依赖降级：精准支持映射 + 标准 YAML 块标量（| / |- / |+ / > / >- / >+）
     items: dict[str, str] = {}
-    cur_key: str | None = None
-    in_root_mapping = False
-    sub_fields = {"lens", "text", "question", "prompt", "desc", "description", "detail"}
-    for raw_line in resource.read_text(encoding="utf-8").splitlines():
-        line = raw_line.rstrip()
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+    lines = raw_text.splitlines()
+    i = 0
+    n = len(lines)
+    while i < n:
+        raw_line = lines[i]
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or stripped in ("categories:", "lenses:", "dimensions:"):
+            i += 1
             continue
-        if stripped in ("categories:", "lenses:", "dimensions:"):
-            in_root_mapping = True
-            cur_key = None
+        m_pair = re.match(r"^(\s*)([A-Za-z0-9_]+)\s*:\s*(.*)$", raw_line)
+        if not m_pair:
+            i += 1
             continue
-        m_list_id = re.match(r"^-\s*(?:id|key|category)\s*:\s*(.*)$", stripped, re.IGNORECASE)
-        if m_list_id:
-            cur_key = _parse_yaml_scalar(m_list_id.group(1)).strip()
-            in_root_mapping = False
+        key_indent = len(m_pair.group(1))
+        key = m_pair.group(2).strip()
+        val_raw = m_pair.group(3).strip()
+        if val_raw in ("|", "|-", "|+", ">", ">-", ">+"):
+            is_folded = val_raw.startswith(">")
+            block_lines: list[str] = []
+            block_indent: int | None = None
+            i += 1
+            while i < n:
+                cur = lines[i]
+                if not cur.strip():
+                    block_lines.append("")
+                    i += 1
+                    continue
+                cur_indent = len(cur) - len(cur.lstrip(" "))
+                if cur_indent <= key_indent:
+                    break
+                if block_indent is None:
+                    block_indent = cur_indent
+                block_lines.append(cur[min(cur_indent, block_indent):])
+                i += 1
+            text = ("\n".join(block_lines) if not is_folded else " ".join(ln.strip() for ln in block_lines)).strip()
+            if key and text:
+                items[key] = text
             continue
-        m_item = re.match(r"^-\s*([A-Za-z0-9_]+)\s*:\s*(.*)$", stripped)
-        if m_item:
-            cur_key = m_item.group(1).strip()
-            val = _parse_yaml_scalar(m_item.group(2))
-            if val:
-                items[cur_key] = val
-            in_root_mapping = False
-            continue
-        m_pair = re.match(r"^([A-Za-z0-9_]+)\s*:\s*(.*)$", stripped)
-        if m_pair:
-            key = m_pair.group(1).strip()
-            val = _parse_yaml_scalar(m_pair.group(2))
-            is_indented = line.startswith((" ", "\t"))
-            if is_indented and cur_key and key.lower() in sub_fields:
-                if val:
-                    items[cur_key] = val
-                continue
-            if (not is_indented) or in_root_mapping:
-                cur_key = key
-                if val:
-                    items[cur_key] = val
-                continue
-        if stripped.startswith("-") and cur_key:
-            extra = _parse_yaml_scalar(stripped[1:])
-            if extra:
-                items[cur_key] = (items.get(cur_key, "") + " " + extra).strip()
-    return {k: v for k, v in items.items() if k and v}
+        val = _parse_yaml_scalar(val_raw)
+        if key and val:
+            items[key] = val
+        i += 1
+    return items
 
 
 def sample_expert_lenses(count: int = 2) -> list[dict[str, str]]:
@@ -399,6 +411,58 @@ def build_state_snapshot(conn: sqlite3.Connection, *, node_id: str = "", questio
         "handoff_pct": round(handoff_pct, 2),
         "clock_band": "EARLY",
         "first_reflection_unlocked": 0,
+    }
+
+
+def load_subproblem_constitution(
+    conn: sqlite3.Connection,
+    question_id: str = "ALL",
+    *,
+    max_goal_chars: int = 4000,
+    max_ruling_chars: int = 2400,
+) -> dict[str, Any]:
+    """单一数据源读取子题最高宪法（question_goal_md + latest_ruling_summary_md），面向全院 9 角色统一供给。"""
+    qid = str(question_id or "ALL").strip() or "ALL"
+    p0 = conn.execute(
+        "SELECT goal_and_completion_md, latest_ruling_summary_md, latest_spec_revision FROM parse0_contract WHERE contract_id = 'active'"
+    ).fetchone()
+    ruling_md = str(p0["latest_ruling_summary_md"] or "").strip() if p0 is not None else ""
+    global_goal = str(p0["goal_and_completion_md"] or "").strip() if p0 is not None else ""
+    active_rev = int(p0["latest_spec_revision"] or 0) if p0 is not None else 0
+
+    goal_md = ""
+    if qid.upper() != "ALL":
+        sub = conn.execute(
+            "SELECT question_goal_md, active_spec_revision FROM subproblem_runtime_state WHERE question_id = ?",
+            (qid,),
+        ).fetchone()
+        if sub is not None:
+            goal_md = str(sub["question_goal_md"] or "").strip()
+            if sub["active_spec_revision"] is not None:
+                active_rev = max(active_rev, int(sub["active_spec_revision"] or 0))
+        if not goal_md:
+            goal_md = global_goal
+    else:
+        rows = conn.execute(
+            "SELECT question_id, question_goal_md FROM subproblem_runtime_state ORDER BY question_id ASC"
+        ).fetchall()
+        blocks = [
+            f"### {r['question_id']}\n{str(r['question_goal_md'] or '').strip()}"
+            for r in rows
+            if str(r["question_goal_md"] or "").strip()
+        ]
+        goal_md = "\n\n".join(blocks) if blocks else global_goal
+
+    if max_goal_chars > 0 and len(goal_md) > max_goal_chars:
+        goal_md = goal_md[: max_goal_chars - 1] + "…"
+    if max_ruling_chars > 0 and len(ruling_md) > max_ruling_chars:
+        ruling_md = ruling_md[: max_ruling_chars - 1] + "…"
+
+    return {
+        "question_id": qid,
+        "active_spec_revision": active_rev,
+        "question_goal_md": goal_md,
+        "latest_ruling_summary_md": ruling_md,
     }
 
 

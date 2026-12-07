@@ -125,8 +125,8 @@ def validate_manage_frontier_pool_static(action: dict[str, Any], idx: int) -> No
         if not extract_target_lead_ids(action):
             raise FailClosedError(ERR_INVALID_INPUT, f"actions[{idx}] MANAGE_FRONTIER_POOL(REPRIORITIZE) 必须指定 lead_id 或 lead_ids")
         prio = action.get("priority")
-        if type(prio) is not int or not 1 <= prio <= 1000:
-            raise FailClosedError(ERR_INVALID_INPUT, f"actions[{idx}] MANAGE_FRONTIER_POOL(REPRIORITIZE) 的 priority 须为 1..1000 整数")
+        if type(prio) is not int or not 1 <= prio <= 100:
+            raise FailClosedError(ERR_INVALID_INPUT, f"actions[{idx}] MANAGE_FRONTIER_POOL(REPRIORITIZE) 的 priority 须为 1..100 整数")
     else:
         if not str(action.get("family_id") or "").strip():
             raise FailClosedError(ERR_INVALID_INPUT, f"actions[{idx}] MANAGE_FRONTIER_POOL(SEED) 必须指定 family_id")
@@ -391,7 +391,7 @@ def exec_manage_frontier_pool_action(
     if lk not in _ALLOWED_SEED_LEAD_KINDS:
         lk = "EXTEND"
     anc, secs = extract_seed_merge_anchors(action)
-    prio = max(1, min(1000, int(action.get("priority", 150) or 150)))
+    prio = max(1, min(100, int(action.get("priority", 85) or 85)))
     clean_slate = bool(action.get("clean_slate", False))
     clean_reqs = validate_requires_fn(action.get("requires")) if action.get("requires") is not None else []
     lead = add_frontier_lead(
@@ -464,7 +464,7 @@ def exec_resolve_holiday_bets_action(
                 anc = None if (pr_row is not None and int(pr_row["p"] or 0) == 1) else nid
             else:
                 anc = None
-            prio = max(1, min(1000, int(it.get("priority", 180) or 180)))
+            prio = max(1, min(100, int(it.get("priority", 88) or 88)))
             lead = add_frontier_lead(
                 conn,
                 question_id=qid,

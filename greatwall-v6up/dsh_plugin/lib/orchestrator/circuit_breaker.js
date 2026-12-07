@@ -5,8 +5,9 @@
 import { isHumanPriorityNode, isReviseShortNode } from '../runtime/worker_slots.js'
 
 export class GovernanceItemCircuitBreaker {
-  constructor(maxStalledRuns = 2) {
+  constructor(maxStalledRuns = 2, cooldownMs = 10 * 60 * 1000) {
     this.maxStalledRuns = Math.max(1, Number(maxStalledRuns) || 2)
+    this.cooldownMs = Math.max(0, Number(cooldownMs) || 0)
     this._items = new Map()
   }
 
@@ -17,10 +18,15 @@ export class GovernanceItemCircuitBreaker {
       this._items.delete(itemKey)
       return false
     }
+    if (rec.broken && this.cooldownMs > 0 && rec.brokenAtMs && (Date.now() - rec.brokenAtMs) >= this.cooldownMs) {
+      this._items.delete(itemKey)
+      return false
+    }
     return rec.broken
   }
 
-  evaluateBatch(dispatchedItems, afterFpMap) {
+  evaluateBatch(dispatchedItems, afterFpMap, { skipOnTransientNetwork = false } = {}) {
+    if (skipOnTransientNetwork) return []
     const results = []
     for (const { key, beforeFp } of dispatchedItems || []) {
       if (!afterFpMap.has(key)) {
@@ -29,7 +35,7 @@ export class GovernanceItemCircuitBreaker {
       }
       const afterFp = String(afterFpMap.get(key) || '')
       if (afterFp !== String(beforeFp || '')) {
-        this._items.set(key, { stalledCount: 0, lastFingerprint: afterFp, broken: false, brokenAt: null })
+        this._items.set(key, { stalledCount: 0, lastFingerprint: afterFp, broken: false, brokenAt: null, brokenAtMs: 0 })
         results.push({ key, stalledCount: 0, newlyBroken: false })
         continue
       }
@@ -37,11 +43,13 @@ export class GovernanceItemCircuitBreaker {
       const nextCount = (prev?.stalledCount || 0) + 1
       const wasBroken = Boolean(prev?.broken)
       const nowBroken = nextCount >= this.maxStalledRuns
+      const nowMs = Date.now()
       this._items.set(key, {
         stalledCount: nextCount,
         lastFingerprint: afterFp,
         broken: nowBroken,
-        brokenAt: nowBroken ? (prev?.brokenAt || new Date().toISOString()) : null,
+        brokenAt: nowBroken ? (prev?.brokenAt || new Date(nowMs).toISOString()) : null,
+        brokenAtMs: nowBroken ? (prev?.brokenAtMs || nowMs) : 0,
       })
       results.push({ key, stalledCount: nextCount, newlyBroken: nowBroken && !wasBroken })
     }

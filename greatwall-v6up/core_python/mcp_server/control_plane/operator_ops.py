@@ -29,7 +29,7 @@ from .operator_ops_helpers import (
     read_receipt,
     recent_receipts,
 )
-from .operator_policy import active_arrangements, drain_arrangement, effective_policy, epoch_id
+from .operator_policy import active_arrangements, drain_arrangement, effective_policy, epoch_id, load_effective_question_policy
 
 
 def operator_command(
@@ -90,6 +90,7 @@ def operator_command(
                 seed_families=seed_list,
                 max_revise_per_family=details.get("max_revise_per_family"),
                 human_reserve_slots=details.get("human_reserve_slots"),
+                model_routing_policy=details.get("model_routing_policy") if isinstance(details.get("model_routing_policy"), dict) else None,
             )
             data.update(p0_res)
             if workspace_root and seed_list:
@@ -545,6 +546,15 @@ def operator_command(
                 conn, workspace_root=workspace_root, proposal_id=proposal_id,
                 decision=dec, approved_by_source=actor_source, prepared_growth=prepared_growth,
             ))
+        elif operation == "set_model_routing":
+            from .model_routing import set_parse0_model_routing_policy
+            raw_policy = details.get("model_routing_policy")
+            if raw_policy is None and isinstance(details.get("policy"), dict):
+                raw_policy = details.get("policy")
+            if raw_policy is None:
+                raise FailClosedError(ERR_INVALID_INPUT, "set_model_routing 必填 details.model_routing_policy（传 {} 可恢复默认回退模式）")
+            saved_policy = set_parse0_model_routing_policy(conn, raw_policy)
+            data["model_routing_policy"] = saved_policy
         elif operation == "recover_queue":
             res = conn.execute(
                 """UPDATE runtime_effects SET status='PENDING',owner_instance_id='',lease_expires_at=NULL,
@@ -614,7 +624,7 @@ def admit_runtime_slot(
             return {"admitted": False}
         rows = active_arrangements(conn, persist_expiry=True)
         state = conn.execute("SELECT * FROM subproblem_runtime_state WHERE question_id=?", (node["question_id"],)).fetchone()
-        policy = effective_policy(rows, node["question_id"], node_id, base=dict(state) if state else None)
+        policy = load_effective_question_policy(conn, node["question_id"], node_id, arrangements=rows, state_row=state)
         explicit = conn.execute(
             "SELECT 1 FROM runtime_effects WHERE kind='SPAWN_PAIR' AND target_id=? AND target_generation=? AND status NOT IN ('CANCELLED','FAILED') AND json_extract(payload_json,'$.operator_named')=1",
             (node_id, generation),
@@ -626,11 +636,8 @@ def admit_runtime_slot(
             return {"admitted": False}
         if policy["dispatch_policy"] != "NORMAL" and not (explicit and policy["dispatch_policy"] == "NO_NEW_DISPATCH"):
             return {"admitted": False}
-        p0_row = conn.execute("SELECT max_revise_per_family, human_reserve_slots FROM parse0_contract WHERE contract_id='active'").fetchone()
-        p0_max_rev = int(p0_row["max_revise_per_family"]) if (p0_row and p0_row["max_revise_per_family"] is not None) else 1
-        p0_res_cap = int(p0_row["human_reserve_slots"]) if (p0_row and p0_row["human_reserve_slots"] is not None) else 1
-        max_rev_per_fam = max(0, int(policy.get("max_revise_per_family", p0_max_rev)))
-        res_slots_cap = max(0, int(policy.get("human_reserve_slots", p0_res_cap)))
+        max_rev_per_fam = max(0, int(policy["max_revise_per_family"]))
+        res_slots_cap = max(0, int(policy["human_reserve_slots"]))
         is_revise_slot = bool(int(node["is_revise_leaf"] or 0) == 1 or str(node["node_status"] or "") == "ACTIVE_REVISING")
         is_reserve_node = bool(int(node["is_human_reserve"] or 0) == 1 or explicit or str(node["branch_kind"] or "") == "HUMAN_SEEDED")
         if is_revise_slot:
