@@ -213,4 +213,24 @@ test('alpha.7-4: 多模型异构路由 6 种正交策略 + 反同构伴随/异�
     model_routing: { enabled: true, default_strategy: 'ROUND_ROBIN', model_pool: pool.slice(0, 2) },
   })
   assert.equal(normB.modelRoutingPolicy?.default_strategy, 'ROUND_ROBIN')
+
+  // 8) 双向结对反同构（伴随 PRE_SPAWN 先出生选 step5，探索者 UNIFORM_RANDOM 出生自动避开 step5 选 dsf）+ runtimeDefaultWindow 夹紧
+  const pBiPair = {
+    enabled: true,
+    model_pool: pool.slice(0, 2),
+    window_safety: { default_cap_tokens: 360_000, min_handoff_reserve_tokens: 8_000 },
+    role_policies: {
+      explorer: { strategy: 'UNIFORM_RANDOM', pool_ids: ['dsf', 'step5'] },
+      lineage_companion: { strategy: 'CONDITIONAL_HETEROGENEOUS', pool_ids: ['dsf', 'step5'], conditions: { anti_homophily_with_explorer: true } },
+    },
+  }
+  const expPick = resolveSessionModelRoute({
+    role: 'explorer',
+    policy: pBiPair,
+    routingContext: { node_companion_model: { provider: 'stepfun-thesis', model: 'step-5' } },
+    runtimeDefaultWindow: 48_000,
+    rng: () => 0.99,
+  })
+  assert.equal(expPick.modelId, 'dsf')
+  assert.equal(expPick.effectiveContextWindow, 48_000)
 })

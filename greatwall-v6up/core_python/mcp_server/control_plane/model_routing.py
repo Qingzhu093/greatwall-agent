@@ -228,6 +228,7 @@ def get_model_routing_context(
         "policy": policy,
         "family_id": "",
         "node_explorer_model": None,
+        "node_companion_model": None,
         "parent_explorer_model": None,
         "active_sibling_models": [],
         "family_primary_models": {},
@@ -248,6 +249,8 @@ def get_model_routing_context(
             am = _parse_json_dict(nrow["assigned_model_json"])
             if isinstance(am.get("explorer"), dict):
                 ctx["node_explorer_model"] = am["explorer"]
+            if isinstance(am.get("lineage_companion"), dict):
+                ctx["node_companion_model"] = am["lineage_companion"]
             pid = str(nrow["parent_node_id"] or "").strip()
             if pid:
                 prow = conn.execute("SELECT assigned_model_json FROM lineage_nodes WHERE node_id = ?", (pid,)).fetchone()

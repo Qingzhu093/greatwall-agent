@@ -21,9 +21,9 @@ _SENSITIVE_COMMENT_RE = re.compile(
 # 双盲脱敏纯叙述文档（.md / .txt，排除 .sha256）
 BLIND_DOC_SANITIZE_EXTS: frozenset[str] = frozenset({".md", ".txt"})
 
-# 双盲脱敏结构化数据文档（.json / .yaml / .yml / .csv）：仅精准脱敏真实系统 ID，严格保持语法与数值完整
+# 双盲脱敏结构化数据文档（.json / .jsonl / .ndjson / .yaml / .yml / .csv）：仅精准脱敏真实系统 ID，严格保持语法与数值完整
 # 可执行代码（.py / .lean / .sh 等）与校验文件（.sha256）保持 100% 字节不可变！
-BLIND_STRUCTURED_SANITIZE_EXTS: frozenset[str] = frozenset({".json", ".yaml", ".yml", ".csv"})
+BLIND_STRUCTURED_SANITIZE_EXTS: frozenset[str] = frozenset({".json", ".jsonl", ".ndjson", ".yaml", ".yml", ".csv"})
 
 
 def collect_db_sensitive_ids(conn: sqlite3.Connection | None) -> tuple[str, ...]:
@@ -157,4 +157,25 @@ def sanitize_blind_structured_text(
         except ValueError:
             # 非严格 JSON 时降级为纯文本精准系统 ID 替换
             return sanitize_blind_text(src, extra_ids=ids)
+    if ext_l in (".jsonl", ".ndjson"):
+        total_hits = 0
+        out_lines: list[str] = []
+        for raw_line in src.splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                out_lines.append(raw_line)
+                continue
+            try:
+                parsed_line = json.loads(stripped)
+                cleaned_line, line_hits = _sanitize_json_value(parsed_line, extra_ids=ids)
+                total_hits += line_hits
+                out_lines.append(json.dumps(cleaned_line, ensure_ascii=False) if line_hits > 0 else raw_line)
+            except ValueError:
+                cleaned_txt, line_hits = sanitize_blind_text(raw_line, extra_ids=ids)
+                total_hits += line_hits
+                out_lines.append(cleaned_txt)
+        if total_hits == 0:
+            return src, 0
+        suffix = "\n" if src.endswith("\n") else ""
+        return "\n".join(out_lines) + suffix, total_hits
     return sanitize_blind_text(src, extra_ids=ids)

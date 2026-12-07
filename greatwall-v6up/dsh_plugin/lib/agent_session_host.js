@@ -615,7 +615,7 @@ export class AgentSessionHost {
       title: sessionTitle,
     })
     if (assignedModelSnapshot && this.telemetry?.state?.sessions?.[effSid]) {
-      this.telemetry.state.sessions[effSid].assignedModel = assignedModelSnapshot
+      Object.assign(this.telemetry.state.sessions[effSid], { assignedModel: assignedModelSnapshot, provider: assignedModelSnapshot.provider, model: assignedModelSnapshot.model, effectiveContextWindow: assignedModelSnapshot.effectiveContextWindow || null })
       this.telemetry.flush?.()
     }
     if (

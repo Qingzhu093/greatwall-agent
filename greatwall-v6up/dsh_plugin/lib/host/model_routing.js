@@ -145,14 +145,29 @@ function pickWeighted(candidates, weightsMap, rngFn) {
   return candidates[candidates.length - 1]
 }
 
-function collectAvoidKeys(role, conditions, routingContext) {
+function collectAvoidKeys(role, conditions, routingContext, policy = null) {
   const avoid = new Set()
   const cond = conditions && typeof conditions === 'object' ? conditions : {}
   const ctx = routingContext && typeof routingContext === 'object' ? routingContext : {}
+  const compCond = policy?.role_policies?.lineage_companion?.conditions || {}
+  const expCond = policy?.role_policies?.explorer?.conditions || {}
+  const pairAntiHomophily = Boolean(
+    cond.anti_homophily_with_explorer ||
+    cond.anti_homophily_with_companion ||
+    cond.anti_homophily_with_pair ||
+    compCond.anti_homophily_with_explorer ||
+    compCond.anti_homophily_with_pair ||
+    expCond.anti_homophily_with_companion ||
+    expCond.anti_homophily_with_pair
+  )
 
-  // 1. 结对反同构：伴随避开同节点探索者所用模型（防止 37% 反思和 85% 策展同模回声室）
-  if (cond.anti_homophily_with_explorer && role === 'lineage_companion') {
+  // 1. 结对反同构（双向对称，兼容伴随 PRE_SPAWN 先于探索者出生的真实时序）
+  if (pairAntiHomophily && role === 'lineage_companion') {
     const k = modelIdentityKey(ctx.node_explorer_model || ctx.nodeExplorerModel)
+    if (k) avoid.add(k)
+  }
+  if (pairAntiHomophily && role === 'explorer') {
+    const k = modelIdentityKey(ctx.node_companion_model || ctx.nodeCompanionModel)
     if (k) avoid.add(k)
   }
   // 2. 异模交叉盲审：审稿官避开作者节点所用模型
@@ -274,12 +289,17 @@ export function resolveSessionModelRoute({
       return null
     }
   } else if (strategy === 'UNIFORM_RANDOM') {
-    const idx = Math.min(candidates.length - 1, Math.floor(randFn() * candidates.length))
-    picked = candidates[idx]
-    routingReason = `uniform_random(pool=${candidates.length})`
+    const avoidKeys = collectAvoidKeys(role, roleCfg.conditions, routingContext, policy)
+    const preferred = avoidKeys.size > 0 ? candidates.filter((m) => !avoidKeys.has(modelIdentityKey(m))) : candidates
+    const effectiveSet = preferred.length > 0 ? preferred : candidates
+    const idx = Math.min(effectiveSet.length - 1, Math.floor(randFn() * effectiveSet.length))
+    picked = effectiveSet[idx]
+    routingReason = preferred.length > 0 && avoidKeys.size > 0
+      ? `uniform_random+hetero(avoided=${avoidKeys.size},pool=${effectiveSet.length}/${candidates.length})`
+      : `uniform_random(pool=${candidates.length})`
   } else if (strategy === 'WEIGHTED_RANDOM') {
-    // 若同时附带可选软条件（如 avoid_active_family_siblings），优先在异构子池中按权重抽样，空则优雅降级
-    const avoidKeys = collectAvoidKeys(role, roleCfg.conditions, routingContext)
+    // 若同时附带可选软条件（如 avoid_active_family_siblings / pair 反同构），优先在异构子池中按权重抽样，空则优雅降级
+    const avoidKeys = collectAvoidKeys(role, roleCfg.conditions, routingContext, policy)
     const preferred = avoidKeys.size > 0 ? candidates.filter((m) => !avoidKeys.has(modelIdentityKey(m))) : candidates
     const effectiveSet = preferred.length > 0 ? preferred : candidates
     picked = pickWeighted(effectiveSet, roleCfg.weights, randFn)
@@ -287,7 +307,7 @@ export function resolveSessionModelRoute({
       ? `weighted_random+hetero(pool=${effectiveSet.length}/${candidates.length})`
       : `weighted_random(pool=${candidates.length})`
   } else if (strategy === 'CONDITIONAL_HETEROGENEOUS') {
-    const avoidKeys = collectAvoidKeys(role, roleCfg.conditions, routingContext)
+    const avoidKeys = collectAvoidKeys(role, roleCfg.conditions, routingContext, policy)
     const heteroCandidates = avoidKeys.size > 0
       ? candidates.filter((m) => !avoidKeys.has(modelIdentityKey(m)))
       : candidates
@@ -338,9 +358,14 @@ export function resolveSessionModelRoute({
   if (!picked) return null
 
   const ws = policy.window_safety || {}
+  const policyCap = Number(ws.default_cap_tokens || 0)
+  const runtimeCap = Number(runtimeDefaultWindow || 0)
+  const effectiveCap = policyCap > 0 && runtimeCap > 0
+    ? Math.min(policyCap, runtimeCap)
+    : (runtimeCap > 0 ? runtimeCap : (policyCap > 0 ? policyCap : 360_000))
   const clock = computeSafeWindowClock({
     modelPhysicalWindow: picked.physicalWindow,
-    defaultCapTokens: ws.default_cap_tokens || runtimeDefaultWindow,
+    defaultCapTokens: effectiveCap,
     cfgHandoffPct,
     minHandoffReserveTokens: ws.min_handoff_reserve_tokens || 16_000,
   })

@@ -89,7 +89,10 @@ def test_1_blind_sandbox_6_fixes_and_structured_sanitize(tmp_path: Path) -> None
         pdir = wt / "papers" / "long_geo"
         (pdir / "supporting").mkdir(parents=True, exist_ok=True)
         (pdir / "paper.md").write_text("# 长篇证明\n\n" + ("严谨推导内容。" * 10000), encoding="utf-8")
-        (pdir / "supporting" / "trace.jsonl").write_text('{"step": 1, "note": "ok"}\n', encoding="utf-8")
+        (pdir / "supporting" / "trace.jsonl").write_text(
+            json.dumps({"step": 1, "note": "ok", "node_id": nid, "family_id": "fam_q1_alpha"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
         (pdir / "supporting" / "meta.json").write_text(
             json.dumps({"author": nid, "family": "fam_q1_alpha", "score": 0.99}, ensure_ascii=False),
             encoding="utf-8",
@@ -139,9 +142,11 @@ def test_1_blind_sandbox_6_fixes_and_structured_sanitize(tmp_path: Path) -> None
         # 1) 同级 deliverables/code 与 deliverables/logs 镜像入沙箱
         assert (sb / "submission" / "appendix" / "deliverables" / "code" / "solver.py").is_file()
         assert (sb / "submission" / "supporting" / "deliverables" / "logs" / "summary.csv").is_file()
-        # 2) .json / .csv / obs_snapshots .yaml 均已精准脱敏且保留合法结构
+        # 2) .json / .jsonl / .csv / obs_snapshots .yaml 均已精准脱敏且保留合法结构
         meta_loaded = json.loads((sb / "submission" / "supporting" / "meta.json").read_text(encoding="utf-8"))
         assert meta_loaded["author"] == "<REDACTED_ID>" and meta_loaded["family"] == "<REDACTED_ID>" and meta_loaded["score"] == 0.99
+        jsonl_loaded = json.loads((sb / "submission" / "supporting" / "trace.jsonl").read_text(encoding="utf-8").strip())
+        assert jsonl_loaded["node_id"] == "<REDACTED_ID>" and jsonl_loaded["family_id"] == "<REDACTED_ID>" and jsonl_loaded["step"] == 1
         csv_txt = (sb / "submission" / "supporting" / "deliverables" / "logs" / "summary.csv").read_text(encoding="utf-8")
         assert nid not in csv_txt and "1.23" in csv_txt
         yaml_txt = (sb / "submission" / "obs_snapshots" / "Obs-001" / "notes.yaml").read_text(encoding="utf-8")
