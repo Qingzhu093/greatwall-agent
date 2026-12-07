@@ -595,10 +595,11 @@ def merge_stage1_and_stage2_verdict(
 
         entry_id = next_prefixed_id(conn, "internal_research_ledger", "entry_id", "L3-")
         if workspace_root:
+            fresh_rev = conn.execute("SELECT * FROM review_queue WHERE review_id = ?", (review_id,)).fetchone() or rev
             capsule_dir_abs, capsule_manifest_obj = freeze_l3_paper_capsule(
                 conn,
                 workspace_root=workspace_root,
-                review_row=rev,
+                review_row=fresh_rev,
                 entry_id=entry_id,
                 title=clean_title,
                 abstract_md=clean_abs,

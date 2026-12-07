@@ -289,6 +289,8 @@ def get_model_routing_context(
                     aam = _parse_json_dict(arow["assigned_model_json"])
                     if isinstance(aam.get("explorer"), dict):
                         ctx["review_author_model"] = aam["explorer"]
+                    elif aam.get("provider") and aam.get("model"):
+                        ctx["review_author_model"] = aam
 
     # 统计本题各学派最早/主绑定的模型，支持 per_family_sticky 与 avoid_other_families_primary
     if eff_qid:

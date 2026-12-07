@@ -406,9 +406,10 @@ export async function resolveHostSessionModelAndWindow(host, {
 } = {}) {
   const knownSess = sessionId ? host?.telemetry?.state?.sessions?.[sessionId] : null
   if (preferResume && knownSess?.assignedModel?.provider && knownSess?.assignedModel?.model) {
+    const prevReason = String(knownSess.assignedModel.routingReason || 'persisted')
     return {
       ...knownSess.assignedModel,
-      routingReason: `resume_locked:${knownSess.assignedModel.routingReason || 'persisted'}`,
+      routingReason: prevReason.startsWith('resume_locked:') ? prevReason : `resume_locked:${prevReason}`,
     }
   }
 
