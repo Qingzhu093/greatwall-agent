@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import html
+import io
 import ipaddress
 import json
 import re
@@ -98,28 +99,69 @@ def _make_academic_request(safe_url: str) -> urllib.request.Request:
     )
 
 
-def _http_get_text(url: str, *, timeout: float = 12.0, max_bytes: int = 450_000) -> str:
+def _http_get_bytes(url: str, *, timeout: float = 12.0, max_bytes: int = 450_000) -> tuple[bytes, str, str]:
     global _PREFER_DIRECT_NO_PROXY
     safe_url = _assert_public_https_url(url)
     if _PREFER_DIRECT_NO_PROXY:
         with _DIRECT_NO_PROXY_OPENER.open(_make_academic_request(safe_url), timeout=timeout) as resp:
             raw = resp.read(max_bytes)
+            ctype = str(resp.headers.get("Content-Type") or "")
             charset = resp.headers.get_content_charset() or "utf-8"
-        return raw.decode(charset, errors="replace")
+        return raw, ctype, charset
     try:
         with urllib.request.urlopen(_make_academic_request(safe_url), timeout=timeout) as resp:  # noqa: S310
             raw = resp.read(max_bytes)
+            ctype = str(resp.headers.get("Content-Type") or "")
             charset = resp.headers.get_content_charset() or "utf-8"
-        return raw.decode(charset, errors="replace")
+        return raw, ctype, charset
     except urllib.error.HTTPError:
         raise
     except (urllib.error.URLError, OSError):
         # 关键：urllib 默认 ProxyHandler 会原地改写旧 Request.host 为死代理地址，回退直连必须构造全新 Request 实例！
         with _DIRECT_NO_PROXY_OPENER.open(_make_academic_request(safe_url), timeout=timeout) as resp:
             raw = resp.read(max_bytes)
+            ctype = str(resp.headers.get("Content-Type") or "")
             charset = resp.headers.get_content_charset() or "utf-8"
         _PREFER_DIRECT_NO_PROXY = True
-        return raw.decode(charset, errors="replace")
+        return raw, ctype, charset
+
+
+def _http_get_text(url: str, *, timeout: float = 12.0, max_bytes: int = 450_000) -> str:
+    raw, _, charset = _http_get_bytes(url, timeout=timeout, max_bytes=max_bytes)
+    return raw.decode(charset, errors="replace")
+
+
+def _extract_pdf_text_best_effort(raw_bytes: bytes, *, max_pages: int = 8) -> tuple[str, str]:
+    """零强依赖尝试从内存 PDF 字节流抽取前 max_pages 页可读文本，失败返回 ('', '')。"""
+    for mod_name in ("pypdf", "PyPDF2"):
+        try:
+            mod = __import__(mod_name)
+            reader = mod.PdfReader(io.BytesIO(raw_bytes))
+            parts: list[str] = []
+            for page in reader.pages[:max_pages]:
+                txt = (page.extract_text() or "").strip()
+                if txt:
+                    parts.append(txt)
+            joined = "\n\n".join(parts).strip()
+            if len(joined) >= 120:
+                return joined, mod_name
+        except Exception:
+            continue
+    try:
+        import fitz  # type: ignore[import-not-found]
+
+        with fitz.open(stream=raw_bytes, filetype="pdf") as doc:
+            parts = []
+            for idx in range(min(max_pages, len(doc))):
+                txt = (doc[idx].get_text("text") or "").strip()
+                if txt:
+                    parts.append(txt)
+            joined = "\n\n".join(parts).strip()
+            if len(joined) >= 120:
+                return joined, "pymupdf"
+    except Exception:
+        pass
+    return "", ""
 
 
 def _reconstruct_openalex_abstract(inv_idx: dict[str, Any] | None) -> str:
@@ -360,14 +402,45 @@ def tool_query_academic_sources(
     oa_excerpt: dict[str, Any] | None = None
     if url_clean:
         try:
-            raw_txt = _http_get_text(url_clean, timeout=12.0, max_bytes=450_000)
-            if "<html" in raw_txt[:800].lower() or "<body" in raw_txt[:1500].lower():
-                p = _CompactHTMLTextExtractor()
-                p.feed(raw_txt)
-                cleaned = p.get_text()
+            # 若 oa_url 指向 arXiv PDF，自动切往官方 HTML/ar5iv 提取，彻底绕开二进制流
+            arxiv_pdf_m = re.search(r"arxiv\.org/pdf/([^/?#]+?)(?:\.pdf)?(?:[?#]|$)", url_clean, re.IGNORECASE)
+            if arxiv_pdf_m:
+                converted = _fetch_arxiv_fulltext_excerpt(arxiv_pdf_m.group(1))
+                oa_excerpt = {
+                    "oa_url": url_clean,
+                    "redirected_to_arxiv_html": True,
+                    **converted,
+                }
             else:
-                cleaned = raw_txt
-            oa_excerpt = {"oa_url": url_clean, "excerpt": cleaned[:6500]}
+                raw_bytes, ctype, charset = _http_get_bytes(url_clean, timeout=12.0, max_bytes=1_500_000)
+                is_pdf = ("application/pdf" in ctype.lower()) or raw_bytes.lstrip()[:5] == b"%PDF-"
+                if is_pdf:
+                    pdf_txt, engine = _extract_pdf_text_best_effort(raw_bytes)
+                    if pdf_txt:
+                        oa_excerpt = {
+                            "oa_url": url_clean,
+                            "content_type": "application/pdf",
+                            "extracted_by": engine,
+                            "read_depth_hint": "full_text",
+                            "excerpt": pdf_txt[:6500],
+                        }
+                    else:
+                        oa_excerpt = {
+                            "oa_url": url_clean,
+                            "content_type": "application/pdf",
+                            "read_depth_hint": "pdf_binary_unavailable",
+                            "excerpt": "",
+                            "note": "目标链接为二进制 PDF，当前环境无法直接抽取纯文本；请优先使用 arxiv_id 拉取 HTML 全文或基于 OpenAlex/Crossref/arXiv 摘要建卡，切勿重复抓取该 PDF 链接。",
+                        }
+                else:
+                    raw_txt = raw_bytes[:450_000].decode(charset, errors="replace")
+                    if "<html" in raw_txt[:800].lower() or "<body" in raw_txt[:1500].lower():
+                        p = _CompactHTMLTextExtractor()
+                        p.feed(raw_txt)
+                        cleaned = p.get_text()
+                    else:
+                        cleaned = raw_txt
+                    oa_excerpt = {"oa_url": url_clean, "excerpt": cleaned[:6500]}
         except Exception as exc:
             source_errors["oa_url"] = f"{type(exc).__name__}: {exc}"
 

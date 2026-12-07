@@ -302,11 +302,16 @@ def operator_command(
                 raise FailClosedError(ERR_CONFLICT, f"研讨会 {cid!r} 已终结 ({conf['status']})，不可再插话")
             replace_existing = bool(details.get("replace_existing", False))
             prev_h = str(conf["human_agenda_md"] or "").strip()
-            merged_h = agenda_md if replace_existing else ((prev_h + "\n\n" + agenda_md).strip() if prev_h else agenda_md)
+            already_present = (not replace_existing) and bool(prev_h) and (agenda_md in prev_h)
+            if already_present:
+                merged_h = prev_h
+            else:
+                merged_h = agenda_md if replace_existing else ((prev_h + "\n\n" + agenda_md).strip() if prev_h else agenda_md)
             ag_obj = json.loads(conf["agenda_json"] or "{}")
             ag_obj["human_agenda_md"] = merged_h
             bs = json.loads(conf["board_state_json"] or "{}") if "board_state_json" in conf.keys() else {}
-            if bool(details.get("post_to_board", True)):
+            posted_now = False
+            if bool(details.get("post_to_board", True)) and not already_present:
                 posts = list(bs.get("posts") or [])
                 if replace_existing:
                     for old_p in posts:
@@ -327,11 +332,17 @@ def operator_command(
                     "at": now,
                 })
                 bs["posts"] = posts
+                posted_now = True
             conn.execute(
                 "UPDATE wave_conferences SET human_agenda_md=?, agenda_json=?, board_state_json=? WHERE conference_id=?",
                 (merged_h, _dump(ag_obj), _dump(bs), cid),
             )
-            data.update({"conference_id": cid, "human_agenda_md": merged_h, "posted_to_board": bool(details.get("post_to_board", True))})
+            data.update({
+                "conference_id": cid,
+                "human_agenda_md": merged_h,
+                "posted_to_board": posted_now,
+                "deduplicated": already_present,
+            })
         elif operation == "subproblem_govern":
             from ..mcp_core_helpers import next_prefixed_id
             from .subproblem_locks import get_subproblem_active_spec_revision

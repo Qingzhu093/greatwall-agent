@@ -355,7 +355,7 @@ export class WaveConferenceRunner {
           archiveOnComplete: false,
           allowedMcpOverride: SEALED_COMPANION_CONFERENCE_TOOLS,
           signal,
-          prompt: buildFollowupPrompt({ cid, waveNo, nid, bid, curRound, section, personalFocus, liveBanner }),
+          prompt: buildFollowupPrompt({ cid, waveNo, nid, bid, curRound, section, personalFocus, liveBanner, humanAgendaBanner }),
         })
       }))
       if (results.some((r) => r?.isAbnormalEnd)) {

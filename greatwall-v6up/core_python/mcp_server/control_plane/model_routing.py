@@ -197,19 +197,26 @@ def record_node_model_binding(
     if row is None:
         return {"recorded": False}
     cur = _parse_json_dict(row["assigned_model_json"])
+    eff_win = int(binding.get("effectiveContextWindow") or binding.get("effective_context_window") or 0)
     cur[role_k] = {
         "model_id": str(binding.get("modelId") or binding.get("model_id") or ""),
         "provider": str(binding.get("provider") or ""),
         "model": str(binding.get("model") or ""),
-        "effective_context_window": int(binding.get("effectiveContextWindow") or binding.get("effective_context_window") or 0),
+        "effective_context_window": eff_win,
         "routing_reason": str(binding.get("routingReason") or binding.get("routing_reason") or ""),
         "recorded_at": utc_now_iso(),
     }
     with rw_immediate_tx(conn):
-        conn.execute(
-            "UPDATE lineage_nodes SET assigned_model_json = ? WHERE node_id = ?",
-            (json.dumps(cur, ensure_ascii=False), nid),
-        )
+        if eff_win > 0:
+            conn.execute(
+                "UPDATE lineage_nodes SET assigned_model_json = ?, effective_context_window = ? WHERE node_id = ?",
+                (json.dumps(cur, ensure_ascii=False), eff_win, nid),
+            )
+        else:
+            conn.execute(
+                "UPDATE lineage_nodes SET assigned_model_json = ? WHERE node_id = ?",
+                (json.dumps(cur, ensure_ascii=False), nid),
+            )
     return {"recorded": True, "node_id": nid, "assigned_model": cur}
 
 

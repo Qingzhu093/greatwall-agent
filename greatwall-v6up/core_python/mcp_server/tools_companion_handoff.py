@@ -238,7 +238,7 @@ def tool_submit_node_handoff(
     # 自动用 about_md 回填数据库 headline_summary 列，确保下游谱系/UI/研讨会徽章零破坏
     headline = " ".join(about.split())[:headline_hard]
 
-    grade = str(evidence_grade or "").strip().upper()
+    grade = str(evidence_grade if evidence_grade not in (None, "") else "NONE").strip().upper()
     if grade not in ALLOWED_EVIDENCE_GRADES:
         raise FailClosedError(ERR_INVALID_INPUT, f"非法 evidence_grade={evidence_grade!r}，仅允许 {sorted(ALLOWED_EVIDENCE_GRADES)}")
 

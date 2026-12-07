@@ -154,10 +154,11 @@ export function buildPortfolioChairModerationPrompt({ cid, waveNo, used, partici
   ].filter(Boolean).join('\n\n')
 }
 
-export function buildFollowupPrompt({ cid, waveNo, nid, curRound, section, personalFocus, liveBanner = '' }) {
+export function buildFollowupPrompt({ cid, waveNo, nid, curRound, section, personalFocus, liveBanner = '', humanAgendaBanner = '' }) {
   const secLabel = section === 'PORTFOLIO' ? '算力区（PORTFOLIO）' : '学术区（ACADEMIC）'
   return [
     `【研讨会 Wave ${waveNo} · ${secLabel} 主席点名追辩（全局 R${curRound}）】`,
+    humanAgendaBanner || '',
     liveBanner || '',
     `主席请你围绕以下**专属焦点**展开回应（独立判断，不必迎合他人）：`,
     personalFocus,

@@ -408,3 +408,147 @@ def test_5_heterogeneous_model_routing_parse0_and_hot_update(tmp_path: Path) -> 
         assert ctx["policy"]["enabled"] is True
         assert ctx["node_explorer_model"]["model"] == "deepseek-v4.1-flash"
         assert ctx["family_primary_models"]["fam_q1_alpha"]["model"] == "deepseek-v4.1-flash"
+
+
+def test_6_stage2_peer_review_ledger_and_pdf_oa_and_agenda_idempotency(tmp_path: Path, monkeypatch) -> None:
+    from core_python.mcp_server import academic_search_engine as ase
+    from core_python.mcp_server.tools_verifier_stage2 import tool_submit_stage2_verify_verdict
+
+    ws, conn = _setup_workspace_and_db(tmp_path)
+    with closing(conn):
+        # 1) 端到端验证 Stage 2 终审写入的 stage2_ledger_json 能完整渲染到 L3-001/PEER_REVIEW.md（非（无条目））
+        lead = add_frontier_lead(conn, question_id="Q1", family_id="fam_q1_alpha", goal_md="账本渲染回归测试", lead_kind="EXTEND")
+        node = spawn_node_for_frontier_lead(conn, workspace_root=str(ws), lead_id=lead["lead_id"])
+        snap = tmp_path / "snap_ledger"
+        (snap / "manuscript").mkdir(parents=True, exist_ok=True)
+        (snap / "manuscript" / "paper.md").write_text("# 回归测试论文\n\n" + ("这是完整的定理证明与独立验算结果。" * 25), encoding="utf-8")
+        now = utc_now_iso()
+        rid = "rev_ledger_reg"
+        with rw_immediate_tx(conn):
+            conn.execute(
+                "UPDATE lineage_nodes SET node_status='SEALED', retained_snapshot_abs_path=?, briefing_sealed_at=? WHERE node_id=?",
+                (str(snap), now, node["node_id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO review_queue(
+                    review_id, question_id, source_node_id, origin_research_node_id, source_type,
+                    proposer_session_id, review_status, candidate_tier, spec_revision, stage1_ledger_json, stage1_locked_at,
+                    manuscript_title, manuscript_dir_rel_path, artifact_snapshot_abs_path,
+                    manuscript_lineage_key, created_at, updated_at
+                ) VALUES (?, 'Q1', ?, ?, 'LEVEL1_MANUSCRIPT', 'gw-comp-x', 'STAGE2_BLIND_VERIFY', 'CORE_L3', 0, ?, ?, ?, 'manuscript', ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    node["node_id"],
+                    node["node_id"],
+                    json.dumps({"triage_tier": "CORE_L3", "goal_coverage": "STEP_ONLY", "novelty_score": 7, "significance_score": 8}),
+                    now,
+                    "回归测试论文",
+                    str(snap),
+                    rid,
+                    now,
+                    now,
+                ),
+            )
+        s2 = tool_submit_stage2_verify_verdict(
+            conn,
+            workspace_root=str(ws),
+            caller_role="library_verifier",
+            session_id="gw_ver_ledger_111111",
+            review_id=rid,
+            question_id="Q1",
+            verify_verdict="VERIFIED_FULL",
+            rigor_score=9,
+            abstract_md="验证 Stage 2 独立红队核验的证据账本可完整无损冻结并渲染至 PEER_REVIEW.md 档案中。",
+            exact_verified_scope_md="有限构型精确检验：全量核验 C1 核心定理并独立脚本复现。",
+            reviewer_comment_md="Stage 2 核验全部通过。",
+            ledger_items=[{"claim": "C1 核心定理精确成立", "verdict": "VERIFIED", "evidence_location_and_quote": "独立重跑脚本 100% 复现"}],
+        )
+        assert s2["ok"] is True
+        entry_id = s2["data"].get("created_l3_id")
+        assert entry_id == "L3-001", f"unexpected stage2 data: {s2['data']}"
+        pr_md = (Path(s2["data"]["capsule_dir_abs_path"]) / "PEER_REVIEW.md").read_text(encoding="utf-8")
+        assert "（无条目）" not in pr_md
+        assert "C1 核心定理精确成立" in pr_md and "独立重跑脚本 100% 复现" in pr_md
+
+        # 2) academic_search_engine 遇 PDF 二进制流绝不输出 %PDF- 乱码
+        monkeypatch.setattr(
+            ase,
+            "_http_get_bytes",
+            lambda url, **kw: (b"%PDF-1.5\n\xe2\xe3\xcf\xd3binary_garbage_stream", "application/pdf", "utf-8"),
+        )
+        monkeypatch.setattr(ase, "_extract_pdf_text_best_effort", lambda raw, **kw: ("", ""))
+        qres = ase.tool_query_academic_sources(
+            conn,
+            caller_role="external_surveyor",
+            session_id="gw-surv",
+            oa_url="https://example.org/paper.pdf",
+        )
+        assert qres["ok"] is True
+        oa_ex = qres["data"]["oa_excerpt"]
+        assert oa_ex["read_depth_hint"] == "pdf_binary_unavailable"
+        assert "%PDF-" not in oa_ex["excerpt"]
+
+        # 3) inject_conference_agenda 重复注入同一段文字幂等去重，不叠字也不重发帖
+        conf = check_and_open_wave_conference(conn, question_id="Q1", force=True)
+        assert conf is not None
+        cid = conf["conference_id"]
+        r1 = operator_command(
+            conn,
+            operation="inject_conference_agenda",
+            actor_source="gw_chief_human",
+            details={"conference_id": cid, "human_agenda_md": "请重点核查新界限。"},
+            workspace_root=str(ws),
+        )
+        r2 = operator_command(
+            conn,
+            operation="inject_conference_agenda",
+            actor_source="gw_chief_human",
+            details={"conference_id": cid, "human_agenda_md": "请重点核查新界限。"},
+            workspace_root=str(ws),
+        )
+        assert r1["posted_to_board"] is True and r2["posted_to_board"] is False and r2["deduplicated"] is True
+        row = conn.execute("SELECT human_agenda_md, board_state_json FROM wave_conferences WHERE conference_id=?", (cid,)).fetchone()
+        assert row["human_agenda_md"].count("请重点核查新界限。") == 1
+        posts = json.loads(row["board_state_json"] or "{}").get("posts") or []
+        assert sum(1 for p in posts if p.get("speech_act") == "HUMAN_AGENDA_INJECTION") == 1
+
+        # 4) submit_node_handoff 收到 JSON null (None) 的 evidence_grade 时自动归一化为 NONE，不陷入死循环
+        lead_none = add_frontier_lead(conn, question_id="Q1", family_id="fam_q1_alpha", goal_md="纯理论空值回归", lead_kind="EXTEND")
+        node_none = spawn_node_for_frontier_lead(conn, workspace_root=str(ws), lead_id=lead_none["lead_id"])
+        ho_none = tool_submit_node_handoff(
+            conn,
+            workspace_root=str(ws),
+            caller_role="lineage_companion",
+            session_id="gw-comp-none",
+            node_id=node_none["node_id"],
+            branch_id=node_none["branch_id"],
+            question_id="Q1",
+            about_md="纯理论分析节点，无代码工件与仪器观测，仅交接清晰边界。",
+            topics=["pure_theory"],
+            readme_md="# 纯理论笔记\n\n" + ("完整记录推演边界、反例与下一代最小判别建议。" * 15),
+            evidence_grade=None,  # type: ignore[arg-type]
+            obs_ids=[],
+        )
+        assert ho_none["ok"] is True
+        g_row = conn.execute("SELECT evidence_grade FROM lineage_nodes WHERE node_id=?", (node_none["node_id"],)).fetchone()
+        assert g_row["evidence_grade"] == "NONE"
+
+        # 5) resolve_effective_context_window 读取 model_routing_json.window_safety.default_cap_tokens
+        from core_python.mcp_server.mcp_core_helpers import resolve_effective_context_window
+        operator_command(
+            conn,
+            operation="set_model_routing",
+            actor_source="gw_chief_human",
+            details={
+                "model_routing_policy": {
+                    "enabled": True,
+                    "default_strategy": "UNIFORM_RANDOM",
+                    "model_pool": [{"id": "m1", "provider": "p1", "model": "mod1", "physical_window": 1000000}],
+                    "window_safety": {"default_cap_tokens": 80000, "min_handoff_reserve_tokens": 10000},
+                }
+            },
+            workspace_root=str(ws),
+        )
+        assert resolve_effective_context_window(conn) == 80000

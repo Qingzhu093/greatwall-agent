@@ -309,15 +309,24 @@ def resolve_effective_context_window(
                 pass
     if conn is not None:
         try:
-            p0 = conn.execute("SELECT total_budget_json FROM parse0_contract WHERE contract_id = 'active'").fetchone()
-            if p0 and p0["total_budget_json"]:
-                tb = json.loads(p0["total_budget_json"] or "{}")
-                if isinstance(tb, dict):
-                    raw_w = tb.get("effective_context_window") or tb.get("context_window_tokens")
-                    if raw_w:
-                        iv = int(raw_w)
-                        if iv > 0:
-                            return min(cap, iv)
+            p0 = conn.execute(
+                "SELECT total_budget_json, model_routing_json FROM parse0_contract WHERE contract_id = 'active'"
+            ).fetchone()
+            if p0:
+                best: int | None = None
+                if p0["total_budget_json"]:
+                    tb = json.loads(p0["total_budget_json"] or "{}")
+                    if isinstance(tb, dict):
+                        raw_w = tb.get("effective_context_window") or tb.get("context_window_tokens")
+                        if raw_w and int(raw_w) > 0:
+                            best = int(raw_w)
+                if "model_routing_json" in p0.keys() and p0["model_routing_json"]:
+                    mr = json.loads(p0["model_routing_json"] or "{}")
+                    ws_cap = ((mr.get("window_safety") or {}) if isinstance(mr, dict) else {}).get("default_cap_tokens")
+                    if ws_cap and int(ws_cap) > 0:
+                        best = min(best, int(ws_cap)) if best is not None else int(ws_cap)
+                if best is not None and best > 0:
+                    return min(cap, best)
         except Exception:
             pass
     return cap
