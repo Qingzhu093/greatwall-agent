@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { normalizeInitParse0Payload } from '../lib/control_service.js'
 import { runContextHoliday } from '../lib/host/context_holiday.js'
 import { computeSafeWindowClock, resolveSessionModelRoute } from '../lib/host/model_routing.js'
 import { WaveConferenceRunner } from '../lib/orchestrator/wave_conference_runner.js'
@@ -198,4 +199,18 @@ test('alpha.7-4: 多模型异构路由 6 种正交策略 + 反同构伴随/异�
   const tinyClock = computeSafeWindowClock({ modelPhysicalWindow: 64_000, cfgHandoffPct: 0.85, minHandoffReserveTokens: 16_000 })
   assert.equal(tinyClock.effectiveContextWindow, 64_000)
   assert.equal(tinyClock.safeHandoffPct, 0.75)
+
+  // 7) Parse 0 normalizeInitParse0Payload 完整透传 model_routing_policy / model_routing
+  const normA = normalizeInitParse0Payload({
+    goal_and_completion_md: 'demo',
+    subquestions: ['Q1'],
+    model_routing_policy: { enabled: true, default_strategy: 'UNIFORM_RANDOM', model_pool: pool.slice(0, 2) },
+  })
+  assert.equal(normA.modelRoutingPolicy?.default_strategy, 'UNIFORM_RANDOM')
+  const normB = normalizeInitParse0Payload({
+    goal_and_completion_md: 'demo',
+    subquestions: ['Q1'],
+    model_routing: { enabled: true, default_strategy: 'ROUND_ROBIN', model_pool: pool.slice(0, 2) },
+  })
+  assert.equal(normB.modelRoutingPolicy?.default_strategy, 'ROUND_ROBIN')
 })

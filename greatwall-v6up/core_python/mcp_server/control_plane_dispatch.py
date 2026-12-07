@@ -190,6 +190,7 @@ def dispatch_control_call(
                 human_reserve_slots=p.get("human_reserve_slots"),
                 max_active_branches_per_question=p.get("max_active_branches_per_question"),
                 max_active_branches_by_question=p.get("max_active_branches_by_question"),
+                model_routing_policy=p.get("model_routing_policy") if isinstance(p.get("model_routing_policy"), dict) else (p.get("model_routing") if isinstance(p.get("model_routing"), dict) else None),
             )
             return {"ok": True, "data": res}
 

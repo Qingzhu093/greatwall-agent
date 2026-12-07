@@ -1,12 +1,12 @@
 ---
 name: greatwall-research-loop
-description: 长城 Agent v0.4.3-alpha.6 通用科学发现主控冷启动与协同规程（8 角色物理分权 × 42 窄工具 × Parse 0 全显式三桶算力 × 正线演化树与独立退修轨分离 × 路线 B 单节点本地轻 Git × 颠倒双盲审极简三出口 × 37% 博导深度反思 × 双大区真自由研讨会）。
+description: 长城 Agent v0.4.3-alpha.7 通用科学发现主控冷启动与协同规程（8 角色物理分权 × 42 窄工具 × Parse 0 全显式三桶算力与 6 策略多模型异构路由 × Git 路线 B+ × 62%/85% 双拍节律与 24 题夜科学 × 颠倒双盲审极简三出口 × 双大区真自由研讨会）。
 ---
 
-# 长城 Agent `v0.4.3-alpha.6` 启动总控实操规程
+# 长城 Agent `v0.4.3-alpha.7` 启动总控实操规程
 
 > **核心定位**：
-> - GreatWall `v0.4.3-alpha.6` 是面向**纯数学定理证明、开放式科学机理探究、理论计算机与算法极值、复杂系统建模**等前沿开放课题的通用自主科学共同体系统。
+> - GreatWall `v0.4.3-alpha.7` 是面向**纯数学定理证明、开放式科学机理探究、理论计算机与算法极值、复杂系统建模**等前沿开放课题的通用自主科学共同体系统。
 > - **本规程 + `greatwall_orchestrate` 工具参数即为冷启动所需的全部完整指引**（切勿全盘搜索插件安装目录或 `asar` 包）。
 > - 启动后的日常科研讨论、查阅节点微仓库与典藏胶囊、审阅会后/按需专题综述 `[SURVEY-###]`、学派树扩缩编/休耕/剪枝/对称交融、以及 4 类高阶审批单签批，统一通过常驻 **「长城 · 科研总控 (`gw-chief`)」** 或右侧「长城科研指挥舱」进行。
 
@@ -44,7 +44,7 @@ description: 长城 Agent v0.4.3-alpha.6 通用科学发现主控冷启动与协
      - `human_reserve_slots`：独立的总预备队保留槽数（如 `1`）；
      - `max_revise_per_family`：独立的每树并发退修短槽上限（如 `1`）；
      - `total_budget`：人类未设限时保持 `{}`（不自行编造数字）；
-   - **⑥ 自主档位与交付规范**（默认 `autonomy_mode: "AUTOPILOT"`，物理禁用 `PAUSE_FOR_HUMAN`，战略权衡记入 `human_review_notes_md`）。
+   - **⑥ 多模型异构路由与自主档位**（可选 `model_routing_policy`：支持 `FIXED_BY_ROLE / UNIFORM_RANDOM / WEIGHTED_RANDOM / CONDITIONAL_HETEROGENEOUS / PER_FAMILY_STICKY / ROUND_ROBIN`，配好本机可用 `model_pool` 即可实现跨模型异构探索与跨窗口自适应时钟，且支持运行期通过 `chief_operate(set_model_routing)` 热切；默认 `autonomy_mode: "AUTOPILOT"`，物理禁用 `PAUSE_FOR_HUMAN`）。
    - **对齐暂停**：输出完整《Parse 0 启动表单》与任何待确认的语义疑点，**等人类明确确认后再进入第 3 步**。
 3. **第 3 步：调用 `init` 落盘启动契约**
    - 人类确认后，调用 `greatwall_orchestrate(action="init", workspace_root="<绝对路径>", ...)`，显式传入上述全部算力与学派参数。

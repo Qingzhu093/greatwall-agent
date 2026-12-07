@@ -92,6 +92,11 @@ export const ORCHESTRATE_TOOL_SCHEMA = Object.freeze({
     },
     max_revise_per_family: { type: 'integer', description: '可选：每棵活跃学派树并发按需退修短槽上限（0–5，默认 1；独立短槽桶，不挤占主线槽）' },
     human_reserve_slots: { type: 'integer', description: '可选：总预备队保留槽配额（默认 1；独立保留桶，保障人类新开支线或人工介入即时启动）' },
+    model_routing_policy: {
+      type: 'object',
+      additionalProperties: true,
+      description: '可选：Parse 0 多模型异构路由策略（enabled / default_strategy [FIXED_BY_ROLE|UNIFORM_RANDOM|WEIGHTED_RANDOM|CONDITIONAL_HETEROGENEOUS|PER_FAMILY_STICKY|ROUND_ROBIN] / model_pool / role_policies / window_safety）。可在运行期通过 chief_operate(set_model_routing) 随时热更新。',
+    },
   },
   required: ['action', 'workspace_root'],
 })

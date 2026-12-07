@@ -71,6 +71,7 @@ export function normalizeInitParse0Payload(args = {}) {
   const rawHumanReserve = src.human_reserve_slots ?? src.humanReserveSlots
   const rawMaxActivePerQ = src.max_active_branches_per_question ?? src.maxActiveBranchesPerQuestion ?? src.max_active_branches ?? src.maxActiveBranches
   const rawMaxActiveByQ = src.max_active_branches_by_question ?? src.maxActiveBranchesByQuestion
+  const rawModelRouting = src.model_routing_policy ?? src.modelRoutingPolicy ?? src.model_routing ?? src.modelRouting
   return {
     goalAndCompletionMd: goalText,
     subquestions: subQs,
@@ -97,6 +98,7 @@ export function normalizeInitParse0Payload(args = {}) {
     humanReserveSlots: rawHumanReserve == null || rawHumanReserve === '' ? null : Number(rawHumanReserve),
     maxActiveBranchesPerQuestion: rawMaxActivePerQ == null || rawMaxActivePerQ === '' ? null : Number(rawMaxActivePerQ),
     maxActiveBranchesByQuestion: rawMaxActiveByQ && typeof rawMaxActiveByQ === 'object' && !Array.isArray(rawMaxActiveByQ) ? rawMaxActiveByQ : null,
+    modelRoutingPolicy: rawModelRouting && typeof rawModelRouting === 'object' && !Array.isArray(rawModelRouting) ? rawModelRouting : null,
   }
 }
 
@@ -251,6 +253,7 @@ export class GreatwallControlService {
           ...(Number.isInteger(norm.humanReserveSlots) ? { human_reserve_slots: norm.humanReserveSlots } : {}),
           ...(Number.isInteger(norm.maxActiveBranchesPerQuestion) ? { max_active_branches_per_question: norm.maxActiveBranchesPerQuestion } : {}),
           ...(norm.maxActiveBranchesByQuestion ? { max_active_branches_by_question: norm.maxActiveBranchesByQuestion } : {}),
+          ...(norm.modelRoutingPolicy ? { model_routing_policy: norm.modelRoutingPolicy } : {}),
         })
         if (res?.ok) {
           orchestrator.host.sharedInputPaths = Array.isArray(res?.data?.shared_inputs_rel_paths)
