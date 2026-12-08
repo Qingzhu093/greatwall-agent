@@ -712,6 +712,18 @@ def tool_resolve_works_ticket(
             target_node_ids=eff_targets,
             cancel_event=cancel_event,
         )
+        disc_results = disc_report.get("results") or []
+        ok_cnt = sum(1 for r in disc_results if str(r.get("status") or "").upper() == "OK")
+        if disc_results and ok_cnt == 0:
+            err_preview = "; ".join(
+                f"{r.get('node_id')}:{r.get('status')}({str(r.get('details') or '')[:120]})"
+                for r in disc_results[:3]
+            )
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                f"判别器 {eff_inst_id} 对全部 {len(disc_results)} 个冻结目标节点直测均未返回 OK（0/{len(disc_results)}），"
+                f"拒绝假结案并保留该仪器活跃以便原地修复后重试 resolve_works_ticket。报错摘要：{err_preview}",
+            )
 
     now = utc_now_iso()
     with rw_immediate_tx(conn):

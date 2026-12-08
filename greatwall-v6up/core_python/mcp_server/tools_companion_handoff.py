@@ -378,7 +378,10 @@ def tool_submit_node_handoff(
         repo_readme_parts.extend(["", "## 已证实死胡同与精确边界", *de_lines])
     if repo_omitted_md:
         repo_readme_parts.extend(["", "> 注：部分超量/超大纯数据或日志文件已按物理防爆上限优雅省略，详见本仓库 `OMITTED_LARGE_DATA.md`。"])
-    (Path(node_snap_path) / "README.md").write_text("\n".join(repo_readme_parts).rstrip() + "\n", encoding="utf-8")
+    readme_full = "\n".join(repo_readme_parts).rstrip() + "\n"
+    (Path(node_snap_path) / "README.md").write_text(readme_full, encoding="utf-8")
+    if Path(str(node["worktree_abs_path"])).is_dir():
+        (Path(str(node["worktree_abs_path"])) / "README.md").write_text(readme_full, encoding="utf-8")
 
     for lm in clean_lemmas:
         lm["snapshot_abs_path"] = node_snap_path

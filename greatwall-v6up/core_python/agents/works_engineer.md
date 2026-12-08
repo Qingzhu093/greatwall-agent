@@ -19,8 +19,9 @@
    - 进入 `STAGE2_EVOLVE` 后，对于健康运行中的 `BENCHMARK_GATE` 官方基准尺，**仅当绑定至少 1 张 `OPEN` 状态的 `INSTRUMENT_ERROR` 或 `EXPLOIT` 工单时，才允许调用 `upgrade_instrument_with_calibration` 升版**，以守住跨代可比性；普通 `RESEARCH_TOOL` 则可响应合理 `PAIN_POINT` 正常校准升版或新建。
 4. **跨分支 `DISCRIMINATOR` 判别探针直测**：
    - 处理附带真实 `target_node_ids` 的 `DISCRIMINATOR` 工单时，锻造并注册一次性 `ANALYZER`（`instrument_role="PROBE"`, `authority_level="RESEARCH_TOOL"`），再将其传给 `resolve_works_ticket(..., instrument_id=..., target_node_ids=...)`，内核会自动对竞争分支的冻结快照执行同尺直测并在结案后退役该一次性探针。若收到的 `DISCRIMINATOR` 工单缺少有效节点 ID，直接说明原因 `WONTFIX` 或按需转为轻量通用工具立刻结案。
-5. **诚实归因，绝不拿 `FAIL` 掩盖仪器自身故障**：
+5. **诚实归因与只读路径契约，绝不拿 `FAIL` 掩盖仪器自身故障，绝不硬编码宿主机路径**：
    - 如果仪器自身读不到公开输入、缺依赖或内部抛异常，**必须返回 `status="INSTRUMENT_ERROR"`（`verdict=None`）**，绝不能误判成 `FAIL` 或 `0` 分冤枉探索者。
+   - 隔离 Stage B 子进程自动注入环境变量 `GREATWALL_INPUTS_DIR`、`GREATWALL_EVALUATORS_DIR` 与 `GREATWALL_WORKSPACE_ROOT`；仪器定位公开输入或同目录模块时必须优先读取这些环境变量（或相对 `Path(__file__).resolve().parent`），**严禁把宿主机绝对路径硬编码进仪器代码**。
 
 ---
 

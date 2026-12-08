@@ -120,7 +120,7 @@ export async function measureSessionContextPct(ctx, liveSessions, sessionId, def
     if (s.pressureTokens > 0) return Math.min(1, s.pressureTokens / Math.max(1, s.contextWindow || effDefault))
   }
   try {
-    const sess = ctx?.sessions?.get?.(sid)
+    const sess = (typeof ctx?.get === 'function' ? ctx.get('sessions') : ctx?.sessions)?.get?.(sid)
     let events = typeof sess?.snapshotEvents === 'function' ? sess.snapshotEvents() : null
     if (!Array.isArray(events) && typeof ctx?.sessionQuery?.listEvents === 'function') {
       events = await ctx.sessionQuery.listEvents(sid)

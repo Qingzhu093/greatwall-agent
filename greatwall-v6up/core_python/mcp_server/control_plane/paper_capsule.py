@@ -429,8 +429,11 @@ def freeze_l3_paper_capsule(
     try:
         raw_s2 = (review_row["stage2_ledger_json"] if "stage2_ledger_json" in review_row.keys() else None) or review_row["stage1_ledger_json"] or "[]"
         parsed_led = json.loads(raw_s2)
-        if isinstance(parsed_led, dict) and isinstance(parsed_led.get("ledger_items"), list):
-            verify_items = parsed_led["ledger_items"]
+        if isinstance(parsed_led, dict):
+            if isinstance(parsed_led.get("ledger_items"), list):
+                verify_items = parsed_led["ledger_items"]
+            elif isinstance(parsed_led.get("claims_to_verify"), list):
+                verify_items = parsed_led["claims_to_verify"]
         elif isinstance(parsed_led, list):
             verify_items = parsed_led
     except Exception:
@@ -438,10 +441,14 @@ def freeze_l3_paper_capsule(
     ledger_lines = []
     for idx, it in enumerate(verify_items, 1):
         if isinstance(it, dict):
+            claim_txt = str(it.get("claim") or it.get("statement_md") or "").strip()
+            verdict_txt = str(it.get("verdict") or ("VERIFIED" if it.get("is_verified") else "UNVERIFIED")).strip()
+            ev_txt = str(it.get("evidence_location_and_quote") or it.get("falsification_check_md") or "").strip()
+            chk_txt = str(it.get("sandbox_check_cmd_or_note") or it.get("check_note") or "").strip() or "N/A"
             ledger_lines.append(
-                f"{idx}. [{'VERIFIED' if it.get('is_verified') else 'UNVERIFIED'}] {it.get('claim', '')}\n"
-                f"   - Evidence: {it.get('evidence_location_and_quote', '')}\n"
-                f"   - Check: {it.get('sandbox_check_cmd_or_note', '') or 'N/A'}"
+                f"{idx}. [{verdict_txt}] {claim_txt}\n"
+                f"   - Evidence: {ev_txt}\n"
+                f"   - Check: {chk_txt}"
             )
     ledger_md = sanitize_blind_str("\n".join(ledger_lines), extra_ids=sensitive_ids) if ledger_lines else "（无条目）"
     peer_review_md = (

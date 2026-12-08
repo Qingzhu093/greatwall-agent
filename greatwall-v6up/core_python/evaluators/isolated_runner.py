@@ -506,6 +506,32 @@ def _run_stage_a_python(
         return True, stage_a_data, ""
 
 
+def _derive_stage_b_env_paths(instrument_file: Path, artifact_payload: Any) -> dict[str, str]:
+    """为隔离 Stage B 仪器推导只读公共目录环境变量，消除硬编码宿主机绝对路径的诱因。"""
+    resolved = instrument_file.resolve()
+    eval_dir = resolved.parent
+    ws_root = eval_dir.parent
+    for anc in (resolved.parent, *resolved.parents):
+        if anc.name == "evaluators":
+            eval_dir = anc
+            ws_root = anc.parent
+            break
+    out: dict[str, str] = {
+        "GREATWALL_WORKSPACE_ROOT": str(ws_root),
+        "GREATWALL_EVALUATORS_DIR": str(eval_dir),
+    }
+    cand_inputs = [ws_root / "inputs", eval_dir / "inputs"]
+    if isinstance(artifact_payload, dict):
+        snap_raw = str(artifact_payload.get("snapshot_dir") or "").strip()
+        if snap_raw:
+            cand_inputs.append(Path(snap_raw) / "inputs")
+    for inp in cand_inputs:
+        if inp.is_dir():
+            out["GREATWALL_INPUTS_DIR"] = str(inp)
+            break
+    return out
+
+
 def _run_stage_b_instrument(
     instrument_file: Path,
     instrument_role: str,
@@ -514,6 +540,7 @@ def _run_stage_b_instrument(
     tier: str,
     timeout_sec: float,
     cancel_event: Any = None,
+    raw_file_candidate_exec: bool = False,
 ) -> dict[str, Any]:
     """在独立子进程中执行仪器 `evaluate(artifact, spec, tier)` 并完成协议校验。"""
     with tempfile.TemporaryDirectory(prefix="gw_stage_b_") as tmp:
@@ -538,6 +565,7 @@ def _run_stage_b_instrument(
                 if snap_tools.is_dir():
                     stage_b_pp.append(str(snap_tools))
         env = _build_clean_env(list(dict.fromkeys(stage_b_pp)))
+        env.update(_derive_stage_b_env_paths(instrument_file, artifact_payload))
         try:
             proc = _run_subprocess_cancellable(
                 [
@@ -561,6 +589,13 @@ def _run_stage_b_instrument(
         except RequestCancelledError:
             raise
         except subprocess.TimeoutExpired:
+            if raw_file_candidate_exec:
+                return {
+                    "status": "CANDIDATE_ERROR",
+                    "verdict": None,
+                    "tracks": {},
+                    "details": f"候选策略在 Stage B 闭环评测中超时（>{timeout_sec:.1f}s）；若确认为仪器性能瓶颈请提交工单",
+                }
             return {
                 "status": "INFRA_ERROR",
                 "verdict": None,
@@ -744,6 +779,7 @@ def run_isolated_instrument(
             dst.write_text(json.dumps(artifact_payload, ensure_ascii=False), encoding="utf-8")
 
     # Stage B：独立子进程执行仪器 evaluate(artifact, spec, tier)
+    raw_file_py_exec = (not (is_py_cand and cand_has_run)) and art_file.is_file() and art_file.suffix.lower() == ".py"
     res_b = _run_stage_b_instrument(
         instrument_file=inst_file,
         instrument_role=instrument_role,
@@ -752,6 +788,7 @@ def run_isolated_instrument(
         tier=tier_l,
         timeout_sec=timeout_sec,
         cancel_event=cancel_event,
+        raw_file_candidate_exec=raw_file_py_exec,
     )
     res_b["obs_status"] = map_instrument_result_to_obs_status(res_b["status"], res_b["verdict"])
     return res_b
@@ -806,6 +843,11 @@ def run_stage_b_revaluation(
 
     eff_spec = dict(spec) if isinstance(spec, dict) else {}
     timeout_sec = max(1.0, min(600.0, float(eff_spec.get("timeout_sec", 60.0))))
+    raw_file_py_exec = (
+        isinstance(artifact_payload, dict)
+        and bool(str(artifact_payload.get("artifact_path") or "").strip())
+        and str(artifact_payload.get("artifact_name") or "").lower().endswith(".py")
+    )
     res_b = _run_stage_b_instrument(
         instrument_file=Path(instrument_path),
         instrument_role=instrument_role,
@@ -814,6 +856,7 @@ def run_stage_b_revaluation(
         tier=str(tier or "official"),
         timeout_sec=timeout_sec,
         cancel_event=cancel_event,
+        raw_file_candidate_exec=raw_file_py_exec,
     )
     res_b["obs_status"] = map_instrument_result_to_obs_status(res_b["status"], res_b["verdict"])
     tracks = res_b.get("tracks") or {}

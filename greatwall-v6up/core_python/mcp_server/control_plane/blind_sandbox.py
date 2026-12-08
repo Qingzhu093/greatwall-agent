@@ -210,6 +210,23 @@ def _stage_cited_premises_blind(
     staged_files.append(fp.relative_to(sandbox_dir).as_posix())
 
 
+def _rewrite_host_ws_paths(text: str, workspace_root: str, submission_dir: Path) -> str:
+    """将只读仪器副本中误硬编码的宿主机 workspace_root 绝对路径安全映射至盲审沙箱 submission/，防泄密且保可执行。"""
+    if not text or not workspace_root:
+        return text
+    sub_posix = submission_dir.as_posix().rstrip("/")
+    variants: list[str] = []
+    for raw_ws in {str(workspace_root), str(Path(os.path.realpath(workspace_root)))}:
+        s = raw_ws.rstrip("\\/")
+        if len(s) < 4:
+            continue
+        variants.extend([s.replace("\\", "\\\\"), s, s.replace("\\", "/")])
+    out = text
+    for v in sorted(set(variants), key=len, reverse=True):
+        out = re.sub(re.escape(v), lambda _m: sub_posix, out, flags=re.IGNORECASE)
+    return out
+
+
 def _stage_readonly_instruments(
     conn: sqlite3.Connection,
     workspace_root: str,
@@ -252,6 +269,14 @@ def _stage_readonly_instruments(
             dst_name = src_fp.name if src_fp.name.startswith(ver_prefix) else f"{ver_prefix}{src_fp.name}"
             dst = inst_dir / dst_name
             shutil.copy2(src_fp, dst)
+            if dst.suffix.lower() in (".py", ".json", ".md", ".txt", ".toml", ".yml", ".yaml"):
+                try:
+                    raw_inst = dst.read_text(encoding="utf-8", errors="replace")
+                    rewritten = _rewrite_host_ws_paths(raw_inst, workspace_root, submission_dir)
+                    if rewritten != raw_inst:
+                        dst.write_text(rewritten, encoding="utf-8")
+                except OSError:
+                    pass
             local_rel = dst.relative_to(sandbox_dir).as_posix()
             staged_files.append(local_rel)
 
@@ -267,7 +292,8 @@ def _stage_readonly_instruments(
             }
         )
     cat_fp = inst_dir / "INSTRUMENT_CATALOG.json"
-    cat_fp.write_text(json.dumps(catalog, ensure_ascii=False, indent=2), encoding="utf-8")
+    cat_text = _rewrite_host_ws_paths(json.dumps(catalog, ensure_ascii=False, indent=2), workspace_root, submission_dir)
+    cat_fp.write_text(cat_text, encoding="utf-8")
     staged_files.append(cat_fp.relative_to(sandbox_dir).as_posix())
 
 

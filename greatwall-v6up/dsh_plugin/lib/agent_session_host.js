@@ -292,7 +292,7 @@ export class AgentSessionHost {
 
   async inspectLastTurnEndReason(sessionId, session = null) {
     try {
-      const liveSess = session || this.ctx?.sessions?.get?.(sessionId)
+      const liveSess = session || (typeof this.ctx?.get === 'function' ? this.ctx.get('sessions') : this.ctx?.sessions)?.get?.(sessionId)
       let events = typeof liveSess?.snapshotEvents === 'function' ? liveSess.snapshotEvents() : null
       if (!Array.isArray(events) && typeof this.ctx?.sessionQuery?.listEvents === 'function') {
         events = await this.ctx.sessionQuery.listEvents(sessionId)
@@ -307,7 +307,7 @@ export class AgentSessionHost {
 
   async _readSessionMessages(sessionId, session = null) {
     try {
-      const liveSess = session || this.ctx?.sessions?.get?.(sessionId)
+      const liveSess = session || (typeof this.ctx?.get === 'function' ? this.ctx.get('sessions') : this.ctx?.sessions)?.get?.(sessionId)
       if (typeof liveSess?.deriveMessages === 'function') {
         const msgs = liveSess.deriveMessages()
         if (Array.isArray(msgs)) return msgs
@@ -321,7 +321,7 @@ export class AgentSessionHost {
 
   async _readLastAssistantText(sessionId, session = null) {
     try {
-      const liveSess = session || this.ctx?.sessions?.get?.(sessionId)
+      const liveSess = session || (typeof this.ctx?.get === 'function' ? this.ctx.get('sessions') : this.ctx?.sessions)?.get?.(sessionId)
       if (typeof liveSess?.deriveMessages === 'function') {
         const txt = extractLastAssistantText({ messages: liveSess.deriveMessages() })
         if (txt) return txt

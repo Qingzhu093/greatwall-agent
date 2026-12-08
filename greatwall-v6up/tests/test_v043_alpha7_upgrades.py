@@ -552,3 +552,260 @@ def test_6_stage2_peer_review_ledger_and_pdf_oa_and_agenda_idempotency(tmp_path:
             workspace_root=str(ws),
         )
         assert resolve_effective_context_window(conn) == 80000
+
+
+def test_r6_ops_hotfixes_bundle(tmp_path: Path):
+    """覆盖 R6 实盘扫雷揪出的 5 项 Python 侧真 Bug 回归：
+    1) DISCRIMINATOR 0/N 全失败拒绝假结案且不退役仪器；
+    2) isolated_runner 注入 GREATWALL_* 路径契约 + raw_file Stage B 超时判 CANDIDATE_ERROR；
+    3) blind_sandbox 重写 instruments_readonly/ 宿主机绝对路径至 submission/ 既脱敏又保可执行；
+    4) paper_capsule 回退读 stage1_ledger_json.claims_to_verify 不再丢字段；
+    5) submit_node_handoff 封存同步更新工作树 README.md 根治退修叶残留母节点 ID。
+    """
+    import pytest
+
+    from core_python.evaluators.isolated_runner import run_isolated_instrument
+    from core_python.mcp_server.control_plane.paper_capsule import freeze_l3_paper_capsule
+    from core_python.mcp_server.db_schema import FailClosedError
+    from core_python.mcp_server.tools_works import tool_resolve_works_ticket
+
+    ws = tmp_path / "ws_r6_secret_round6"
+    (ws / "inputs").mkdir(parents=True, exist_ok=True)
+    (ws / "inputs" / "public_data.txt").write_text("42", encoding="utf-8")
+    (ws / "evaluators").mkdir(parents=True, exist_ok=True)
+    (ws / "evaluators" / "_hidden_calibrations").mkdir(parents=True, exist_ok=True)
+    data_dir = tmp_path / "plugin_data_r6"
+    os.environ["GREATWALL_PLUGIN_DATA_DIR"] = str(data_dir)
+    paths = resolve_storage_paths(str(ws), create_dirs=True)
+    conn = open_rw_connection(paths["db_path"], init_schema=True)
+    with closing(conn):
+        init_parse0_contract(
+            conn,
+            goal_and_completion_md="# R6 回归测试课题",
+            subquestions=["Q1"],
+            stage="STAGE2_EVOLVE",
+            autonomy_mode="AUTOPILOT",
+            max_concurrent_workers=4,
+            shared_inputs_rel_paths=["inputs/public_data.txt"],
+        )
+        now0 = utc_now_iso()
+        with rw_immediate_tx(conn):
+            conn.execute(
+                """
+                INSERT INTO method_families(
+                    family_id, question_id, mechanism_signature, orthogonal_contrast,
+                    family_status, slot_quota, protection_waves_left, created_at
+                ) VALUES ('fam_q1_alpha', 'Q1', '几何构造', '正交对照', 'ACTIVE', 2, 1, ?)
+                """,
+                (now0,),
+            )
+        lead = add_frontier_lead(conn, question_id="Q1", family_id="fam_q1_alpha", goal_md="R6 回归", lead_kind="EXTEND")
+        node = spawn_node_for_frontier_lead(conn, workspace_root=str(ws), lead_id=lead["lead_id"])
+        wt = Path(node["worktree_abs_path"])
+        (wt / "README.md").write_text("# 旧母节点残留 README node_old_parent\n", encoding="utf-8")
+        (wt / "strat.py").write_text("import time\ndef act():\n    time.sleep(5)\n", encoding="utf-8")
+
+        # 5) submit_node_handoff 封存同步覆盖工作树 README.md
+        ho = tool_submit_node_handoff(
+            conn,
+            workspace_root=str(ws),
+            caller_role="lineage_companion",
+            session_id="gw-comp-r6",
+            node_id=node["node_id"],
+            branch_id=node["branch_id"],
+            question_id="Q1",
+            about_md="R6 工作树 README 同步回归节点。",
+            topics=["r6_hotfix"],
+            readme_md="# 新子节点研究笔记\n\n" + ("这是当前节点的完整交接内容，确认覆盖母节点残留。" * 12),
+            evidence_grade="NONE",
+            obs_ids=[],
+        )
+        assert ho["ok"] is True
+        wt_readme = (wt / "README.md").read_text(encoding="utf-8")
+        assert node["node_id"] in wt_readme and "node_old_parent" not in wt_readme
+
+        # 2) isolated_runner 注入 GREATWALL_* 路径契约 & raw_file 超时归因 CANDIDATE_ERROR
+        env_inst = ws / "evaluators" / "env_contract_probe.py"
+        env_inst.write_text(
+            "import os, pathlib, importlib.util\n"
+            "def evaluate(artifact, spec, tier='official'):\n"
+            "    inp = os.environ.get('GREATWALL_INPUTS_DIR', '')\n"
+            "    val = int((pathlib.Path(inp) / 'public_data.txt').read_text(encoding='utf-8').strip())\n"
+            "    if spec.get('run_candidate'):\n"
+            "        sp = importlib.util.spec_from_file_location('cand_mod', artifact['artifact_path'])\n"
+            "        mod = importlib.util.module_from_spec(sp)\n"
+            "        sp.loader.exec_module(mod)\n"
+            "        mod.act()\n"
+            "    return {'status': 'OK', 'verdict': None, 'tracks': {'public_val': float(val)}, 'details': 'ok'}\n",
+            encoding="utf-8",
+        )
+        ok_env = run_isolated_instrument(
+            instrument_path=env_inst,
+            instrument_role="PROBE",
+            artifact_path=wt / "strat.py",
+            spec={"timeout_sec": 10.0, "run_candidate": False},
+            artifact_schema="raw_file",
+            worktree_root=str(wt),
+        )
+        assert ok_env["status"] == "OK" and ok_env["tracks"]["public_val"] == 42.0
+
+        to_raw = run_isolated_instrument(
+            instrument_path=env_inst,
+            instrument_role="PROBE",
+            artifact_path=wt / "strat.py",
+            spec={"timeout_sec": 1.0, "run_candidate": True},
+            artifact_schema="raw_file",
+            worktree_root=str(wt),
+        )
+        assert to_raw["status"] == "CANDIDATE_ERROR", f"raw_file 策略超时应判 CANDIDATE_ERROR，实得 {to_raw}"
+
+        # 1) DISCRIMINATOR 0/N 全失败拒绝假结案且不退役仪器
+        broken_disc = ws / "evaluators" / "broken_disc.py"
+        broken_disc.write_text(
+            "def evaluate(artifact, spec, tier='official'):\n"
+            "    if spec.get('cal_ok'):\n"
+            "        return {'status': 'OK', 'verdict': None, 'tracks': {'x': 1.0}, 'details': 'cal ok'}\n"
+            "    raise FileNotFoundError('missing runtime helper')\n",
+            encoding="utf-8",
+        )
+        cal_fp = ws / "evaluators" / "_hidden_calibrations" / "broken_disc_cal.json"
+        cal_fp.write_text(
+            json.dumps([{"case_id": "c1", "artifact": {"k": 1}, "spec": {"cal_ok": True}, "expected_status": "OK", "expected_verdict": None}]),
+            encoding="utf-8",
+        )
+        reg_d = tool_register_question_instrument(
+            conn,
+            workspace_root=str(ws),
+            caller_role="works_engineer",
+            session_id="gw-works-1",
+            question_id="Q1",
+            instrument_id="inst_disc_fail",
+            instrument_rel_path="evaluators/broken_disc.py",
+            purpose_one_liner="判别器回归测试",
+            usage_manual_md="# 判别器手册\n\n本仪器仅用于回归测试 0/N 全失败拒结案门禁，输入输出遵循标准 Stage B 契约。",
+            instrument_role="PROBE",
+            calibration_suite_rel_path="evaluators/_hidden_calibrations/broken_disc_cal.json",
+        )
+        assert reg_d["ok"] is True
+        now = utc_now_iso()
+        with rw_immediate_tx(conn):
+            conn.execute(
+                """
+                INSERT INTO works_engineering_queue(
+                    ticket_id, question_id, ticket_type, target_node_ids_json, payload_json, status, created_at, updated_at
+                ) VALUES ('tkt_disc_zero', 'Q1', 'DISCRIMINATOR', ?, '{"title":"D1 判别"}', 'OPEN', ?, ?)
+                """,
+                (json.dumps([node["node_id"]]), now, now),
+            )
+        with pytest.raises(FailClosedError, match="拒绝假结案"):
+            tool_resolve_works_ticket(
+                conn,
+                workspace_root=str(ws),
+                caller_role="works_engineer",
+                session_id="gw-works-1",
+                ticket_id="tkt_disc_zero",
+                resolution="RESOLVED",
+                resolution_note="尝试按损坏判别器直接结案",
+                instrument_id="inst_disc_fail",
+                target_node_ids=[node["node_id"]],
+            )
+        t_row = conn.execute("SELECT status FROM works_engineering_queue WHERE ticket_id='tkt_disc_zero'").fetchone()
+        i_row = conn.execute("SELECT is_active FROM instruments WHERE instrument_id='inst_disc_fail'").fetchone()
+        assert t_row["status"] == "OPEN" and int(i_row["is_active"]) == 1
+
+        # 3) blind_sandbox 重写 instruments_readonly/ 硬编码宿主机 workspace_root 绝对路径
+        leaky_inst = ws / "evaluators" / "leaky_host_path_inst.py"
+        leaky_inst.write_text(
+            f"HOST_DATA = r'{ws / 'inputs' / 'public_data.txt'}'\n"
+            "def evaluate(artifact, spec, tier='official'):\n"
+            "    return {'status': 'OK', 'verdict': None, 'tracks': {'v': float(open(HOST_DATA).read().strip())}, 'details': 'ok'}\n",
+            encoding="utf-8",
+        )
+        cal_fp2 = ws / "evaluators" / "_hidden_calibrations" / "leaky_cal.json"
+        cal_fp2.write_text(
+            json.dumps([{"case_id": "c1", "artifact": {"k": 1}, "expected_status": "OK", "expected_verdict": None}]),
+            encoding="utf-8",
+        )
+        reg_l = tool_register_question_instrument(
+            conn,
+            workspace_root=str(ws),
+            caller_role="works_engineer",
+            session_id="gw-works-1",
+            question_id="Q1",
+            instrument_id="inst_leaky_path",
+            instrument_rel_path="evaluators/leaky_host_path_inst.py",
+            purpose_one_liner="路径脱敏测试",
+            usage_manual_md="# 路径脱敏测试手册\n\n本仪器用于验证盲审沙箱对宿主机绝对路径的安全重写与可执行性。",
+            instrument_role="PROBE",
+            calibration_suite_rel_path="evaluators/_hidden_calibrations/leaky_cal.json",
+        )
+        assert reg_l["ok"] is True
+
+        snap = tmp_path / "snap_s1_fallback"
+        (snap / "manuscript").mkdir(parents=True, exist_ok=True)
+        (snap / "manuscript" / "paper.md").write_text("# 脱敏与账本回退测试\n\n" + ("这是完整的盲审沙箱与回退账本测试文本。" * 20), encoding="utf-8")
+        rid = "rev_r6_bundle"
+        with rw_immediate_tx(conn):
+            conn.execute(
+                """
+                INSERT INTO review_queue(
+                    review_id, question_id, source_node_id, origin_research_node_id, source_type,
+                    proposer_session_id, review_status, candidate_tier, spec_revision, stage1_ledger_json, stage1_locked_at,
+                    manuscript_title, manuscript_dir_rel_path, artifact_snapshot_abs_path,
+                    manuscript_lineage_key, created_at, updated_at
+                ) VALUES (?, 'Q1', ?, ?, 'LEVEL1_MANUSCRIPT', 'gw-comp-r6', 'STAGE2_BLIND_VERIFY', 'CORE_L3', 0, ?, ?, ?, 'manuscript', ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    node["node_id"],
+                    node["node_id"],
+                    json.dumps(
+                        {
+                            "claims_to_verify": [
+                                {
+                                    "statement_md": "S1 关键声明 C1 成立",
+                                    "falsification_check_md": "反例脚本复测 0 违例",
+                                    "is_verified": True,
+                                }
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ),
+                    now,
+                    "脱敏与账本回退测试",
+                    str(snap),
+                    rid,
+                    now,
+                    now,
+                ),
+            )
+        sb = stage_blind_review_sandbox(conn, workspace_root=str(ws), review_id=rid, reuse_if_ready=False)
+        sb_insts = list((Path(sb["submission_abs_path"]) / "instruments_readonly").glob("*inst_leaky_path*.py"))
+        assert len(sb_insts) == 1
+        sb_inst_txt = sb_insts[0].read_text(encoding="utf-8")
+        assert "ws_r6_secret_round6" not in sb_inst_txt
+        # 确认重写后的仪器在盲审沙箱内依然真正可执行！
+        ns: dict[str, Any] = {}
+        exec(compile(sb_inst_txt, str(sb_insts[0]), "exec"), ns)
+        assert ns["evaluate"]({}, {}, "official")["tracks"]["v"] == 42.0
+
+        # 4) paper_capsule 回退读取 stage1_ledger_json.claims_to_verify
+        rev_row = conn.execute("SELECT * FROM review_queue WHERE review_id=?", (rid,)).fetchone()
+        cap_dir, _manifest = freeze_l3_paper_capsule(
+            conn,
+            workspace_root=str(ws),
+            entry_id="L3-999",
+            review_row=rev_row,
+            title="脱敏与账本回退测试",
+            abstract_md="验证回退账本渲染完整性。",
+            exact_verified_scope_md="有限样本全量核验。",
+            body_proof_or_code_md="正文略。",
+            reviewer_comment_md="回退账本渲染测试评语。",
+            rigor_score=8,
+            novelty_score=7,
+            significance_score=8,
+            overall_score=8,
+            sandbox_dir=sb["sandbox_abs_path"],
+        )
+        pr_txt = (Path(cap_dir) / "PEER_REVIEW.md").read_text(encoding="utf-8")
+        assert "S1 关键声明 C1 成立" in pr_txt and "反例脚本复测 0 违例" in pr_txt and "[VERIFIED]" in pr_txt

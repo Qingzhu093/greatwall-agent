@@ -9,9 +9,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { measureSessionContextPct } from '../lib/clock_and_turn_gap.js'
 import { normalizeInitParse0Payload } from '../lib/control_service.js'
 import { runContextHoliday } from '../lib/host/context_holiday.js'
 import { computeSafeWindowClock, resolveSessionModelRoute } from '../lib/host/model_routing.js'
+import { GovernanceItemCircuitBreaker } from '../lib/orchestrator/circuit_breaker.js'
 import { WaveConferenceRunner } from '../lib/orchestrator/wave_conference_runner.js'
 import { evaluateShellCommandGuard } from '../lib/read_isolated_sandbox.js'
 
@@ -233,4 +235,69 @@ test('alpha.7-4: 多模型异构路由 6 种正交策略 + 反同构伴随/异�
   })
   assert.equal(expPick.modelId, 'dsf')
   assert.equal(expPick.effectiveContextWindow, 48_000)
+})
+
+test('alpha.7-6: GovernanceItemCircuitBreaker 同指纹指数退避、次数封顶防死循环与指纹变化自动复位', () => {
+  const cb = new GovernanceItemCircuitBreaker(1, 1000, { maxTripsPerFingerprint: 3, maxCooldownMs: 8000 })
+  const key = 'review:rev_stuck'
+  const origNow = Date.now
+  let fakeNow = 10_000
+  Date.now = () => fakeNow
+  try {
+    // Trip 1 (cooldown = 1000ms)
+    cb.evaluateBatch([{ key, beforeFp: 'fp_v1' }], new Map([[key, 'fp_v1']]))
+    assert.equal(cb.isBroken(key, 'fp_v1'), true)
+    fakeNow += 999
+    assert.equal(cb.isBroken(key, 'fp_v1'), true)
+    fakeNow += 1
+    assert.equal(cb.isBroken(key, 'fp_v1'), false, '第 1 次退避 1s 到期应半开试探')
+
+    // Trip 2 (cooldown = 2000ms)
+    cb.evaluateBatch([{ key, beforeFp: 'fp_v1' }], new Map([[key, 'fp_v1']]))
+    assert.equal(cb.isBroken(key, 'fp_v1'), true)
+    fakeNow += 1500
+    assert.equal(cb.isBroken(key, 'fp_v1'), true, '第 2 次退避应翻倍至 2s')
+    fakeNow += 500
+    assert.equal(cb.isBroken(key, 'fp_v1'), false)
+
+    // Trip 3 (达到 maxTripsPerFingerprint=3，同指纹不再无上限复活)
+    cb.evaluateBatch([{ key, beforeFp: 'fp_v1' }], new Map([[key, 'fp_v1']]))
+    assert.equal(cb.isBroken(key, 'fp_v1'), true)
+    fakeNow += 1_000_000
+    assert.equal(cb.isBroken(key, 'fp_v1'), true, '达到同指纹封顶次数后应保持熔断不再刷屏')
+    assert.equal(cb.getBrokenItems()[0]?.permanentlyTripped, true)
+
+    // 外部状态指纹一旦变化立刻清零彻底复位
+    assert.equal(cb.isBroken(key, 'fp_v2_fixed'), false)
+    assert.equal(cb.getBrokenItems().length, 0)
+  } finally {
+    Date.now = origNow
+  }
+})
+
+test('alpha.7-7: measureSessionContextPct 严格遵循 Cordis ctx.get("sessions") 代理，不触发裸属性异常', async () => {
+  const fakeSessions = new Map([
+    [
+      'gw-comp-test',
+      {
+        snapshotEvents: () => [{ data: { projectedTokens: 288_000, contextWindow: 360_000 } }],
+      },
+    ],
+  ])
+  const strictCordisCtx = new Proxy(
+    {
+      get(name) {
+        if (name === 'sessions') return fakeSessions
+        return undefined
+      },
+    },
+    {
+      get(target, prop) {
+        if (prop === 'sessions') throw new Error('cannot get property "sessions" without inject')
+        return target[prop]
+      },
+    },
+  )
+  const pct = await measureSessionContextPct(strictCordisCtx, null, 'gw-comp-test', 360_000)
+  assert.ok(Math.abs(pct - 0.8) < 1e-6, `期望读到 80% 占用，实得 ${pct}`)
 })

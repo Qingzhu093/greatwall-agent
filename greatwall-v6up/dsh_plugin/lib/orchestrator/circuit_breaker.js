@@ -5,10 +5,18 @@
 import { isHumanPriorityNode, isReviseShortNode } from '../runtime/worker_slots.js'
 
 export class GovernanceItemCircuitBreaker {
-  constructor(maxStalledRuns = 2, cooldownMs = 10 * 60 * 1000) {
+  constructor(maxStalledRuns = 2, cooldownMs = 10 * 60 * 1000, { maxTripsPerFingerprint = 4, maxCooldownMs = 60 * 60 * 1000 } = {}) {
     this.maxStalledRuns = Math.max(1, Number(maxStalledRuns) || 2)
     this.cooldownMs = Math.max(0, Number(cooldownMs) || 0)
+    this.maxTripsPerFingerprint = Math.max(1, Number(maxTripsPerFingerprint) || 4)
+    this.maxCooldownMs = Math.max(this.cooldownMs, Number(maxCooldownMs) || 60 * 60 * 1000)
     this._items = new Map()
+  }
+
+  _effectiveCooldownMs(tripCount) {
+    if (this.cooldownMs <= 0) return 0
+    const exp = Math.max(0, (Number(tripCount) || 1) - 1)
+    return Math.min(this.maxCooldownMs, this.cooldownMs * (2 ** exp))
   }
 
   isBroken(itemKey, currentFingerprint) {
@@ -18,11 +26,19 @@ export class GovernanceItemCircuitBreaker {
       this._items.delete(itemKey)
       return false
     }
-    if (rec.broken && this.cooldownMs > 0 && rec.brokenAtMs && (Date.now() - rec.brokenAtMs) >= this.cooldownMs) {
-      this._items.delete(itemKey)
+    if (!rec.broken) return false
+    const trips = Number(rec.tripCount || 1)
+    if (trips >= this.maxTripsPerFingerprint) return true
+    const effCooldown = this._effectiveCooldownMs(trips)
+    if (effCooldown > 0 && rec.brokenAtMs && (Date.now() - rec.brokenAtMs) >= effCooldown) {
+      // 保留同指纹 tripCount 与 lastFingerprint，允许半开试探一次；若依旧无进展则进入更长退避直至封顶
+      rec.broken = false
+      rec.stalledCount = 0
+      rec.brokenAt = null
+      rec.brokenAtMs = 0
       return false
     }
-    return rec.broken
+    return true
   }
 
   evaluateBatch(dispatchedItems, afterFpMap, { skipOnTransientNetwork = false } = {}) {
@@ -35,23 +51,27 @@ export class GovernanceItemCircuitBreaker {
       }
       const afterFp = String(afterFpMap.get(key) || '')
       if (afterFp !== String(beforeFp || '')) {
-        this._items.set(key, { stalledCount: 0, lastFingerprint: afterFp, broken: false, brokenAt: null, brokenAtMs: 0 })
+        this._items.set(key, { stalledCount: 0, lastFingerprint: afterFp, broken: false, brokenAt: null, brokenAtMs: 0, tripCount: 0 })
         results.push({ key, stalledCount: 0, newlyBroken: false })
         continue
       }
       const prev = this._items.get(key)
-      const nextCount = (prev?.stalledCount || 0) + 1
-      const wasBroken = Boolean(prev?.broken)
+      const sameFp = Boolean(prev && prev.lastFingerprint === afterFp)
+      const nextCount = (sameFp ? (prev?.stalledCount || 0) : 0) + 1
+      const wasBroken = Boolean(sameFp && prev?.broken)
       const nowBroken = nextCount >= this.maxStalledRuns
+      const prevTrips = sameFp ? Number(prev?.tripCount || 0) : 0
+      const nextTrips = nowBroken && !wasBroken ? prevTrips + 1 : prevTrips
       const nowMs = Date.now()
       this._items.set(key, {
         stalledCount: nextCount,
         lastFingerprint: afterFp,
         broken: nowBroken,
-        brokenAt: nowBroken ? (prev?.brokenAt || new Date(nowMs).toISOString()) : null,
-        brokenAtMs: nowBroken ? (prev?.brokenAtMs || nowMs) : 0,
+        brokenAt: nowBroken ? (wasBroken ? prev?.brokenAt : new Date(nowMs).toISOString()) : null,
+        brokenAtMs: nowBroken ? (wasBroken ? prev?.brokenAtMs : nowMs) : 0,
+        tripCount: nextTrips,
       })
-      results.push({ key, stalledCount: nextCount, newlyBroken: nowBroken && !wasBroken })
+      results.push({ key, stalledCount: nextCount, newlyBroken: nowBroken && !wasBroken, tripCount: nextTrips })
     }
     return results
   }
@@ -63,7 +83,15 @@ export class GovernanceItemCircuitBreaker {
   getBrokenItems() {
     const out = []
     for (const [key, rec] of this._items.entries()) {
-      if (rec.broken) out.push({ key, stalledCount: rec.stalledCount, brokenAt: rec.brokenAt })
+      if (rec.broken) {
+        out.push({
+          key,
+          stalledCount: rec.stalledCount,
+          brokenAt: rec.brokenAt,
+          tripCount: Number(rec.tripCount || 1),
+          permanentlyTripped: Number(rec.tripCount || 1) >= this.maxTripsPerFingerprint,
+        })
+      }
     }
     return out
   }
