@@ -20,6 +20,7 @@ import {
   runPreSpawnBriefingWithCompanion,
 } from '../pair_lifecycle.js'
 import { assertValidBlindSandboxResult } from './runtime_port.js'
+import { computeWorkspaceHash } from '../telemetry.js'
 
 export function dispatchPendingHandoffRecoveries(port, snap, sig) {
   let dispatchedSomething = false
@@ -158,7 +159,8 @@ export async function runBlindReviewWithSandbox(port, rev, sig, reviewFp = '') {
       workspace_root: port.workspaceRoot, review_id: reviewId,
     })
     const sandboxPath = assertValidBlindSandboxResult(staged, reviewId, port.workspaceRoot)
-    const detVerifierSid = `gw_ver_${reviewId}`
+    const wsTag = port.workspaceRoot ? computeWorkspaceHash(port.workspaceRoot).slice(0, 8) : 'ws'
+    const detVerifierSid = `gw_ver_${wsTag}_${reviewId}`
     const runner = typeof port.resumeOrSpawnAgent === 'function' ? port.resumeOrSpawnAgent : port.spawnAndRunAgent
     s2Res = await runner({
       role: 'library_verifier',

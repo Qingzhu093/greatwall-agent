@@ -197,5 +197,5 @@ export async function runArchiveMapRefresh(spawnAndRunAgent, effect, payload = {
     ({ toolName, receipt }) => (toolName === 'publish_topic_survey' || toolName === 'publish_archive_map') && receipt?.ok !== false,
   )
   if (!published) throw new Error(`专题综述 ${targetId}/${topicSlug} 会话结束时未调用 publish_topic_survey`)
-  return { externalHandleId: result?.sessionId || `gw-chron-${targetId}-${topicSlug}` }
+  return { externalHandleId: result?.sessionId || `gw-chron-${targetId}-${topicSlug}-${Date.now().toString(36)}` }
 }
