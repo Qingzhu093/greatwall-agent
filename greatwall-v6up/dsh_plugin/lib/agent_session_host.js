@@ -542,7 +542,7 @@ export class AgentSessionHost {
     // 无论走 resume 还是 create，提前登记 effSid 阻止全局 agent/created 自动重挂监听器抢跑导致 prompt section 重复注册
     this._setupHandledAgentIds.add(effSid)
     try {
-      const diskCwd = this.ctx?.sessions?.get?.(effSid)?.header?.cwd
+      const diskCwd = (typeof this.ctx?.get === 'function' ? this.ctx.get('sessions') : this.ctx?.sessions)?.get?.(effSid)?.header?.cwd
       const crossWsResume = Boolean(diskCwd && !knownSession && path.resolve(String(diskCwd)).toLowerCase() !== path.resolve(metaCwd).toLowerCase() && path.resolve(String(diskCwd)).toLowerCase() !== path.resolve(this.workspaceRoot).toLowerCase())
       if (preferResume && !crossWsResume && typeof this.ctx.agents.resume === 'function') {
         if (!readonly) await this.unarchiveSession(effSid)
