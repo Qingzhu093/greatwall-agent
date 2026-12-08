@@ -15,6 +15,7 @@ import { runContextHoliday } from '../lib/host/context_holiday.js'
 import { computeSafeWindowClock, resolveSessionModelRoute } from '../lib/host/model_routing.js'
 import { GovernanceItemCircuitBreaker } from '../lib/orchestrator/circuit_breaker.js'
 import { WaveConferenceRunner } from '../lib/orchestrator/wave_conference_runner.js'
+import { drainPendingAdvisorNotes } from '../lib/pair_lifecycle.js'
 import { evaluateShellCommandGuard } from '../lib/read_isolated_sandbox.js'
 
 test('alpha.7-1: 62% 夜科学物理双拍隔离（Turn 1 HOLIDAY_BUFFER 禁交表 -> Turn 2 HOLIDAY_52 解锁）', async () => {
@@ -300,4 +301,28 @@ test('alpha.7-7: measureSessionContextPct 严格遵循 Cordis ctx.get("sessions"
   )
   const pct = await measureSessionContextPct(strictCordisCtx, null, 'gw-comp-test', 360_000)
   assert.ok(Math.abs(pct - 0.8) < 1e-6, `期望读到 80% 占用，实得 ${pct}`)
+})
+
+test('alpha.7-8: drainPendingAdvisorNotes 实时拉取人类导师便签与祖先失效预警并逐条 ack 核销', async () => {
+  let stored = [
+    { id: 'n_sota', message: '全力下压打造 SOTA 算法' },
+    { id: 'anc_inv_1', note_md: '祖先假设已被证伪' },
+  ]
+  const acked = []
+  const fakeBridge = {
+    async control(method, params) {
+      if (method === 'control_plane/operator_notes') return { ok: true, data: { notes: [...stored] } }
+      if (method === 'control_plane/operator_ack_note') {
+        acked.push(params.note.id)
+        stored = stored.filter((x) => x.id !== params.note.id)
+        return { ok: true, data: { notes: [...stored] } }
+      }
+      return { ok: true, data: {} }
+    },
+  }
+  const first = await drainPendingAdvisorNotes(fakeBridge, 'D:/ws', 'node_q3_demo')
+  assert.ok(first.includes('全力下压打造 SOTA 算法') && first.includes('祖先假设已被证伪'))
+  assert.deepEqual(acked, ['n_sota', 'anc_inv_1'])
+  const second = await drainPendingAdvisorNotes(fakeBridge, 'D:/ws', 'node_q3_demo')
+  assert.equal(second, '', '核销后再次拉取应返回空串，绝不重复刷屏')
 })

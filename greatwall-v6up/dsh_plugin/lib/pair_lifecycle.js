@@ -62,6 +62,37 @@ export function scanPreClonedMounts(worktreeAbsPath) {
   return found
 }
 
+/** 读取并核销节点待读的人类导师/总控便签与祖先失效预警，避免便签滞留 DB 黑洞。 */
+export async function drainPendingAdvisorNotes(controlBridge, workspaceRoot, nodeId) {
+  if (!controlBridge || typeof controlBridge.control !== 'function' || !nodeId) return ''
+  try {
+    const res = await controlBridge.control('control_plane/operator_notes', {
+      workspace_root: workspaceRoot,
+      node_id: nodeId,
+    })
+    const notes = res?.data?.notes || res?.notes || []
+    if (!Array.isArray(notes) || notes.length === 0) return ''
+    const lines = []
+    for (const item of notes) {
+      if (!item || typeof item !== 'object') continue
+      const body = String(item.note_md || item.message || item.text || '').trim()
+      const nid = String(item.id || item.note_id || '').trim()
+      if (body) lines.push(`- ${body}`)
+      if (nid) {
+        await controlBridge.control('control_plane/operator_ack_note', {
+          workspace_root: workspaceRoot,
+          node_id: nodeId,
+          note: { id: nid },
+        }).catch(() => {})
+      }
+    }
+    if (lines.length === 0) return ''
+    return `\n\n【人类导师 / 总控实时指导便签（请立即在当前研究中遵照执行）】\n${lines.join('\n')}\n`
+  } catch {
+    return ''
+  }
+}
+
 function resolveCompanionSessionId(node) {
   return String(node?.companion_session_id || `gw-comp-${node?.node_id || 'unknown'}`)
 }
@@ -303,7 +334,8 @@ export async function driveExplorerCompanionPair(
   }
 
   const isResumingProgress = Number(node.pressure_tokens || 0) > 0
-  const initialExplorerPrompt = isResumingProgress
+  const initialAdvisorNotes = await drainPendingAdvisorNotes(initControlBridge, orchestrator.workspaceRoot, node.node_id)
+  const initialExplorerPrompt = (isResumingProgress
     ? (isReviseShortSlot
         ? `本退修短槽（node_id="${node.node_id}"，模式 ${revisionMode}，子题 ${qid} 口径 v${specRev}）已从中断处恢复原有上下文与工作台：请直接承接中断前进度继续完成 \`REVISION_TASK.md\` 中未闭环的修订与验证，核验无误后输出逐条闭环清单并结束回合。`
         : `本节点（node_id="${node.node_id}"，子题 ${qid} 口径 v${specRev}）已从中断处恢复原有上下文与工作台（历史记录、文件与权限均保留）：请直接承接中断前的研究、评测或稿件收口继续推进。`)
@@ -313,7 +345,7 @@ export async function driveExplorerCompanionPair(
             : `本节点（node_id="${node.node_id}"，子题 ${qid} 口径 v${specRev}）为定点退修短槽（FIX）：请立即通读根目录 \`REVISION_TASK.md\`，只围绕 Stage 2 锁定的 1–3 条核心硬伤补齐证明/对照/复跑验真并更新 \`papers/<slug>/\`（勿另起炉灶或扩写无关新定理）；全部闭环或实证确认无解后，立即汇报逐条修改闭环清单并自然结束回合。`)
         : (String(node.branch_kind || '').toUpperCase() === 'SYNTHESIS'
             ? `请面向子题 ${qid}（node_id="${node.node_id}"，口径 v${specRev} · 跨树合体分支 SYNTHESIS）开展探索：先调 get_library_overview(question_id="${qid}") 与 pull_lineage(mode="tree") 摸清双亲路线与任务边界；本地预拉取或 \`checkout\` 的代码目录均可自由修改运行；前 37% 上下文期间你可直接查阅本分支及双亲学派历史仓库与双亲已发表 L3，请聚焦验证真正超越任一单边母树的新耦合机制，到 37% 水位与导师讨论后解锁全馆资料。`
-            : `请面向子题 ${qid}（node_id="${node.node_id}"，口径 v${specRev}）开展探索：先调 get_library_overview(question_id="${qid}") 与 pull_lineage(mode="tree") 摸清题目目标与本学派既有积累；本地预拉取或 \`checkout\` 的历史仓库均可自由读写，并随时可用 \`git status / git diff\` 核对改动；前 37% 上下文依托本学派谱系、inputs/ 与外部文献 [R###] 独立攻坚，到 37% 与科研导师交流后解锁全馆其他学派的 L2/L3 与专题综述。`))
+            : `请面向子题 ${qid}（node_id="${node.node_id}"，口径 v${specRev}）开展探索：先调 get_library_overview(question_id="${qid}") 与 pull_lineage(mode="tree") 摸清题目目标与本学派既有积累；本地预拉取或 \`checkout\` 的历史仓库均可自由读写，并随时可用 \`git status / git diff\` 核对改动；前 37% 上下文依托本学派谱系、inputs/ 与外部文献 [R###] 独立攻坚，到 37% 与科研导师交流后解锁全馆其他学派的 L2/L3 与专题综述。`))) + initialAdvisorNotes
 
   const expRes = await runner({
     role: 'explorer',
@@ -574,11 +606,12 @@ export async function driveExplorerCompanionPair(
           ? `- 导师研讨纪要：${refRes.diagnosisSummaryMd}`
           : ''
 
-        const postReflectPrompt = reflectedDone
+        const postReflectNotes = await drainPendingAdvisorNotes(initControlBridge, orchestrator.workspaceRoot, node.node_id)
+        const postReflectPrompt = (reflectedDone
           ? `${formatWaterlineBanner()}科研导师已完成 37% 同行研讨，并为你解锁全馆其他学派的 L2/L3 论文与专题综述！\n${diagParts ? `${diagParts}\n` : ''}` +
             `请调 \`get_library_overview(question_id="${qid}")\` 浏览全馆目录，再按编号调 \`get_library_entry\` 把需要的条目拷贝到本地可写目录 \`.greatwall_library/<ID>/\` 直接阅读或做对照实验；也可用 \`pull_lineage(mode="tree"|"readme"|"checkout")\` 核对本学派已有进展。\n` +
             '借他山之石、守自己主线：善用他派已证引理和反例边界来校准判断，但不盲目放弃本学派的独特路线。'
-          : `${formatWaterlineBanner()}37% 研讨暂未完成服务端全馆解锁，请先基于当前工作区与外部文献继续推进实质研究。`
+          : `${formatWaterlineBanner()}37% 研讨暂未完成服务端全馆解锁，请先基于当前工作区与外部文献继续推进实质研究。`) + postReflectNotes
         const cont = await orchestrator.continueAliveAgent(expSessionId, postReflectPrompt, { signal })
         turnsUsed += 1
         latestBlackbox = cont.blackboxSummary || latestBlackbox
@@ -607,7 +640,8 @@ export async function driveExplorerCompanionPair(
           ? `${formatWaterlineBanner()}请继续深化核心验证、补齐边界或推进仪器观测与论文/代码整理（到达交班阶段后宿主会自动切入只读遗嘱回合）。`
           : `${formatWaterlineBanner()}请继续深化推导、构造关键测试或调用科研仪器（到达 37% 上下文水位后宿主会自动拉起科研导师同行研讨）。`
       }
-      const cont = await orchestrator.continueAliveAgent(expSessionId, contPrompt, { signal })
+      const turnAdvisorNotes = await drainPendingAdvisorNotes(initControlBridge, orchestrator.workspaceRoot, node.node_id)
+      const cont = await orchestrator.continueAliveAgent(expSessionId, contPrompt + turnAdvisorNotes, { signal })
       turnsUsed += 1
       if (typeof cont.pressurePct === 'number' && Number.isFinite(cont.pressurePct)) {
         latestPressurePct = Math.max(latestPressurePct, cont.pressurePct)

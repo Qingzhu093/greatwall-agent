@@ -692,7 +692,7 @@ def propagate_ancestor_invalidation_alerts(
     for row in descendants:
         nid = str(row["node_id"])
         notes = json.loads(row["pending_advisor_notes_json"] or "[]")
-        notes.append({"at": now, "source": "ancestor_invalidation", "note_md": alert_text})
+        notes.append({"id": f"anc_inv_{anc}_{now}", "at": now, "source": "ancestor_invalidation", "note_md": alert_text})
         conn.execute(
             "UPDATE lineage_nodes SET pending_advisor_notes_json = ?, updated_at = ? WHERE node_id = ?",
             (json.dumps(notes, ensure_ascii=False), now, nid),
