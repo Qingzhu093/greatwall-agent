@@ -809,3 +809,15 @@ def test_r6_ops_hotfixes_bundle(tmp_path: Path):
         )
         pr_txt = (Path(cap_dir) / "PEER_REVIEW.md").read_text(encoding="utf-8")
         assert "S1 关键声明 C1 成立" in pr_txt and "反例脚本复测 0 违例" in pr_txt and "[VERIFIED]" in pr_txt
+
+        # 6) family_manage(mode="set_mandate") 在外键开启下不因虚拟 family:<fid> 炸 IntegrityError
+        res_mandate = operator_command(
+            conn,
+            operation="family_manage",
+            actor_source="gw_chief_human",
+            details={"family_id": "fam_q1_alpha", "mode": "set_mandate", "mandate_md": "全力下压打造 SOTA 算法"},
+            workspace_root=str(ws),
+        )
+        assert res_mandate["status"] == "SETTLED" and res_mandate["mandate_updated"] is True
+        m_row = conn.execute("SELECT latest_tree_mandate_md FROM method_families WHERE family_id='fam_q1_alpha'").fetchone()
+        assert "SOTA" in str(m_row["latest_tree_mandate_md"])

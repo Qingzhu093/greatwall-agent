@@ -158,11 +158,16 @@ def operator_command(
                 if not mandate_md:
                     raise FailClosedError(ERR_INVALID_INPUT, "family_manage(set_mandate) 须提供非空 mandate_md")
                 conn.execute("UPDATE method_families SET latest_tree_mandate_md=? WHERE family_id=?", (mandate_md[:8000], fid))
-                _insert_intervention(
-                    conn, node_id=f"family:{fid}", question_id=str(fam["question_id"]),
-                    action="TREE_MANDATE_UPDATED", actor_source=actor,
-                    details={"family_id": fid, "mandate_md": mandate_md[:1500], "op_id": op_id}, now=now,
-                )
+                anchor_row = conn.execute(
+                    "SELECT node_id FROM lineage_nodes WHERE family_id=? ORDER BY created_at DESC LIMIT 1",
+                    (fid,),
+                ).fetchone()
+                if anchor_row is not None:
+                    _insert_intervention(
+                        conn, node_id=str(anchor_row["node_id"]), question_id=str(fam["question_id"]),
+                        action="TREE_MANDATE_UPDATED", actor_source=actor,
+                        details={"family_id": fid, "mandate_md": mandate_md[:1500], "op_id": op_id}, now=now,
+                    )
                 data.update({"family_id": fid, "mandate_updated": True})
             elif fmode == "archive":
                 conn.execute("UPDATE method_families SET family_status='ARCHIVED', slot_quota=0 WHERE family_id=?", (fid,))
