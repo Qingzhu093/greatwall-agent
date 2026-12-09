@@ -344,9 +344,9 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     ),
     _spec(
         name="read_conference_posts",
-        roles=("conference_chair", "lineage_companion", "library_chronicler"),
+        roles=("conference_chair", "lineage_companion", "explorer", "library_chronicler"),
         access="read",
-        description="[conference_chair / 参会态 lineage_companion / library_chronicler] 按 section（ALL|ACADEMIC|PORTFOLIO）、帖号列表或轮次分批无损精读研讨会发言全文（单次 <36KB，彻底解决 50KB 截断）。",
+        description="[conference_chair / 参会学者 / library_chronicler] 按 section（ALL|ACADEMIC|PORTFOLIO）、帖号列表或轮次分批无损精读研讨会发言全文（单次 <36KB，彻底解决 50KB 截断）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},

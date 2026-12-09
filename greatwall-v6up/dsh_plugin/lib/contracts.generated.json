@@ -39,6 +39,8 @@
       "request_topic_survey",
       "pull_lineage",
       "handback_to_chief",
+      "submit_conference_statement",
+      "read_conference_posts",
       "submit_works_ticket"
     ],
     "lineage_companion": [
@@ -84,6 +86,7 @@
       "request_literature_survey",
       "request_topic_survey",
       "pull_lineage",
+      "submit_conference_statement",
       "get_conference_dossier",
       "read_conference_posts",
       "moderate_conference_round",

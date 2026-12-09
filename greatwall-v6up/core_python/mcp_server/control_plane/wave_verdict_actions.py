@@ -263,7 +263,7 @@ def preflight_validate_wave_actions(
             if pnid:
                 pruned_in_plan.add(pnid)
         elif ak == "OPEN_NEW_TREE":
-            nfid = str(a.get("family_id") or "").strip()
+            nfid = str(a.get("family_id") or a.get("target_family_id") or "").strip()
             if nfid:
                 created_fids.add(nfid)
         elif ak == "SPAWN_SYNTHESIS":
@@ -670,7 +670,7 @@ def _exec_archive_family(conn: sqlite3.Connection, conf: sqlite3.Row, action: di
 
 def _exec_open_new_tree(conn: sqlite3.Connection, conf: sqlite3.Row, action: dict[str, Any], now: str) -> dict[str, Any]:
     qid = str(conf["question_id"])
-    fid = str(action.get("family_id") or f"fam_{qid.lower()}_{uuid.uuid4().hex[:6]}").strip()
+    fid = str(action.get("family_id") or action.get("target_family_id") or f"fam_{qid.lower()}_{uuid.uuid4().hex[:6]}").strip()
     sig = str(action["mechanism_signature"]).strip()[:200]
     contrast = str(action.get("orthogonal_contrast") or "").strip()
     slot_quota = int(action.get("slot_quota", 1))
@@ -690,7 +690,7 @@ def _exec_open_new_tree(conn: sqlite3.Connection, conf: sqlite3.Row, action: dic
             family_id, question_id, mechanism_signature, declared_mechanism_signature_md, orthogonal_contrast,
             family_status, slot_quota, protection_waves_left, latest_tree_mandate_md,
             donor_node_ids_json, donor_family_ids_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, 1, ?, '[]', '[]', ?)
+        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, 2, ?, '[]', '[]', ?)
         """,
         (fid, qid, sig, sig, contrast, slot_quota, seed_goal[:4000], now),
     )
@@ -708,7 +708,7 @@ def _exec_open_new_tree(conn: sqlite3.Connection, conf: sqlite3.Row, action: dic
     return {
         "family_id": fid,
         "slot_quota": slot_quota,
-        "protection_waves_left": 1,
+        "protection_waves_left": 2,
         "seed_lead_id": lead["lead_id"],
         "requires": clean_reqs,
     }

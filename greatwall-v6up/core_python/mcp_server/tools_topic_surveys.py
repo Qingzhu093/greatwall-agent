@@ -278,13 +278,16 @@ def tool_publish_topic_survey(
                 "UPDATE library_surveys SET status = 'SUPERSEDED' WHERE question_id = ? AND topic_slug = ? AND status = 'ACTIVE'",
                 (qid, slug),
             )
+        is_s1_memo = slug.endswith("_session1_memo")
+        is_s1_brief = slug.endswith("_session1_brief")
+        survey_status = "SUPERSEDED" if is_s1_brief else "ACTIVE"
         conn.execute(
             """
             INSERT INTO library_surveys(
                 survey_id, question_id, topic_slug, survey_kind, revision,
                 title, one_line_summary, body_md, cited_entry_ids_json,
                 linked_conference_id, linked_request_id, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 survey_id,
@@ -298,30 +301,40 @@ def tool_publish_topic_survey(
                 json.dumps(cited, ensure_ascii=False),
                 conf_id or None,
                 req_id or None,
+                survey_status,
                 now,
             ),
         )
 
-        # 同步维护旧表 subproblem_archive_maps 兼容视图（不阻断，确保历史查询平滑过渡）
-        map_rev = int(
+        # 同步维护旧表 subproblem_archive_maps 兼容视图：会议中途的备忘录/轻导引绝不覆盖全景地图
+        map_id: str | None = None
+        if not (is_s1_memo or is_s1_brief):
+            map_rev = int(
+                conn.execute(
+                    "SELECT COALESCE(MAX(revision), 0) AS m FROM subproblem_archive_maps WHERE question_id = ?",
+                    (qid,),
+                ).fetchone()["m"]
+                or 0
+            ) + 1
+            map_id = f"map_{qid.lower()}_r{map_rev}"
             conn.execute(
-                "SELECT COALESCE(MAX(revision), 0) AS m FROM subproblem_archive_maps WHERE question_id = ?",
-                (qid,),
-            ).fetchone()["m"]
-            or 0
-        ) + 1
-        map_id = f"map_{qid.lower()}_r{map_rev}"
-        conn.execute(
-            """
-            INSERT INTO subproblem_archive_maps(
-                map_id, question_id, revision, archive_map_md, cited_entry_ids_json, trigger_reason, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (map_id, qid, map_rev, text, json.dumps(cited, ensure_ascii=False), str(trigger_reason or kind_u), now),
-        )
+                """
+                INSERT INTO subproblem_archive_maps(
+                    map_id, question_id, revision, archive_map_md, cited_entry_ids_json, trigger_reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (map_id, qid, map_rev, text, json.dumps(cited, ensure_ascii=False), str(trigger_reason or kind_u), now),
+            )
 
         linked_conf = False
-        if kind_u == "POST_CONFERENCE_SYNTHESIS":
+        if kind_u == "POST_CONFERENCE_SYNTHESIS" and not is_s1_brief:
+            if not conf_id:
+                s1_wait = conn.execute(
+                    "SELECT conference_id FROM wave_conferences WHERE question_id = ? AND status = 'SESSION1_MINUTES' ORDER BY wave_no DESC LIMIT 1",
+                    (qid,),
+                ).fetchone()
+                if s1_wait is not None:
+                    conf_id = str(s1_wait["conference_id"])
             if not conf_id:
                 unlinked = conn.execute(
                     "SELECT conference_id FROM wave_conferences WHERE question_id = ? AND status = 'COMPLETED' AND linked_survey_id IS NULL ORDER BY wave_no DESC LIMIT 1",
@@ -330,7 +343,7 @@ def tool_publish_topic_survey(
                 conf_id = str(unlinked["conference_id"]) if unlinked is not None else ""
             if conf_id:
                 cur = conn.execute(
-                    "UPDATE wave_conferences SET linked_survey_id = ?, linked_archive_map_id = COALESCE(linked_archive_map_id, ?) WHERE conference_id = ? AND question_id = ?",
+                    "UPDATE wave_conferences SET linked_survey_id = ?, linked_archive_map_id = COALESCE(?, linked_archive_map_id) WHERE conference_id = ? AND question_id = ?",
                     (survey_id, map_id, conf_id, qid),
                 )
                 linked_conf = cur.rowcount > 0
@@ -351,12 +364,45 @@ def tool_publish_topic_survey(
                 (now, now, qid),
             )
 
+    session1_advanced = False
+    session1_memo_saved = False
+    if conf_id:
+        c_row = conn.execute("SELECT status FROM wave_conferences WHERE conference_id = ?", (conf_id,)).fetchone()
+        if c_row is not None and str(c_row["status"] or "") == "SESSION1_MINUTES":
+            from .control_plane.wave_poster_state import (
+                record_session1_memo_only,
+                record_session1_minutes_and_advance,
+            )
+
+            if slug.endswith("_session1_memo"):
+                memo_res = record_session1_memo_only(
+                    conn, conference_id=conf_id, memo_md=text, survey_id=survey_id
+                )
+                session1_memo_saved = bool(memo_res.get("memo_recorded"))
+            else:
+                adv_res = record_session1_minutes_and_advance(
+                    conn,
+                    conference_id=conf_id,
+                    minutes_md=text,
+                    survey_id=survey_id,
+                    is_session2_brief=slug.endswith("_session1_brief"),
+                )
+                session1_advanced = bool(adv_res.get("transitioned"))
+
+    if session1_advanced:
+        tail_guide = " 已落盘《第二场互补轻导引》并将会议自动推进至 SESSION2_R1_POSTERS。"
+    elif session1_memo_saved:
+        tail_guide = " 已归档第一份《第一场详尽备忘录》（专供图书馆与独立算力小局）；待发布第二份《第二场互补轻导引》后将自动开启第二场。"
+    else:
+        tail_guide = ""
+
     return build_tool_receipt(
         conn=conn,
         tool_name="publish_topic_survey",
         question_id=qid,
         next_step_guidance=(
             f"专题综述 `{survey_id}`（专题 `{slug}` v{new_rev} · {kind_u} · {len(text)} 字 · 引用 {len(cited)} 条）已发布并自动同步至图书馆轻索引。"
+            + tail_guide
         ),
         data={
             "survey_id": survey_id,
@@ -370,6 +416,8 @@ def tool_publish_topic_survey(
             "cited_entry_ids": cited,
             "linked_conference_id": conf_id or None,
             "linked_conference_applied": linked_conf,
+            "session1_memo_saved": session1_memo_saved,
+            "session1_minutes_advanced": session1_advanced,
             "linked_request_id": req_id or None,
         },
     )

@@ -92,6 +92,7 @@ export function mountCapabilitiesOnAgentSession(
     }),
   )
 
+  const isConferenceFork = role === 'explorer' && promptKey === 'conference_participant'
   const effContextWindow = Number(sessionEffectiveContextWindow || 0) > 0
     ? Number(sessionEffectiveContextWindow)
     : hostDeps.effectiveContextWindow
@@ -100,14 +101,19 @@ export function mountCapabilitiesOnAgentSession(
       installFactLogMiddleware(agentCtx, {
         workspaceRoot: hostDeps.workspaceRoot, role, sessionId: agent.id, nodeId, bridge: hostDeps.bridge,
       }),
-      installLiveClockObservers({
-        rootCtx: hostDeps.rootCtx, agentCtx, agent, bridge: hostDeps.bridge, workspaceRoot: hostDeps.workspaceRoot,
-        nodeId, role, contextWindowTokens: effContextWindow, onNativeThresholdHit,
-        contextHolidayPct: hostDeps.contextHolidayPct,
-        isReadonlyPhase: () => hostDeps.isSessionReadonly(sessionKey),
-        getReadonlyPhase: () => hostDeps.getSessionReadonlyPhase?.(sessionKey),
-      }),
     )
+    // v0.4.4-alpha.1：封存探索者只读 Fork 参会态绝不挂 37%/62%/85% 时钟取消钩子，防止 85% 封存上下文触发误杀
+    if (!isConferenceFork) {
+      cleanupFns.push(
+        installLiveClockObservers({
+          rootCtx: hostDeps.rootCtx, agentCtx, agent, bridge: hostDeps.bridge, workspaceRoot: hostDeps.workspaceRoot,
+          nodeId, role, contextWindowTokens: effContextWindow, onNativeThresholdHit,
+          contextHolidayPct: hostDeps.contextHolidayPct,
+          isReadonlyPhase: () => hostDeps.isSessionReadonly(sessionKey),
+          getReadonlyPhase: () => hostDeps.getSessionReadonlyPhase?.(sessionKey),
+        }),
+      )
+    }
   }
 
   const rolePromptText = (promptKey && hostDeps.rolePrompts?.[promptKey]) || hostDeps.rolePrompts?.[role] || `# Role: ${role}`
@@ -173,7 +179,7 @@ export function mountCapabilitiesOnAgentSession(
 
   if (mcpToolNames.length > 0 && toolSchemas.length > 0) {
     // v0.4.3-alpha.2：explorer 的 submit_holiday_bet 在 0%–62% 物理隐藏，仅进入 HOLIDAY_52 夜科学回合时动态挂载
-    const deferHolidayBet = role === 'explorer' && !readonly && mcpToolNames.includes('submit_holiday_bet')
+    const deferHolidayBet = role === 'explorer' && !readonly && !isConferenceFork && mcpToolNames.includes('submit_holiday_bet')
     const baseMcpTools = deferHolidayBet
       ? mcpToolNames.filter((n) => n !== 'submit_holiday_bet')
       : mcpToolNames
@@ -195,7 +201,8 @@ export function mountCapabilitiesOnAgentSession(
       onTurnSignal: (sig) => turnSignals.push(sig),
       sessionEpochId,
       onOperatorReceipt: hostDeps.onOperatorReceipt,
-      onHumanMessage: role === 'explorer' && nodeId && hostDeps.humanTakeover
+      skipPressureSync: isConferenceFork,
+      onHumanMessage: role === 'explorer' && !isConferenceFork && nodeId && hostDeps.humanTakeover
         ? ({ text }) => {
             void hostDeps.humanTakeover.recordHumanChat(nodeId, agent.id, text).catch((error) =>
               hostDeps.humanTakeover.telemetry?.recordEvent('human_chat_error', { nodeId, error: String(error) }))

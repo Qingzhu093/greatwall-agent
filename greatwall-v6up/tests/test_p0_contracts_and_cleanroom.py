@@ -35,7 +35,7 @@ class TestP0ContractsAndCleanroom(unittest.TestCase):
         self.assertEqual(clk["reflection_max_turns"], 3)
 
         orch = cfg["orchestration_and_eval"]
-        self.assertEqual(orch["version"], "0.4.3")
+        self.assertEqual(orch["version"], "0.4.4-alpha.1")
         self.assertEqual(orch["max_revise_per_family"], 1)
         self.assertTrue(orch["require_explicit_model_binding"])
         self.assertTrue(orch["stage1_always_verify_initial_instruments"])
@@ -145,7 +145,7 @@ class TestP0ContractsAndCleanroom(unittest.TestCase):
 
     def test_dsh_package_json_v4_files_whitelist(self) -> None:
         pkg = json.loads((ROOT_DIR / "dsh_plugin" / "package.json").read_text(encoding="utf-8"))
-        self.assertEqual(str(pkg["version"]), "0.4.3", f"unexpected version: {pkg['version']}")
+        self.assertEqual(str(pkg["version"]), "0.4.4-alpha.1", f"unexpected version: {pkg['version']}")
         files = pkg.get("files", [])
         self.assertIn("lib", files)
         self.assertIn("cordis.patch.yml", files)

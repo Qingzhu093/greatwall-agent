@@ -29,6 +29,7 @@ def build_posts_index(posts: list[dict[str, Any]]) -> list[dict[str, Any]]:
             {
                 "post_no": int(p.get("post_no") or 0),
                 "round": int(p.get("round") or 0),
+                "session_no": int(p.get("session_no") or 0),
                 "section": str(p.get("section") or "ACADEMIC").upper(),
                 "section_round": int(p.get("section_round") or p.get("round") or 0),
                 "node_id": str(p.get("node_id") or ""),
@@ -68,16 +69,37 @@ def read_conference_posts_batch(
     if not posts:
         posts = json.loads(conf["critiques_ledger_json"] or "[]")
 
-    # 严守 NGT 盲发隔离：
-    # 1) 学术区 R1（ROUND_1_OPEN_POSTS）：参会代表禁止偷看他人 R1 首帖；
-    # 2) 算力区 R1（PORTFOLIO_DISCUSSION & section_round == 1）：可完整读学术区全部帖文，但禁止偷看他人算力区 R1 首帖。
+    # 严守盲发与微批次隔离：
+    # 1) 旧版学术区/算力区 R1：同轮盲发隔离；
+    # 2) v0.4.4-alpha.1 双场无主席海报 + 三席算力制衡：
+    #    - SESSION{1|2}_R1_POSTERS：禁止偷看同场他人 R1 海报；
+    #    - SESSION{1|2}_R2_VISITING：仅开放 R1 海报全文，物理屏蔽同场所有其他人的 R2 逛摊笔记（杜绝后批被前批带偏）；
+    #    - SESSION{1|2}_R3_CHECKOUT：开放 R1/R2，屏蔽同轮其他人的 R3 结账笔记；
+    #    - PORTFOLIO_COUNCIL：开放两场学术区全文，屏蔽另一位独立旁观官同轮提交的 PORTFOLIO_ADVICE。
     cur_round = int(board_state.get("current_round_no") or 1)
     cur_sec_round = int(board_state.get("section_round") or 1)
-    if caller_role == "lineage_companion":
+    viewer_id = str(caller_node_id or "").strip()
+    is_poster_blind_status = status in (
+        "SESSION1_R1_POSTERS",
+        "SESSION1_R2_VISITING",
+        "SESSION1_R3_CHECKOUT",
+        "SESSION2_R1_POSTERS",
+        "SESSION2_R2_VISITING",
+        "SESSION2_R3_CHECKOUT",
+        "PORTFOLIO_COUNCIL",
+    )
+    if is_poster_blind_status and caller_role != "library_chronicler":
+        # 同轮盲发隔离（涵盖 R1/R2/R3/PORTFOLIO_COUNCIL，确保 R2 后批物理看不到前批评论全文）
+        posts = [
+            p for p in posts
+            if int(p.get("round") or 0) != cur_round
+            or (viewer_id and str(p.get("node_id") or "") == viewer_id)
+        ]
+    elif caller_role in ("lineage_companion", "explorer"):
         if status in ("ROUND_1_OPEN_POSTS", "ROUND_1_CRITIQUE"):
             posts = [
                 p for p in posts
-                if int(p.get("round") or 0) != 1 or str(p.get("node_id") or "") == str(caller_node_id or "")
+                if int(p.get("round") or 0) != 1 or str(p.get("node_id") or "") == viewer_id
             ]
         elif status == "PORTFOLIO_DISCUSSION" and cur_sec_round == 1:
             posts = [
@@ -85,7 +107,7 @@ def read_conference_posts_batch(
                 if not (
                     str(p.get("section") or "ACADEMIC").upper() == "PORTFOLIO"
                     and int(p.get("round") or 0) == cur_round
-                    and str(p.get("node_id") or "") != str(caller_node_id or "")
+                    and str(p.get("node_id") or "") != viewer_id
                 )
             ]
 

@@ -42,6 +42,44 @@ export const CHAIR_MODERATION_MCP_TOOLS = Object.freeze(
   (ROLE_MCP_TOOLS.conference_chair || []).filter((t) => t !== 'submit_conference_verdict'),
 )
 
+/** v0.4.4-alpha.1 双场无主席研讨会：一线封存代表（只读 Fork）窄工具子集。 */
+export const POSTER_PARTICIPANT_MCP_TOOLS = Object.freeze([
+  'pull_lineage',
+  'get_library_overview',
+  'get_library_entry',
+  'read_conference_posts',
+  'submit_conference_statement',
+])
+
+/** v0.4.4-alpha.1 双场无主席研讨会：跨界客座理论学者（一等平等无状态席位）窄工具子集。 */
+export const POSTER_ADVISOR_MCP_TOOLS = Object.freeze([
+  'pull_lineage',
+  'get_library_overview',
+  'get_library_entry',
+  'read_conference_posts',
+  'submit_conference_statement',
+])
+
+/** v0.4.4-alpha.1 三席算力制衡前两席：独立旁观算力建议官窄工具子集（物理卸载 submit_conference_verdict）。 */
+export const PORTFOLIO_ADVISOR_MCP_TOOLS = Object.freeze([
+  'get_conference_dossier',
+  'read_conference_posts',
+  'pull_lineage',
+  'get_library_overview',
+  'get_library_entry',
+  'submit_conference_statement',
+])
+
+/** v0.4.4-alpha.1 三席算力制衡第三席：无状态算力终局决策官窄工具子集。 */
+export const PORTFOLIO_ADJUDICATOR_MCP_TOOLS = Object.freeze([
+  'get_conference_dossier',
+  'read_conference_posts',
+  'pull_lineage',
+  'get_library_overview',
+  'get_library_entry',
+  'submit_conference_verdict',
+])
+
 /** 37% 苏格拉底问诊第 1 拍伴随提问工具子集（物理卸载 record_reflection_and_unlock_pull，杜绝未问先判自问自答）。 */
 export const COMPANION_REFLECT_ASK_TOOLS = Object.freeze([
   'get_companion_context',
@@ -144,6 +182,10 @@ const EXTRA_PROMPT_KEYS = Object.freeze([
   'reviser',
   'library_verifier_s1',
   'library_verifier_s2',
+  'conference_participant',
+  'conference_advisor',
+  'portfolio_advisor',
+  'portfolio_adjudicator',
 ])
 
 export function loadRolePrompts(corePythonRoot) {

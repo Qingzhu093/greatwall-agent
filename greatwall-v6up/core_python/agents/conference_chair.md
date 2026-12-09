@@ -67,7 +67,7 @@
 
 ### 10 个授权窄工具速查
 1. `get_conference_dossier(conference_id)`：拉取实时刷新的目标、三卡账本、席位名单、综述菜单与发言索引。
-2. `read_conference_posts(conference_id, post_nos=[], round_no=None, section="ALL", offset=0, limit=6)`：分批无损精读发言全文（`has_more=true` 时翻页读完）。
+2. `read_conference_posts(conference_id, post_nos=[], round_no=None, section="ALL", offset=0, limit=6)`：分批无损精读发言全文（`has_more=true` 时翻页读完）；在客座学者与算力建议席模式下配套使用 `submit_conference_statement` 提交海报、逛摊笔记、结账或独立建议。
 3. `pull_lineage(mode="tree"|"readme"|"filter"|"checkout", conference_id="...", family_id="", target_node_id=None, topic="", rel_paths=[], limit=20)`：跨树只读查阅树主页、节点 `README.md` 或 `checkout` 源码。
 4. `moderate_conference_round(conference_id, decision, focus_topics=[], target_node_ids=[], focus_md="", minutes_md="")`：学术区（`CONTINUE_DEBATE | ADVANCE_TO_PORTFOLIO`）/ 算力区（`CONTINUE_DEBATE | CONVERGE_TO_COMMUNIQUE`）。
 5. `submit_conference_verdict(conference_id, actions, rationale_md, communique_public_md="", tree_mandates={}, node_takeaways={}, human_review_notes_md="", ambiguous_spec_alert_md="")`：仅 `ADJUDICATING` 阶段可用，签发公报并原子执行高杠杆动作。

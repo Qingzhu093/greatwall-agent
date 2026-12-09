@@ -301,10 +301,10 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     ),
     _spec(
         name="submit_conference_statement",
-        roles="lineage_companion",
+        roles=("lineage_companion", "explorer", "conference_chair"),
         access="write",
         concludes_turn=True,
-        description="[lineage_companion(参会态)] 在双大区科学共同体研讨会（ACADEMIC 学术区 / PORTFOLIO 算力区）提交发言（前 2 轮全员强制开麦；第 3 轮起真自由讨论，免陪跑静坐与被点名反驳唤醒；ready_to_converge 默认 false，仅在确无新论据且无未答质询时标 true；倡导 <=4000 字）。",
+        description="[参会学者 / 客座学者 / 算力建议官] 在脉冲研讨会提交发言（海报 POSTER / 逛摊笔记 VISIT_NOTE / 反共识结账 CHECKOUT / 独立算力建议 PORTFOLIO_ADVICE，兼容旧双大区 speech_act；倡导 <=4000 字）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -313,7 +313,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "statement_md": {"type": "string"},
                 "speech_act": {
                     "type": "string",
-                    "description": "发言类型：R1 首轮填 PROPOSE_AND_SELF_AUDIT；R2+ 自由讨论与追辩填 CRITIQUE_SEAM | WARN_STREETLIGHT | ENDORSE_AND_OFFER | CONFIRM_TAKEAWAY",
+                    "description": "发言类型：海报集市三拍填 POSTER | VISIT_NOTE | CHECKOUT；三席制衡算力建议填 PORTFOLIO_ADVICE（兼容旧版 PROPOSE_AND_SELF_AUDIT | CRITIQUE_SEAM | WARN_STREETLIGHT | ENDORSE_AND_OFFER | CONFIRM_TAKEAWAY）",
                 },
                 "unverified_ideas": {"type": "array", "items": {"type": "string"}, "default": []},
                 "target_node_ids": {"type": "array", "items": {"type": "string"}, "default": []},

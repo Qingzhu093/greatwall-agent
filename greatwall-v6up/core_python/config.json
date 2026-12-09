@@ -34,7 +34,7 @@
     "conference_post_hard_chars": 12000
   },
   "orchestration_and_eval": {
-    "version": "0.4.3",
+    "version": "0.4.4-alpha.1",
     "require_explicit_model_binding": true,
     "role_model_overrides": {},
     "model_routing": {
@@ -123,8 +123,13 @@
     "chief_anchor_per_question_chars": 100,
     "chief_anchor_max_chars": 1200,
     "branch_growth_protection_generations": 1,
+    "wave_conference_mode": "dual_poster_council",
     "wave_conference_branch_multiplier": 2,
     "wave_conference_min_completed_nodes": 2,
+    "wave_conference_trigger_nodes": null,
+    "wave_conference_advisor_count": 2,
+    "wave_conference_portfolio_advisor_count": 2,
+    "wave_conference_r1_advisor_timeout_sec": 900,
     "wave_conference_discussion_rounds": 3,
     "wave_section_max_rounds": 10,
     "wave_companion_context_guard_pct": 0.78,

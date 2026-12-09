@@ -857,7 +857,7 @@ def resolve_library_access_tier(
     is_sealed = bool(str(node_row["briefing_sealed_at"] or "").strip())
     donor_fams = _donor_family_ids(conn, node_row, fid, branch_kind)
 
-    if role == "lineage_companion" and is_sealed:
+    if role in ("lineage_companion", "explorer") and is_sealed:
         if _participant_of_active_conference(
             conn,
             question_id=str(node_row["question_id"]),

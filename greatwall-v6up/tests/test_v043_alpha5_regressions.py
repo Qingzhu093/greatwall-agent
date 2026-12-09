@@ -246,7 +246,9 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         self.conn.commit()
 
         # 建会并装配主席专属只读沙箱
-        conf = check_and_open_wave_conference(self.conn, question_id="Q1", force=True)
+        conf = check_and_open_wave_conference(
+            self.conn, question_id="Q1", force=True, conference_mode="legacy_chair"
+        )
         assert conf is not None
         cid = conf["conference_id"]
         sb_info = stage_conference_sandbox(self.conn, workspace_root=str(self.ws), conference_id=cid)
@@ -349,7 +351,9 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         for nid, fid in (("node_a1", "fam_a"), ("node_b1", "fam_b"), ("node_c1", "fam_c")):
             _make_sealed_node(self.conn, self.ws, node_id=nid, family_id=fid, branch_id=f"{fid}:root")
 
-        conf = check_and_open_wave_conference(self.conn, question_id="Q1", force=True)
+        conf = check_and_open_wave_conference(
+            self.conn, question_id="Q1", force=True, conference_mode="legacy_chair"
+        )
         assert conf is not None
         cid = conf["conference_id"]
         self.assertEqual(conf["status"], "ROUND_1_OPEN_POSTS")
@@ -545,7 +549,9 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         self.conn.execute("UPDATE method_families SET slot_quota = 0 WHERE family_id = 'fam_c'")
         self.conn.commit()
 
-        conf = check_and_open_wave_conference(self.conn, question_id="Q1", force=True)
+        conf = check_and_open_wave_conference(
+            self.conn, question_id="Q1", force=True, conference_mode="legacy_chair"
+        )
         assert conf is not None
         cid = conf["conference_id"]
         self.conn.execute("UPDATE wave_conferences SET status = 'ADJUDICATING' WHERE conference_id = ?", (cid,))
@@ -665,7 +671,9 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         ledger = build_wave_hard_ledger(self.conn, "Q1")
         self.assertIn("L3-FULL", ledger["three_cards"]["card3_convergence_maturity_summary"]["full_goal_core_l3_ids"])
 
-        conf = check_and_open_wave_conference(self.conn, question_id="Q1", force=True)
+        conf = check_and_open_wave_conference(
+            self.conn, question_id="Q1", force=True, conference_mode="legacy_chair"
+        )
         assert conf is not None
         cid = conf["conference_id"]
         self.conn.execute("UPDATE wave_conferences SET status = 'ADJUDICATING' WHERE conference_id = ?", (cid,))
@@ -962,7 +970,9 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         now = utc_now_iso()
         # 1) 同公报 MANAGE_FRONTIER_POOL(SEED) 故意排在 OPEN_NEW_TREE 之前，仍顺序先建树再入池，零 skipped
         _make_sealed_node(self.conn, self.ws, node_id="node_a1", family_id="fam_a", branch_id="fam_a:root")
-        conf = check_and_open_wave_conference(self.conn, question_id="Q1", force=True)
+        conf = check_and_open_wave_conference(
+            self.conn, question_id="Q1", force=True, conference_mode="legacy_chair"
+        )
         assert conf is not None
         cid = conf["conference_id"]
         self.conn.execute("UPDATE wave_conferences SET status = 'ADJUDICATING' WHERE conference_id = ?", (cid,))

@@ -362,11 +362,24 @@ def _build_pre_spawn_context(
         packed = json.loads(wave["peer_takeaways_json"] or "{}")
         comm_obj = json.loads(wave["communique_json"] or "{}")
         node_tks = comm_obj.get("node_takeaways") if isinstance(comm_obj.get("node_takeaways"), dict) else {}
+        fam_checkouts = comm_obj.get("family_checkout_notes") if isinstance(comm_obj.get("family_checkout_notes"), dict) else {}
         parent_nid = str(parent_node["node_id"]) if parent_node is not None else ""
+        fam_notes = list(fam_checkouts.get(fid, [])) if fid else []
+        # 若本树为新立跨树合体树，尚无同名结账手记，自动回捞双亲学派的结账手记，杜绝合体 G1 传承断层
+        if not fam_notes and fam_row is not None and "donor_family_ids_json" in fam_row.keys():
+            for dfid in _loads_list(fam_row["donor_family_ids_json"]):
+                fam_notes.extend(fam_checkouts.get(str(dfid).strip(), []))
+        from .control_plane.wave_poster_state import project_wave_checkout_notes_to_worktree
+
+        light_notes, checkout_notes_rel = project_wave_checkout_notes_to_worktree(
+            wt_path, wave_no=int(wave["wave_no"]), family_id=fid, fam_notes=fam_notes
+        )
         wave_takeaways = {
             "conference_id": str(wave["conference_id"]),
             "wave_no": int(wave["wave_no"]),
             "tree_mandate_md": tree_mandate_md,
+            "checkout_notes_rel_path": checkout_notes_rel,
+            "family_checkout_notes": light_notes,
             "node_takeaway": node_tks.get(parent_nid) or packed.get(parent_nid) or packed.get(branch_id, []),
         }
 

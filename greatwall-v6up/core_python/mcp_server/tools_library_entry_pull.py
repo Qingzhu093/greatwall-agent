@@ -59,6 +59,8 @@ def _fetch_node_if_needed(conn: sqlite3.Connection, caller_role: str, node_id: s
         raise FailClosedError(ERR_INVALID_INPUT, f"角色 {caller_role!r} 调用此工具必须提供有效 node_id")
     node = conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (nid,)).fetchone()
     if node is None:
+        if caller_role == "conference_chair":
+            return None
         raise FailClosedError(ERR_NOT_FOUND, f"节点 {nid!r} 不存在")
     return node
 

@@ -379,6 +379,7 @@ export function registerScopedMcpTools({
   onOperatorReceipt = null,
   onHolidayCompleted = null,
   onHumanMessage,
+  skipPressureSync = false,
 }) {
   const disposers = []
   const gate = ['explorer', 'gw_chief'].includes(role) ? watchHumanMandate(rootCtx, agent.session, onHumanMessage) : null
@@ -427,22 +428,27 @@ export function registerScopedMcpTools({
       },
       async execute(args, exec) {
         const execSignal = exec?.signal || null
-        if (role === 'explorer' && nodeId) {
+        if (role === 'explorer' && nodeId && !skipPressureSync) {
           await syncLivePressureToDb(rootCtx, agent, bridge, workspaceRoot, nodeId, contextWindowTokens, {
             signal: execSignal,
           })
         }
 
-        // 宿主自动补注：对 Schema 声明了 node_id / conference_id 的工具缺省自动填入绑定值，消除高频 ACI 缺参摩擦；submit_holiday_bet 强制覆写 node_id 防伪造
+        // 宿主自动补注：对 Schema 声明了 node_id / caller_node_id / conference_id 的工具缺省自动填入绑定值，消除高频 ACI 缺参摩擦；submit_holiday_bet 强制覆写 node_id 防伪造
         const schemaProps = schemaDef?.inputSchema?.properties || {}
         const schemaHasNodeId = Boolean(schemaProps.node_id)
+        const schemaHasCallerNodeId = Boolean(schemaProps.caller_node_id)
         const schemaHasConferenceId = Boolean(schemaProps.conference_id)
         const needsForceNodeId = toolName === 'submit_holiday_bet'
         const hasExplicitNodeId = typeof args?.node_id === 'string' && args.node_id.trim().length > 0
+        const hasExplicitCallerNodeId = typeof args?.caller_node_id === 'string' && args.caller_node_id.trim().length > 0
         const hasExplicitConfId = typeof args?.conference_id === 'string' && args.conference_id.trim().length > 0
         let toolArgs = args
         if (nodeId && (needsForceNodeId || (schemaHasNodeId && !hasExplicitNodeId))) {
           toolArgs = { ...(toolArgs || {}), node_id: nodeId }
+        }
+        if (nodeId && schemaHasCallerNodeId && !hasExplicitCallerNodeId) {
+          toolArgs = { ...(toolArgs || {}), caller_node_id: nodeId }
         }
         if (conferenceId && schemaHasConferenceId && !hasExplicitConfId) {
           toolArgs = { ...(toolArgs || {}), conference_id: conferenceId }

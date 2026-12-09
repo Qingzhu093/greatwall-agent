@@ -538,7 +538,26 @@ def tool_get_conference_dossier(
 
     topic_surveys_menu = list_active_surveys_for_question(conn, qid, limit=12)
     st = str(conf["status"])
-    if st in ("CHAIR_MODERATION", "FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
+    conf_mode = str(board_state.get("conference_mode") or agenda_obj.get("conference_mode") or "legacy_chair")
+    if st in ("SESSION1_R1_POSTERS", "SESSION2_R1_POSTERS"):
+        guidance = f"【第 {board_state.get('session_no', 1)} 场 · 第 1 轮挂海报】全员并发提交海报中（{st}）。"
+    elif st in ("SESSION1_R2_VISITING", "SESSION2_R2_VISITING"):
+        guidance = f"【第 {board_state.get('session_no', 1)} 场 · 第 2 轮逛摊】第 {int(board_state.get('r2_current_batch_idx') or 0) + 1}/{max(1, len(board_state.get('r2_batches') or []))} 微批次进行中。"
+    elif st in ("SESSION1_R3_CHECKOUT", "SESSION2_R3_CHECKOUT"):
+        guidance = f"【第 {board_state.get('session_no', 1)} 场 · 第 3 轮结账】全员并发提交反共识结账笔记中。"
+    elif st == "SESSION1_MINUTES":
+        guidance = "【第一场讨论纪要】请 library_chronicler 精读第一场 R1–R3 全帖并调用 publish_topic_survey 发布《第一场研讨会讨论纪要》，自动推进至第二场。"
+    elif st == "PORTFOLIO_COUNCIL":
+        guidance = (
+            "【独立旁观算力建议席】请先调 read_conference_posts 精读两场 R3 结账笔记（round_no=3 与 round_no=6）及第一场纪要，"
+            "按需用 pull_lineage(mode='tree') 核对各树前沿池与夜科学现状，随后背靠背调用 submit_conference_statement(round_no=7, speech_act='PORTFOLIO_ADVICE', ...) 提交独立算力建议。"
+        )
+    elif st == "ADJUDICATING" and conf_mode == "dual_poster_council":
+        guidance = (
+            "【独立旁观算力终局决策官】请等权精读两场 R3 结账笔记（round_no=3 与 round_no=6）、第一场讨论纪要与两位旁观建议官报告（round_no=7），"
+            "并结合 hard_ledger 调用 submit_conference_verdict 一次性签发《资助公报》（须满足总槽守恒与有槽必有单；凡含 CONVERGE_SUBPROBLEM 一律挂起待人类 PI 审批）。"
+        )
+    elif st in ("CHAIR_MODERATION", "FREE_DISCUSSION", "ROUND_2_PEER_REPLIES", "ROUND_2_REBUTTAL"):
         guidance = (
             f"【学术区主持】看板现有 {len(posts_index)} 条发言，请先调 read_conference_posts(conference_id='{conference_id}', section='ACADEMIC', ...) 精读；"
             " 核真代码/证明/前沿池可直接调 pull_lineage(mode='tree'|'checkout') 或 get_library_entry 落盘只读副本并用原生 read/glob/grep 核阅；"
@@ -567,6 +586,8 @@ def tool_get_conference_dossier(
         "question_id": qid,
         "wave_no": int(conf["wave_no"]),
         "status": st,
+        "conference_mode": conf_mode,
+        "session_no": int(board_state.get("session_no") or 0),
         "current_section": str(board_state.get("current_section") or ("PORTFOLIO" if st.startswith("PORTFOLIO") else "ACADEMIC")),
         "section_round": int(board_state.get("section_round") or 1),
         "agenda": agenda_obj,
@@ -576,6 +597,8 @@ def tool_get_conference_dossier(
         "linked_survey_id": conf["linked_survey_id"] if "linked_survey_id" in conf.keys() else conf["linked_archive_map_id"],
         "topic_surveys_count": len(topic_surveys_menu),
         "academic_minutes_md": str(board_state.get("academic_minutes_md") or "")[:2400],
+        "session1_minutes_md": str(board_state.get("session1_minutes_md") or "")[:1800],
+        "session1_minutes_survey_id": board_state.get("session1_minutes_survey_id"),
         "minutes_md": str(conf["minutes_md"] or "")[:2400],
         "communique_public_md": comm_public[:2400] if comm_public else "",
         "context_guard_triggered": bool(board_state.get("context_guard_triggered", False)),
@@ -615,6 +638,18 @@ def tool_get_conference_dossier(
             "context_guard_triggered": bool(board_state.get("context_guard_triggered", False)),
             "focus_topics": list(board_state.get("focus_topics") or []),
             "moderation_history": list(board_state.get("moderation_history") or []),
+            "conference_mode": conf_mode,
+            "session_no": int(board_state.get("session_no") or 0),
+            "phase": str(board_state.get("phase") or ""),
+            "academic_advisors": list(board_state.get("academic_advisors") or []),
+            "portfolio_advisors": list(board_state.get("portfolio_advisors") or []),
+            "session1_absent_nodes": list(board_state.get("session1_absent_nodes") or []),
+            "session2_absent_nodes": list(board_state.get("session2_absent_nodes") or []),
+            "r2_batches": list(board_state.get("r2_batches") or []),
+            "r2_current_batch_idx": int(board_state.get("r2_current_batch_idx") or 0),
+            "r2_visit_counts": dict(board_state.get("r2_visit_counts") or {}),
+            "session1_minutes_md": str(board_state.get("session1_minutes_md") or ""),
+            "session1_minutes_survey_id": board_state.get("session1_minutes_survey_id"),
             "communique": comm_json,
         },
     }

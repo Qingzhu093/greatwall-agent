@@ -322,6 +322,8 @@ export async function dispatchStage2Step(port, snap, sig, maxConcurrentWorkers =
     ? snap.active_wave_conferences
     : (Array.isArray(snap.active_conferences) ? snap.active_conferences : [])
   const runnableWaveStatuses = new Set([
+    'SESSION1_R1_POSTERS', 'SESSION1_R2_VISITING', 'SESSION1_R3_CHECKOUT', 'SESSION1_MINUTES',
+    'SESSION2_R1_POSTERS', 'SESSION2_R2_VISITING', 'SESSION2_R3_CHECKOUT', 'PORTFOLIO_COUNCIL',
     'ROUND_1_OPEN_POSTS', 'FREE_DISCUSSION', 'ROUND_2_PEER_REPLIES', 'CHAIR_MODERATION', 'FOLLOWUP_DEBATE',
     'PORTFOLIO_DISCUSSION', 'PORTFOLIO_MODERATION', 'PORTFOLIO_FOLLOWUP',
     'ROUND_1_CRITIQUE', 'ROUND_2_REBUTTAL', 'SURVEY_REFRESHING', 'ADJUDICATING',

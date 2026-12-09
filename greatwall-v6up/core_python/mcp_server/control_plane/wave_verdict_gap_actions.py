@@ -199,7 +199,7 @@ def exec_spawn_synthesis_action(
             family_id, question_id, mechanism_signature, declared_mechanism_signature_md, orthogonal_contrast,
             family_status, slot_quota, protection_waves_left, latest_tree_mandate_md,
             donor_node_ids_json, donor_family_ids_json, borrowed_slot_from, created_at
-        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, 1, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, 2, ?, ?, ?, ?, ?)
         """,
         (
             fid,
@@ -234,7 +234,7 @@ def exec_spawn_synthesis_action(
         "secondary_node_id": str(secondary["node_id"]),
         "borrowed_slot_from": borrowed_from,
         "slot_quota": slot_quota,
-        "protection_waves_left": 1,
+        "protection_waves_left": 2,
         "seed_lead_id": lead["lead_id"],
         "requires": clean_reqs,
     }

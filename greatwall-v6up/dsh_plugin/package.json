@@ -1,7 +1,7 @@
 {
   "name": "dsh-greatwall-v6up",
-  "version": "0.4.3",
-  "description": "GreatWall Agent v0.4.3：颠倒双盲审（Stage 1 零沙箱编辑部价值横评 → Stage 2 全新空白异会话盲化红队验真）× 杂务铲子完整纯叶子生命周期与三暗道隔离 × ACI 双轨弹性缓冲与清晰位置指引 × 研讨会信号校准与仪器全周期治理 × Python Single-Writer 43 窄工具引擎。",
+  "version": "0.4.4-alpha.1",
+  "description": "GreatWall Agent v0.4.4-alpha.1：双场无主席海报学术研讨会 × 同会话两步双纪要 × 三席独立旁观算力制衡局 × 结账手记本地投影无损反哺 × 颠倒双盲审极简三出口 × Parse 0 多模型异构路由 × Python Single-Writer 42 窄工具引擎。",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",

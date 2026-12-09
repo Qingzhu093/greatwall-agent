@@ -412,7 +412,33 @@ def dispatch_control_call(
                 conn, question_id=str(p["question_id"]), force=bool(p.get("force", False)),
                 human_agenda_md=p.get("human_agenda_md", ""),
                 discussion_rounds=p.get("discussion_rounds"),
+                conference_mode=p.get("conference_mode"),
             )}
+
+        if method == "control_plane/finalize_r1_posters_timeout":
+            from .control_plane.wave_poster_state import finalize_r1_posters_graceful_timeout
+
+            return {
+                "ok": True,
+                "data": finalize_r1_posters_graceful_timeout(
+                    conn,
+                    conference_id=str(p["conference_id"]),
+                    absent_node_ids=p.get("absent_node_ids") if isinstance(p.get("absent_node_ids"), list) else None,
+                ),
+            }
+
+        if method == "control_plane/record_session1_minutes":
+            from .control_plane.wave_poster_state import record_session1_minutes_and_advance
+
+            return {
+                "ok": True,
+                "data": record_session1_minutes_and_advance(
+                    conn,
+                    conference_id=str(p["conference_id"]),
+                    minutes_md=str(p.get("minutes_md") or ""),
+                    survey_id=p.get("survey_id"),
+                ),
+            }
 
         if method == "control_plane/fail_wave_conference":
             return {

@@ -60,7 +60,7 @@ def migrate_v043_schema(
 
     if "wave_conferences" in tables:
         sql_wc = table_sql_fn(conn, "wave_conferences")
-        if "'PORTFOLIO_DISCUSSION'" not in sql_wc:
+        if "'PORTFOLIO_DISCUSSION'" not in sql_wc or "'SESSION1_R1_POSTERS'" not in sql_wc:
             wc_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(wave_conferences)").fetchall()}
             if "convergence_mode" in wc_cols:
                 conn.execute(

@@ -232,6 +232,39 @@ def render_family_tree_markdown(
         one_line_mandate = " ".join(mandate.split())[:220]
         header_lines.append(f"- **当前战略聚焦**：{one_line_mandate}")
 
+    # v0.4.4-alpha.1 按学派树直挂上一波会议前辈 R3《反共识结账笔记》，修复封存节点开会 -> 后代跳空断层
+    latest_wave_row = conn.execute(
+        """
+        SELECT wave_no, communique_json FROM wave_conferences
+        WHERE question_id = ? AND status = 'COMPLETED'
+        ORDER BY wave_no DESC LIMIT 1
+        """,
+        (str(fam["question_id"]),),
+    ).fetchone()
+    if latest_wave_row is not None:
+        try:
+            cobj = json.loads(latest_wave_row["communique_json"] or "{}")
+        except Exception:
+            cobj = {}
+        all_f_notes = cobj.get("family_checkout_notes") if isinstance(cobj, dict) else None
+        f_notes = all_f_notes.get(family_id) if isinstance(all_f_notes, dict) else None
+        # 新立跨树合体树若尚无同名结账手记，顺着双亲学派回捞置顶，避免树主页出现传承空洞
+        if (not isinstance(f_notes, list) or not f_notes) and isinstance(all_f_notes, dict) and "donor_family_ids_json" in fam.keys():
+            donor_notes: list[dict[str, Any]] = []
+            for dfid in _loads_list(fam["donor_family_ids_json"]):
+                dn = all_f_notes.get(str(dfid).strip())
+                if isinstance(dn, list):
+                    donor_notes.extend(dn[:1])
+            f_notes = donor_notes
+        if isinstance(f_notes, list) and f_notes:
+            snippets = [
+                f"[S{int(x.get('session_no') or 1)} · {x.get('node_id', '')}] {' '.join(str(x.get('statement_md') or '').split())[:500]}"
+                for x in f_notes[:2]
+                if isinstance(x, dict) and str(x.get("statement_md") or "").strip()
+            ]
+            if snippets:
+                header_lines.append(f"- **Wave {int(latest_wave_row['wave_no'])} 会议前辈结账手记**：{' || '.join(snippets)}")
+
     # 构建父子邻接表与焦点祖先集
     by_id = {str(r["node_id"]): r for r in nodes}
     children_map: dict[str | None, list[sqlite3.Row]] = {}

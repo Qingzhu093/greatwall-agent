@@ -22,6 +22,7 @@ import {
   buildPortfolioChairModerationPrompt,
   buildPortfolioDiscussionPrompt,
 } from './wave_conference_prompts.js'
+import { advanceDualPosterConference, isDualPosterConference } from './wave_poster_runner.js'
 
 function safeJsonParse(raw, fallback) {
   if (raw && typeof raw === 'object') return raw
@@ -166,6 +167,22 @@ export class WaveConferenceRunner {
         }
         liveBanner = formatLiveConferenceBanner(refRes.data.live_summary)
       }
+    }
+
+    // v0.4.4-alpha.1：双场无主席学术海报研讨会 + 三席独立旁观算力制衡统一委托至 wave_poster_runner
+    if (isDualPosterConference(status, boardState)) {
+      return advanceDualPosterConference({
+        port: this.port,
+        conf,
+        participants,
+        agenda,
+        ledger,
+        boardState,
+        liveBanner,
+        resolveParticipantWorktree: (p) => this._resolveParticipantWorktree(p),
+        ensureChairSandbox: (c) => this._ensureChairSandbox(c),
+        signal,
+      })
     }
 
     const sectionMaxRounds = Math.max(

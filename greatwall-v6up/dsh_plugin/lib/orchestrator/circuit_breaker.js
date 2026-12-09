@@ -227,16 +227,25 @@ export function buildWaveConferenceFingerprints(snap) {
     let followups = 0
     let pFollowups = 0
     let curRound = 0
+    let sessionNo = 0
+    let r2BatchIdx = 0
+    let s1MinId = ''
     try {
       const bs = typeof c.board_state_json === 'string' ? JSON.parse(c.board_state_json || '{}') : (c.board_state || {})
       postsLen = Array.isArray(bs?.posts) ? bs.posts.length : 0
       followups = Number(bs?.followup_rounds_used || 0)
       pFollowups = Number(bs?.portfolio_followup_rounds_used || 0)
       curRound = Number(bs?.current_round_no || 0)
+      sessionNo = Number(bs?.session_no || 0)
+      r2BatchIdx = Number(bs?.r2_current_batch_idx || 0)
+      s1MinId = String(bs?.session1_minutes_survey_id || '')
     } catch {
       postsLen = 0
     }
-    map.set(`wave:${c.conference_id}`, `wave:${c.conference_id}:${c.status || ''}:r=${curRound}:p=${postsLen}:f=${followups}:pf=${pFollowups}`)
+    map.set(
+      `wave:${c.conference_id}`,
+      `wave:${c.conference_id}:${c.status || ''}:s=${sessionNo}:b=${r2BatchIdx}:r=${curRound}:p=${postsLen}:f=${followups}:pf=${pFollowups}:m=${s1MinId}`,
+    )
   }
   return map
 }

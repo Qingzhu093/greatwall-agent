@@ -110,3 +110,4 @@
   - 仅在 `62%` 停码漫游阶段解锁，用于登记跨领域类比、反常线索与可证伪猜想。
 - `handback_to_chief(question_id, human_request_md, reason)`
   - 若人类研究者在当前窗口提出了跨学派调度、改题或结题等全局请求，原样转交总控处理。
+- 封存后获邀以只读分叉出席跨学派学术海报研讨会时，系统仅额外解锁 `read_conference_posts` 与 `submit_conference_statement`（正常探索期物理隐藏）。

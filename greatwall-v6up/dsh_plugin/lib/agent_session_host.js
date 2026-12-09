@@ -620,17 +620,10 @@ export class AgentSessionHost {
       Object.assign(this.telemetry.state.sessions[effSid], { assignedModel: assignedModelSnapshot, provider: assignedModelSnapshot.provider, model: assignedModelSnapshot.model, effectiveContextWindow: assignedModelSnapshot.effectiveContextWindow || null })
       this.telemetry.flush?.()
     }
-    if (
-      assignedModelSnapshot
-      && nodeId
-      && (role === 'explorer' || role === 'lineage_companion')
-      && typeof this.bridge?.control === 'function'
-    ) {
+    const isConfFork = role === 'explorer' && promptKey === 'conference_participant'
+    if (assignedModelSnapshot && nodeId && !isConfFork && (role === 'explorer' || role === 'lineage_companion') && typeof this.bridge?.control === 'function') {
       await this.bridge.control('control_plane/record_node_model_binding', {
-        workspace_root: this.workspaceRoot,
-        node_id: nodeId,
-        role,
-        binding: assignedModelSnapshot,
+        workspace_root: this.workspaceRoot, node_id: nodeId, role, binding: assignedModelSnapshot,
       }).catch(() => {})
     }
 
@@ -695,7 +688,7 @@ export class AgentSessionHost {
       }
       let followupMeta = { transientNetworkFailure: false }
       if (prompt && !readonly) {
-        followupMeta = await this._runFollowupTurn(effSid, handle, prompt, signal, role)
+        followupMeta = await this._runFollowupTurn(effSid, handle, prompt, signal, isConfFork ? 'conference_chair' : role)
       }
 
       if (signal?.aborted) {
@@ -710,11 +703,11 @@ export class AgentSessionHost {
       const isAbnormalEnd = Boolean(!thresholdCancelled && turnEndReason && (turnEndReason.kind === 'error' || turnEndReason.kind === 'aborted'))
       thresholdCancelled = false
 
-      if (role === 'explorer' && nodeId) {
+      if (role === 'explorer' && nodeId && !isConfFork) {
         await syncLivePressureToDb(this.ctx, handle.agent, this.bridge, this.workspaceRoot, nodeId, sessionEffectiveWindow)
       }
 
-      const blackboxSummary = role === 'explorer' ? await buildBlackboxTrajectorySummary(this.ctx, effSid, 12000, handle?.agent?.session) : ''
+      const blackboxSummary = role === 'explorer' && !isConfFork ? await buildBlackboxTrajectorySummary(this.ctx, effSid, 12000, handle?.agent?.session) : ''
       let lastAssistantText = ''
       if (beforeCount !== null) {
         const afterMsgs = await this._readSessionMessages(effSid, handle?.agent?.session)
