@@ -1,8 +1,8 @@
 # GreatWall Agent 设施工程架构与运行机制详述白皮书（Infrastructure Engineering）
 
-> **适用版本**：GreatWall Agent `v0.4.3-alpha.7`  
-> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，用清晰、平实的自然语言完整阐述 GreatWall Agent 的**设施工程（Infrastructure Engineering）**。无论你是审阅顶层设计的人类首席科学家（PI），还是需要定位模块开展施工的工程协作者，阅读本文后都能完整复述：整座系统如何做到跨进程并发不撕裂、如何将“宿主物理门禁”与“插件业务门禁”彻底划清界限并统一收口、如何用三通道算力调度把“总预备队槽位”与“退修短槽”解耦、如何通过双向物理沙箱守住科研防伪红线、如何用温和退场与崩溃恢复保证长跑零丢活，以及如何借由常驻总控 `gw_chief` 与只读指挥舱实现低噪音的人机协同。  
-> **阅读说明**：本文以 **`v0.4.3` 完整系统设计规范**为主线撰写，所有文件名、表名、配置项与工具签名均经源码核对，并在第 8 章如实标注现行代码基线与 `v0.4.3` 的对齐清单。
+> **适用版本**：GreatWall Agent `v0.4.4-alpha.1`  
+> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，用清晰、平实的自然语言完整阐述 GreatWall Agent 的**设施工程（Infrastructure Engineering）**。无论你是审阅顶层设计的人类首席科学家（PI），还是需要定位模块开展施工的工程协作者，阅读本文后都能完整复述：整座系统如何做到跨进程并发不撕裂、如何将“宿主物理门禁”与“插件业务门禁”彻底划清界限并统一收口、如何用三通道算力调度把“总预备队槽位”与“退修短槽”解耦、如何通过双向物理沙箱与零污染会话只读 Fork 守住科研防伪红线、如何用温和退场与崩溃恢复保证长跑零丢活，以及如何借由常驻总控 `gw_chief` 与只读指挥舱实现低噪音的人机协同。  
+> **阅读说明**：本文以 **`v0.4.4-alpha.1` 完整系统设计规范**为主线撰写，所有文件名、表名、配置项与工具签名均经源码核对，并在第 8 章列出源码模块锚点与当前对齐清单。
 
 ---
 
@@ -15,7 +15,7 @@
 - [第 5 章：物理隔离存储与双向目录沙箱守卫](#第-5-章物理隔离存储与双向目录沙箱守卫)
 - [第 6 章：事务后 Outbox、三通道算力槽位账本与故障恢复](#第-6-章事务后-outbox三通道算力槽位账本与故障恢复)
 - [第 7 章：人机协同总控平面（`gw_chief`、权限边界与只读指挥舱）](#第-7-章人机协同总控平面gw_chief权限边界与只读指挥舱)
-- [第 8 章：源码模块映射与 `v0.4.3` 代码对齐清单](#第-8-章源码模块映射与-v043-代码对齐清单)
+- [第 8 章：源码模块映射与 `v0.4.4` 代码对齐清单](#第-8-章源码模块映射与-v044-代码对齐清单)
 
 ---
 
@@ -139,7 +139,8 @@ DSH 宿主平台本身存在若干物理限制，其中最典型的是：**单�
 | | `max_topic_survey_chars`（倡导 / 熔断） | `8000` / `24000` | 单篇独立专题综述正文上限 |
 | **并发与会议** | `default_autonomy_mode` | `"AUTOPILOT"` | 默认全自动模式（研讨会 Pre-flight 物理禁用 `PAUSE_FOR_HUMAN`） |
 | | `max_concurrent_workers` / `hard_cap` / `human_reserve_slots` / `max_revise_per_family` | Parse 0 显式入库（硬上限 `10`） | **三桶并发唯一真相源落 `parse0_contract` + `subproblem_runtime_state` + `method_families`**；Parse 0 显式声明并按纯数学守恒 Fail-Closed 校验，零静默砍槽/抬槽 |
-| | `wave_conference_branch_multiplier` / `min_completed_nodes` / `section_max_rounds` | `2` / `2` / `10` | 脉冲研讨会触发公式（含全树自然休耕直接开会）；双大区保持 **`10 + 10`** 宽松防爆上限（靠每轮前动态刷新快照与禁止车轱辘互指治本）+ 参会伴随 `78%` 上下文保护阀 |
+| | `wave_conference_mode` / `advisor_count` / `portfolio_advisor_count` / `r1_advisor_timeout_sec` | `"dual_poster_council"` / `2` / `2` / `900` | 默认双场无主席海报学术会 × 三席独立旁观算力制衡局（2 位首轮异步客座理论学者 + 2 位独立旁观算力顾问 + 1 位无状态终裁官；R1 单席宽裕超时与 $\ge 80\%$ 优雅推进） |
+| | `wave_conference_branch_multiplier` / `min_completed_nodes` / `trigger_nodes` | `2` / `2` / `null` | 按活跃主攻槽位自然数触发脉冲（`max(min_completed_nodes, active_main_slots * multiplier)`，亦支持显式 `trigger_nodes` 覆写与全树自然休耕直接开会） |
 | **多模型异构路由与硬件护栏** | `model_routing`（`parse0_contract.model_routing_json` 优先覆盖） | `enabled: false`（模板开箱零副作用） | 支持 **6 种正交策略**（`FIXED_BY_ROLE / UNIFORM_RANDOM / WEIGHTED_RANDOM / CONDITIONAL_HETEROGENEOUS / PER_FAMILY_STICKY / ROUND_ROBIN`），Parse 0 声明或运行期 `chief_operate(set_model_routing)` 热修改；启动核验 `llm.listModels()`、跨物理窗口自适应时钟（128k–1M）、节点出生固化至 `lineage_nodes.assigned_model_json` 防 `resume` 漂移；`role_model_overrides` 回归 `{}` 仅作兼容回退 |
 | | `transient_retry_delays_sec` / `job_object_process_mem_mb` | `[15, 30, 60]` / `3584` | 网络 `TRANSPORT` 瞬断进退避重连绝不误杀节点进崩溃抢救；Windows 双路内存护栏（`isolated_runner` 内置 Win32 `Job Object` + `dsh_plugin` 守护进程/桌面端受管内存守卫） |
 
@@ -154,10 +155,10 @@ DSH 宿主平台本身存在若干物理限制，其中最典型的是：**单�
 | 角色类型 | 会话 ID 规范 | 托管方式与生命周期 |
 | :--- | :--- | :--- |
 | **常驻总控 `gw_chief`** | `gw-chief-<ws_hash>` | 常驻侧栏长会话，跨重启自动 `resume`，负责接听人类自然语言指令 |
-| **探索者 `explorer`** | `gw-exp-<node_id>` | 与单代节点 1:1 绑定；独立拆分 `explorer.md`（主线/预备队 `0%→37%→62%→85%`）与 `reviser.md`（盲审退修纯叶子轻快修完即交班）；封存后先 `handle.dispose()` 再 `archiveSession()` |
-| **伴随导师 `lineage_companion`** | `gw-comp-<node_id>` | 与单代节点 1:1 绑定，严格禁止跨代复用（防认知污染）；顶部永久固定精简 `lineage_companion.md` 保住 95%+ KV Cache，4 阶段任务书作为首轮 `User Message` 追加；节点封存后若代表本分支出席研讨会，复用同一会话 ID 但宿主动态将工具权限收窄为零写权参会态 |
-| **研讨会主席 `conference_chair`** | `gw-chair-<conference_id>` | 单场会议独立会话 + 外置专属只读工作区 `conference_sandboxes/<conf_id>/`（挂载只读 `inputs/` 与原生 `read/glob/grep`），跨学术区/算力区研判、焦点追辩与签发公报阶段从磁盘 `resume`，公报落盘后归档 |
-| **无状态治理角色** (`library_verifier` / `library_chronicler` / `external_surveyor` / `works_engineer`) | 按审稿阶段/综述任务/工单 ID 现建一次性会话 | 每单新建干净空白会话（特别地，颠倒双盲审的 Stage 1 与 Stage 2 强制分属**两个完全独立的空白会话**），用完立即销毁并归档 |
+| **探索者 `explorer`** | `gw-exp-<node_id>`<br>*(参会只读 Fork：`gw-fork-...`)* | 与单代节点 1:1 绑定；独立拆分 `explorer.md`（主线/预备队 `0%→37%→62% 双拍→85% 双拍`）与 `reviser.md`（盲审退修纯叶子轻快修完即交班）；封存后先 `handle.dispose()` 再 `archiveSession()`；召开双场海报学术会时由 `session_fork.js` 对封存会话做零污染只读 `Fork`（不扰后台新代，散场即销毁临时 Fork） |
+| **伴随导师 `lineage_companion`** | `gw-comp-<node_id>` | 与单代节点 1:1 绑定，严格禁止跨代复用（防认知污染）；顶部永久固定精简 `lineage_companion.md` 保住 95%+ KV Cache，4 阶段任务书作为首轮 `User Message` 追加 |
+| **宏观治理只读沙箱角色** (`conference_advisor` / `portfolio_advisor` / `portfolio_adjudicator` / 兼容 `conference_chair`) | `gw-adv-<cid>-s<1\|2>-<aid>`<br>`gw-council-<cid>-<aid>`<br>`gw-chair-<cid>-adjudicator` | 共享 `greatwall-db-only` 只读沙箱预设与外置只读工作区 `conference_sandboxes/<conf_id>/`（挂载只读 `inputs/`、`.greatwall_lineage/` 全量演化树投影与原生 `read/glob/grep`），由宿主按阶段精确裁剪工具子集；每场独立、散会即归档 |
+| **无状态治理角色** (`library_verifier` / `library_chronicler` / `external_surveyor` / `works_engineer`) | 按工作区短哈希 + 审稿/综述/工单 ID 现建一次性会话（如 `gw_ver_<wsTag>_<reviewId>`、`gw-chron-<cid>-s1min`） | 每单新建干净空白会话（特别地，颠倒双盲审的 Stage 1 与 Stage 2 强制分属**两个完全独立的空白会话**且带工作区哈希防跨区碰撞；双场中间两份纪要由同一 `gw-chron-<cid>-s1min` 会话两步接力），用完立即销毁并归档 |
 
 ### 4.2 纪元栅栏（`epoch_id`）
 
@@ -297,7 +298,7 @@ Python 内核修改数据库后，不在写事务内直接跨进程拉起或取�
 
 ---
 
-## 第 8 章：源码模块映射与 `v0.4.3` 代码对齐清单
+## 第 8 章：源码模块映射与 `v0.4.4` 代码对齐清单
 
 ### 8.1 设施工程核心源码锚点
 
@@ -307,12 +308,12 @@ Python 内核修改数据库后，不在写事务内直接跨进程拉起或取�
 | **单一契约源与跨层同步** | `core_python/mcp_server/tool_registry.py`<br>`dsh_plugin/tools/build_contracts.mjs`<br>`dsh_plugin/lib/contracts.generated.json` | `TOOL_SPECS`、`ALLOWED_TOOLS_BY_ROLE`（8 角色）、`CONTRACTS_SCHEMA_VERSION` |
 | **总控操作、回执与槽位回收** | `core_python/mcp_server/control_plane/operator_ops.py`<br>`core_python/mcp_server/control_plane/operator_ops_helpers.py`<br>`core_python/mcp_server/control_plane/operator_policy.py`<br>`core_python/mcp_server/tools_chief.py` | `recover_runtime_slots`、`OCCUPIED_BRANCHES`、`effective_policy`、`chief_operate`、`chief_read`、`chief_trace_entity` |
 | **事务后 Outbox、槽位与 UI 投影** | `core_python/mcp_server/control_plane/effects_outbox.py`<br>`core_python/mcp_server/control_plane/ui_projection.py`<br>`dsh_plugin/lib/runtime/effects_consumer.js`<br>`dsh_plugin/lib/runtime/worker_slots.js` | `enqueue_runtime_effect`、60 秒租约认领与消费、`WorkerSlotAllocator`、`ui_inspector` |
-| **会话宿主、异构路由与沙箱守卫** | `dsh_plugin/lib/agent_session_host.js`<br>`dsh_plugin/lib/host/model_routing.js`<br>`core_python/mcp_server/control_plane/model_routing.py`<br>`dsh_plugin/lib/host/session_registry_ops.js`<br>`dsh_plugin/lib/host/capability_mount.js`<br>`dsh_plugin/lib/clock_and_turn_gap.js`<br>`dsh_plugin/lib/read_isolated_sandbox.js`<br>`dsh_plugin/lib/runtime/transient_retry.js` | `resolveHostSessionModelAndWindow`、`computeEffectiveWindow`、`attachAndNameSessionOp`、`MOUNTED_AGENT_CTXS`、`GENTLE_EXIT_PREFIXES`、`configureClockThresholds`、`isShellMutatingReadonlyDir`、`createSandboxCallEvaluator` |
+| **会话宿主、异构路由与沙箱守卫** | `dsh_plugin/lib/agent_session_host.js`<br>`dsh_plugin/lib/host/model_routing.js`<br>`dsh_plugin/lib/host/session_fork.js`<br>`core_python/mcp_server/control_plane/model_routing.py`<br>`dsh_plugin/lib/host/session_registry_ops.js`<br>`dsh_plugin/lib/host/capability_mount.js`<br>`dsh_plugin/lib/clock_and_turn_gap.js`<br>`dsh_plugin/lib/read_isolated_sandbox.js`<br>`dsh_plugin/lib/runtime/transient_retry.js` | `resolveHostSessionModelAndWindow`、`computeEffectiveWindow`、`forkSealedExplorerSessionForConference`、`attachAndNameSessionOp`、`MOUNTED_AGENT_CTXS`、`GENTLE_EXIT_PREFIXES`、`configureClockThresholds`、`isShellMutatingReadonlyDir`、`createSandboxCallEvaluator` |
 | **控制服务、路由与指挥舱前端** | `dsh_plugin/lib/control_service.js`<br>`dsh_plugin/lib/console_routes.js`<br>`dsh_plugin/client_src/` | `host.lock`、`getOrCreateReadonlyBridge`、`GreatwallConsoleBody` |
 
-### 8.2 现行代码基线与 `v0.4.3` 对齐清单
+### 8.2 现行代码基线与 `v0.4.4` 对齐清单
 
 > [!NOTE]
-> **现行 `v0.4.3-alpha.7` 已对齐状态与远期路线**：
-> 1. **已完成对齐**：Parse 0 全显式三桶算力真相源与 `OCCUPIED_BRANCHES` 排除 `is_human_reserve`；**Parse 0 多模型异构路由引擎（6 策略 × 跨物理窗口时钟 × `assigned_model_json` 防 `resume` 漂移 × `chief_operate(set_model_routing)` 热切换）**；Win32 `Job Object` + 插件受管内存守卫双路防蓝屏；`TRANSPORT` 网络瞬断与 `CRASH_RECOVERY` 解耦；精准修复 `NO_MD_DOSSIER_POLICY` 防误杀纯读复合命令；保 KV Cache 分段任务书与全套高品味提示词重铸；
-> 2. **长期演进项**：强隔离内核容器化（Docker / WSL2 + cgroups）与多 Harness（OpenCode / Pi / Codex）适配列入 `v0.5.0` 路线图。
+> **现行 `v0.4.4-alpha.1` 已对齐状态与远期路线**：
+> 1. **已完成对齐**：Parse 0 全显式三桶算力真相源与 `OCCUPIED_BRANCHES` 排除 `is_human_reserve`；Parse 0 多模型异构路由引擎（6 策略 × 跨物理窗口时钟 × `assigned_model_json` 防 `resume` 漂移 × `chief_operate(set_model_routing)` 热切换）；封存一线探索者零污染只读会话分叉（`session_fork.js`）与 Stage 2 工作区短哈希会话隔离（`gw_ver_<wsTag>_<reviewId>`）；Win32 `Job Object` + 插件受管内存守卫双路防蓝屏；`TRANSPORT` 网络瞬断与 `CRASH_RECOVERY` 解耦；保 KV Cache 分段任务书与全套高品味提示词精修；
+> 2. **长期演进项**：强隔离内核容器化（Docker / WSL2 + cgroups）与多 Harness（ACP / OpenCode / Pi / Codex）适配列入 `v0.5.0` 路线图。

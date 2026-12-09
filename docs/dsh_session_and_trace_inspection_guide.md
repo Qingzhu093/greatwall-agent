@@ -90,15 +90,15 @@ GreatWall 8 类角色（含持久会话与无状态短事务）的 `session_id` 
 
 | 角色 (`role`) | `session_id` 命名格式 | 典型启动 `cwd` | `greatwall.db` 关联表与字段 |
 | :--- | :--- | :--- | :--- |
-| **`explorer`**（探索者） | `gw-exp-<node_id>` *(注：极早期历史版曾用 `gw_exp_<node_id>_<hex>`)* | 主工作区或分支 worktree | `lineage_nodes.node_id`、`epistemic_edges.session_id`、`review_queue.proposer_session_id` |
+| **`explorer`**（探索者 · 含参会只读 Fork） | `gw-exp-<node_id>`<br>*(双场海报会只读 Fork：`gw-fork-*`)* | 主工作区或分支 worktree | `lineage_nodes.node_id`、`epistemic_edges.session_id`、`review_queue.proposer_session_id` |
 | **`lineage_companion`**（谱系伴随者） | `gw-comp-<node_id>` | 主工作区 | `lineage_nodes.companion_session_id` |
 | **`library_verifier`（Stage 1 初筛）** | `gw_tri_<review_id>_<6位hex>` | 主工作区（零沙箱） | `review_queue.review_id`（`stage1_decision`） |
-| **`library_verifier`（Stage 2 沙箱盲审）** | `gw_ver_<review_id>_<6位hex>` | `workspaces/<ws_hash>/blind_sandboxes/blind_sandbox_<review_id>` | `review_queue.review_id`（`stage2_verdict`） |
+| **`library_verifier`（Stage 2 沙箱盲审）** | `gw_ver_<wsTag>_<review_id>` *(旧版曾用 `gw_ver_<review_id>_<6位hex>`)* | `workspaces/<ws_hash>/blind_sandboxes/blind_sandbox_<review_id>` | `review_queue.review_id`（`stage2_verdict`） |
 | **`library_verifier`（Stage 3 终审）** | `gw_ver_s3_<6位hex>` | 主工作区 / 冻结交付目录 | Stage 3 冻结终签记录 |
 | **`works_engineer`**（仪器科工程师） | `gw_works_engineer_<8位hex>` | 主工作区 | `instruments`、`works_tickets` |
-| **`library_chronicler`**（馆藏修史官） | `gw_library_chronicler_<8位hex>` *(部分 Outbox 句柄为 `gw-chron-...`)* | 主工作区 | `library_surveys`、`topic_survey_requests`、`library_entries` |
+| **`library_chronicler`**（馆藏修史官） | `gw_library_chronicler_<8位hex>`<br>*(双场双纪要：`gw-chron-<cid>-s1min`；按需综述：`gw-chron-*`)* | 主工作区 | `library_surveys`、`topic_survey_requests`、`library_entries` |
 | **`external_surveyor`**（外藏查新员） | `gw_external_surveyor_<8位hex>` | 主工作区 | 外部文献采编与 `library_entries` |
-| **`conference_chair`**（研讨会主席） | `gw-chair-<conference_id>` | 主工作区 | `wave_conferences.chair_session_id` |
+| **宏观治理只读沙箱角色**（客座学者 / 算力顾问 / 算力终裁官 / 兼容主席） | `gw-adv-<cid>-s<1\|2>-<aid>`<br>`gw-council-<cid>-<aid>`<br>`gw-chair-<cid>-adjudicator`<br>*(兼容传统主席：`gw-chair-<cid>`)* | `workspaces/<ws_hash>/conference_sandboxes/<cid>` | `wave_conferences.conference_id`、`board_state_json`、`chair_session_id` |
 | **`gw_chief`**（科研总控 Superagent） | `gw-chief-<ws_hash>`（第 2 纪元起追加 `-e<epochId>`） | 主工作区 | `epoch_telemetry_summary.json`、`operation_receipts`、`run_arrangements` |
 
 ### 如何一次捞全某次跑测的所有关联会话（零遗漏策略）

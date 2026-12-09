@@ -1,8 +1,8 @@
 # GreatWall Agent 仪器科学工程架构与运行机制详述白皮书（Instrument Science Engineering）
 
-> **适用版本**：GreatWall Agent `v0.4.3-alpha.7`  
-> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，系统拆解 GreatWall Agent 的**仪器科学工程（Instrument Science Engineering，亦称“科研仪器科 / 工造司”）**。阅读本文后，你可以完整复述：为什么科研工具系统绝不能被写死成单一学科的 Python 竞赛评分机、面向开放社区科学插件的**三层正交科研工具架构**如何运转、四类执行适配器如何无痛承接 Python 脚本 / Lean 4 / C++ / 化学与生物计算 CLI / 外部科学 MCP 插件与共享代码库、为什么必须将“工具能力类型”与“题面官方验收权威（`BENCHMARK_GATE`）”彻底解耦、观测记录本与观测瞬间代码快照如何保障可复现性，以及一次性跨分支判别器如何在直测后自动退役。  
-> **阅读说明**：本文以 **`v0.4.3` 开放科研工具与插件完整设计规范**为主线撰写，并在第 8 章列出源码模块锚点与下一阶段代码重构的精确对齐清单。
+> **适用版本**：GreatWall Agent `v0.4.4-alpha.1`  
+> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，系统拆解 GreatWall Agent 的**仪器科学工程（Instrument Science Engineering，亦称“科研仪器科 / 工造司”）**。阅读本文后，你可以完整复述：为什么科研工具系统绝不能被写死成单一学科的 Python 竞赛评分机、面向开放社区科学插件的**三层正交科研工具架构**如何运转、四类执行适配器如何无痛承接 Python 脚本 / Lean 4 / C++ / 化学与生物计算 CLI / 外部科学 MCP 插件与共享代码库、为什么必须将“工具能力类型”与“题面官方验收权威（`BENCHMARK_GATE`）”彻底解耦、观测记录本与观测瞬间代码快照如何保障可复现性，以及仪器科如何专注跨波次复用的通用科研基建。  
+> **阅读说明**：本文以 **`v0.4.4` 开放科研工具与插件完整设计规范**为主线撰写，并在第 8 章列出源码模块锚点与当前对齐清单。
 
 ---
 
@@ -13,9 +13,9 @@
 - [第 3 章：《工具使用手册》强制交付、统一目录与分级健康自检](#第-3-章工具使用手册强制交付统一目录与分级健康自检)
 - [第 4 章：不可变实验记录本（`observations`）、三档调用与观测瞬间快照](#第-4-章不可变实验记录本observations三档调用与观测瞬间快照)
 - [第 5 章：纯粹科学边界、版本域隔离与 Stage B 诚实重评](#第-5-章纯粹科学边界版本域隔离与-stage-b-诚实重评)
-- [第 6 章：一次性跨分支判别器（`DISCRIMINATOR`）冻结快照直测与自动退役](#第-6-章一次性跨分支判别器discriminator冻结快照直测与自动退役)
+- [第 6 章：仪器科职责边界与历史兼容的冻结快照直测引擎（`DISCRIMINATOR`）](#第-6-章仪器科职责边界与历史兼容的冻结快照直测引擎discriminator)
 - [第 7 章：防洪报修队列、工具维护治理与自动熔断机制](#第-7-章防洪报修队列工具维护治理与自动熔断机制)
-- [第 8 章：源码模块映射与 `v0.4.3` 代码对齐清单](#第-8-章源码模块映射与-v043-代码对齐清单)
+- [第 8 章：源码模块映射与 `v0.4.4` 代码对齐清单](#第-8-章源码模块映射与-v044-代码对齐清单)
 
 ---
 
@@ -182,9 +182,11 @@ sequenceDiagram
 
 ---
 
-## 第 6 章：一次性跨分支判别器（`DISCRIMINATOR`）冻结快照直测与自动退役
+## 第 6 章：仪器科职责边界与历史兼容的冻结快照直测引擎（`DISCRIMINATOR`）
 
-当脉冲研讨会上两条学派路线对某个核心科学主张或机理归因产生尖锐实证分歧时，主席签发 `DISCRIMINATOR` 动作（显式指定争议节点列表 `target_node_ids`），委托仪器科执行客观对拍：
+在 `v0.4.4` 的默认宏治理体系（双场无主席海报学术会 × 三席独立旁观算力制衡局）中，**仪器科（`works_engineer`）回归其纯粹的科研基础设施本职——建造与维护跨波次复用的通用实验环境、高性能分析工具、共享代码库与开放社区插件，修补环境故障与封堵评测漏洞**。会议不再向仪器科派发拖慢节奏的一次性单轮判别短单，避免打断仪器科的通用基建节奏；凡涉及假说与机制分歧，直接在后续波次的学派探索与对照实验中自然推进。
+
+同时，底层内核仍向后兼容保留了冻结快照直测引擎（`works_discriminator_eval.py`），当人类总控或传统单主席模式显式派发 `DISCRIMINATOR` 对比任务时，仍遵循以下无污染机制：
 
 ```mermaid
 flowchart LR
@@ -214,7 +216,7 @@ flowchart LR
 
 ---
 
-## 第 8 章：源码模块映射与 `v0.4.3` 代码对齐清单
+## 第 8 章：源码模块映射与 `v0.4.4` 代码对齐清单
 
 ### 8.1 仪器科学工程核心源码锚点
 
@@ -224,9 +226,9 @@ flowchart LR
 | **工单提交与科学边界拦截** | `core_python/mcp_server/control_plane/lifecycle_ops.py` | `submit_works_ticket`、`_NON_SCIENTIFIC_TICKET_RE`、防洪流控 |
 | **仪器注册、自检升版与结案** | `core_python/mcp_server/tools_works.py`<br>`core_python/mcp_server/works_revalidation.py` | `get_works_engineering_queue`、`register_question_instrument`、`upgrade_instrument_with_calibration`、`recompute_stage_b_only`、`resolve_works_ticket` |
 | **判别器冻结快照直测引擎** | `core_python/mcp_server/works_discriminator_eval.py` | 对 `target_node_ids` 冻结快照隔离对拍并生成结构化对比报告 |
-| **工具契约与角色宪章** | `core_python/mcp_server/tool_specs_governance.py`<br>`core_python/agents/works_engineer.md` | 6 个仪器科窄工具 Schema 与科研软件工程师（RSE）宪章 |
+| **工具契约与角色宪章** | `core_python/mcp_server/tool_specs_governance.py`<br>`core_python/agents/works_engineer.md` | 5 个仪器科窄工具 Schema 与科研软件工程师（RSE）宪章 |
 
-### 8.2 现行代码基线与 `v0.4.3` 对齐清单
+### 8.2 现行代码基线与 `v0.4.4` 对齐清单
 
 > [!NOTE]
 > **`v0.4.3-alpha.7` 落地状态与延后项清晰标注**：
