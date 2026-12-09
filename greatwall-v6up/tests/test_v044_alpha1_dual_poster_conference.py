@@ -436,8 +436,18 @@ class TestV044Alpha1DualPosterConference(unittest.TestCase):
         ck_file = child_wt / rel_ck
         self.assertTrue(ck_file.is_file())
         ck_txt = ck_file.read_text(encoding="utf-8")
-        self.assertIn("node_q1_1 第一场反共识结账笔记", ck_txt)
-        self.assertIn("node_q1_1 第二场反共识结账笔记", ck_txt)
+        # 索引页极轻且列出每份独立小文件路径；完整手记正文存放在独立小文件中永不触发 50 KB 静默截断
+        self.assertIn("_wave_1_checkout_notes/", ck_txt)
+        all_item_texts: list[str] = []
+        for entry in wtake["family_checkout_notes"]:
+            item_rel = entry["rel_path"]
+            self.assertIn(item_rel, ck_txt)
+            item_path = child_wt / item_rel
+            self.assertTrue(item_path.is_file())
+            all_item_texts.append(item_path.read_text(encoding="utf-8"))
+        joined_items = "\n".join(all_item_texts)
+        self.assertIn("node_q1_1 第一场反共识结账笔记", joined_items)
+        self.assertIn("node_q1_1 第二场反共识结账笔记", joined_items)
         # 核验 3：备忘录以 ACTIVE 留在图书馆，轻导引 ARCHIVED 且两者均不覆写 subproblem_archive_maps
         memo_st = self.conn.execute("SELECT status FROM library_surveys WHERE topic_slug = 'wave_1_session1_memo'").fetchone()["status"]
         brief_st = self.conn.execute("SELECT status FROM library_surveys WHERE topic_slug = 'wave_1_session1_brief'").fetchone()["status"]

@@ -618,29 +618,44 @@ def project_wave_checkout_notes_to_worktree(
     family_id: str,
     fam_notes: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """回归类 GitHub View+Clone：将完整无损 R3 结账笔记投影为工作区只读文件，MCP 仅返回轻量目录。"""
+    """回归类 GitHub 小文件按需读取：每位前辈的 R3 结账手记各投影为独立只读小文件（2–6 KB，彻底免疫 50 KB read 静默截断），
+    并在 `.greatwall_donors/_wave_<W>_checkout_notes.md` 生成紧凑目录索引页；MCP 仅返回轻量目录。"""
     if not fam_notes:
         return [], None
-    rel_path = f".greatwall_donors/_wave_{int(wave_no)}_checkout_notes.md"
+    w_no = int(wave_no)
+    index_rel = f".greatwall_donors/_wave_{w_no}_checkout_notes.md"
+    notes_dir_name = f"_wave_{w_no}_checkout_notes"
     written_rel: str | None = None
-    md_blocks: list[str] = [
-        f"# Wave {int(wave_no)} 研讨会前辈反共识结账手记（学派 `{family_id}` 及双亲传承）",
+    index_lines: list[str] = [
+        f"# Wave {w_no} 研讨会前辈反共识结账手记目录（学派 `{family_id}` 及双亲传承）",
         "",
-        "> 本文件由内核自动投影，保留本树（或跨树合体双亲）参会前辈在两场研讨会 R3 亲手写下的完整无损收尾手记，供 0% 开局导师与探索者按需 `read` 精读。",
+        "> 为避免大文件整读触发 50 KB 截断或冷启动灌爆上下文，每位参会前辈的完整无损 R3 手记均已拆分为独立小文件存放在 `.greatwall_donors/"
+        + notes_dir_name
+        + "/` 下，请按需直接 `read` 对应的独立文件路径。",
         "",
+        "| 场次 | 参会前辈节点 | 来源学派 | 帖号 | 字数 | 独立小文件路径（直接 `read`） | 摘要预览 |",
+        "|---|---|---|---|---:|---|---|",
     ]
     light_index: list[dict[str, Any]] = []
-    for item in fam_notes:
+    file_payloads: list[tuple[str, str]] = []
+    used_names: set[str] = set()
+    for idx, item in enumerate(fam_notes, start=1):
         if not isinstance(item, dict):
             continue
         stmt = str(item.get("statement_md") or "").strip()
         if not stmt:
             continue
         s_no = int(item.get("session_no") or 1)
-        nid = str(item.get("node_id") or "")
-        src_fid = str(item.get("family_id") or family_id)
+        nid = str(item.get("node_id") or f"seat_{idx}").strip()
+        src_fid = str(item.get("family_id") or family_id).strip()
         p_no = int(item.get("post_no") or 0)
-        preview = " ".join(stmt.split())[:220]
+        safe_nid = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in nid)[:48] or f"seat_{idx}"
+        fname = f"s{s_no}_{safe_nid}_p{p_no}.md"
+        if fname in used_names:
+            fname = f"s{s_no}_{safe_nid}_p{p_no}_{idx}.md"
+        used_names.add(fname)
+        item_rel = f".greatwall_donors/{notes_dir_name}/{fname}"
+        preview = " ".join(stmt.split())[:180].replace("|", "/")
         light_index.append(
             {
                 "session_no": s_no,
@@ -648,25 +663,33 @@ def project_wave_checkout_notes_to_worktree(
                 "family_id": src_fid,
                 "post_no": p_no,
                 "chars": len(stmt),
+                "rel_path": item_rel,
                 "preview": preview,
             }
         )
-        md_blocks.extend(
+        index_lines.append(
+            f"| 第 {s_no} 场 | `{nid}` | `{src_fid}` | `#{p_no}` | {len(stmt)} | `{item_rel}` | {preview[:72]} |"
+        )
+        file_body = "\n".join(
             [
-                f"## 第 {s_no} 场 · `{nid}`（学派 `{src_fid}` · 帖 `#{p_no}`）",
+                f"# Wave {w_no} · 第 {s_no} 场反共识结账手记 · `{nid}`",
+                "",
+                f"- 来源学派：`{src_fid}` | 帖号：`#{p_no}` | 字符数：{len(stmt)}",
                 "",
                 stmt,
                 "",
-                "---",
-                "",
             ]
         )
+        file_payloads.append((fname, file_body))
     if light_index and wt_path.exists():
         try:
             donors_dir = wt_path / ".greatwall_donors"
-            donors_dir.mkdir(parents=True, exist_ok=True)
-            (donors_dir / f"_wave_{int(wave_no)}_checkout_notes.md").write_text("\n".join(md_blocks), encoding="utf-8")
-            written_rel = rel_path
+            notes_dir = donors_dir / notes_dir_name
+            notes_dir.mkdir(parents=True, exist_ok=True)
+            for fname, fbody in file_payloads:
+                (notes_dir / fname).write_text(fbody, encoding="utf-8")
+            (donors_dir / f"_wave_{w_no}_checkout_notes.md").write_text("\n".join(index_lines) + "\n", encoding="utf-8")
+            written_rel = index_rel
         except OSError:
             written_rel = None
     return light_index, written_rel

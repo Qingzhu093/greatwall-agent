@@ -27,6 +27,7 @@ import {
   POSTER_ADVISOR_MCP_TOOLS,
   POSTER_PARTICIPANT_MCP_TOOLS,
 } from '../lib/prompts.js'
+import { isMalformedToolCallError, isTransientProviderError, runWithTransientRetry, waitIdleWithStallWatchdog } from '../lib/runtime/transient_retry.js'
 
 test('v0.4.4 session_fork: encodes DSH cwd slug with Chinese/space and clones multi-frame zstd byte-exact', () => {
   const slug = encodeDshSessionCwdSlug('D:\\Documents\\deepseek harness\\v0.4.3第六轮测试_国赛B题Q3')
@@ -303,9 +304,72 @@ test('v0.4.4 WaveConferenceRunner: drives dual-poster academic rounds, chronicle
       ],
     }),
   })
-  assert.equal(adj.advanced, true)
+  assert.deepEqual(adj.advanced, true)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].promptKey, 'portfolio_adjudicator')
   assert.deepEqual(calls[0].allowedMcpOverride, PORTFOLIO_ADJUDICATOR_MCP_TOOLS)
   assert.ok(calls[0].prompt.includes('[25,26]'))
+})
+
+test('waitIdleWithStallWatchdog：无在途工具卡死触发可重试 STREAM_STALL_TIMEOUT，有在途 tool/call 绝不误杀', async () => {
+  // 1) 无在途工具且连续无新事件 -> 触发 cancel 并抛出可重试错误
+  let cancelled = false
+  let stallInfo = null
+  const hungHandle = {
+    agent: {
+      whenIdle: () => new Promise(() => {}),
+      cancel: () => { cancelled = true },
+      session: { snapshotEvents: () => [{ type: 'user/message', data: {} }] },
+    },
+  }
+  await assert.rejects(
+    () => waitIdleWithStallWatchdog(hungHandle, {
+      stallTimeoutMs: 80,
+      pollMs: 20,
+      onStall: (info) => { stallInfo = info },
+    }),
+    (err) => {
+      assert.equal(err.code, 'STREAM_STALL_TIMEOUT')
+      assert.equal(isTransientProviderError(err), true)
+      return true
+    },
+  )
+  assert.equal(cancelled, true)
+  assert.ok(stallInfo && stallInfo.idleMs >= 80)
+
+  // 2) 存在未返回的 tool/call 时即使超过 stallTimeoutMs 也绝不误杀，工具结束后正常 resolve
+  let resolveIdle = null
+  let toolCancelled = false
+  const evs = [{ type: 'tool/call', data: { callId: 'c1', name: 'bash' } }]
+  const busyHandle = {
+    agent: {
+      whenIdle: () => new Promise((r) => { resolveIdle = r }),
+      cancel: () => { toolCancelled = true },
+      session: { snapshotEvents: () => evs },
+    },
+  }
+  const p = waitIdleWithStallWatchdog(busyHandle, { stallTimeoutMs: 70, pollMs: 20 })
+  await new Promise((r) => setTimeout(r, 150))
+  assert.equal(toolCancelled, false)
+  evs.push({ type: 'tool/result', data: { message: { toolCallId: 'c1' } } })
+  resolveIdle('done')
+  assert.equal(await p, 'done')
+  assert.equal(toolCancelled, false)
+
+  // 3) MALFORMED_RESPONSE 工具参数 JSON 截断错误自动快速重试（最多 2 次，1.5s 短退避）
+  let malformedCalls = 0
+  let retryFlag = false
+  const okVal = await runWithTransientRetry(async () => {
+    malformedCalls += 1
+    if (malformedCalls === 1) {
+      const e = new Error('Tool call "submit_conference_statement": Expected \',\' or \'}\' after property value in JSON')
+      e.code = 'MALFORMED_RESPONSE'
+      throw e
+    }
+    return 'recovered'
+  }, { onRetry: ({ malformedToolCall }) => { retryFlag = malformedToolCall } })
+  assert.equal(okVal, 'recovered')
+  assert.equal(malformedCalls, 2)
+  assert.equal(retryFlag, true)
+  assert.equal(isMalformedToolCallError({ code: 'MALFORMED_RESPONSE' }), true)
 })

@@ -26,7 +26,7 @@ import {
   isCrossWorkspaceCwd,
   unarchiveSessionOp,
 } from './host/session_registry_ops.js'
-import { isTransientProviderError, runWithTransientRetry } from './runtime/transient_retry.js'
+import { isTransientProviderError, runWithTransientRetry, waitIdleWithStallWatchdog } from './runtime/transient_retry.js'
 import {
   assertRequiredNativeTools,
   createAbortGraceRace,
@@ -766,13 +766,23 @@ export class AgentSessionHost {
     let transientNetworkFailure = false
     try {
       let sentPromptOnce = false
+      let lastRetryMalformed = false
       await runWithTransientRetry(
         async () => {
           if (signal?.aborted) return
-          const msgToSend = sentPromptOnce ? '上一回合因瞬时网络/限流抖动中断，请继续完成上一条指令。' : promptText
+          const retryHint = lastRetryMalformed
+            ? '上一回合工具参数 JSON 出现截断或转义错误（MALFORMED_RESPONSE），请确保引号与反斜杠正确转义后重试该工具调用。'
+            : '上一回合因瞬时网络/限流抖动中断，请继续完成上一条指令。'
+          const msgToSend = sentPromptOnce ? retryHint : promptText
           sentPromptOnce = true
+          lastRetryMalformed = false
           handle.agent.followup(createUserTextMessage(msgToSend, 'user'))
-          await createAbortGraceRace(signal, handle.agent.whenIdle())
+          await createAbortGraceRace(signal, waitIdleWithStallWatchdog(handle, {
+            signal,
+            onStall: ({ idleMs, eventCount }) => {
+              this.telemetry?.recordEvent?.('llm_stream_stall_timeout', { sessionId, role, idleMs, eventCount })
+            },
+          }))
           const reason = await this.inspectLastTurnEndReason(sessionId, handle?.agent?.session)
           if (!signal?.aborted && reason?.kind !== 'aborted' && reason?.kind !== 'error' && notes.length) {
             await Promise.allSettled(notes.map((note) => this.bridge.control('control_plane/operator_ack_note', {
@@ -791,8 +801,9 @@ export class AgentSessionHost {
         },
         {
           signal,
-          onRetry: ({ attempt, delayMs, error }) => {
-            this.telemetry?.recordEvent?.('transient_provider_retry', { sessionId, role, attempt, delayMs, error })
+          onRetry: ({ attempt, delayMs, error, malformedToolCall }) => {
+            lastRetryMalformed = Boolean(malformedToolCall)
+            this.telemetry?.recordEvent?.('transient_provider_retry', { sessionId, role, attempt, delayMs, malformedToolCall: Boolean(malformedToolCall), error })
           },
         },
       ).catch((err) => {
