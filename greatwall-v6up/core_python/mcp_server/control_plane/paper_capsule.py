@@ -46,7 +46,11 @@ _PAPER_MD_MAX_BYTES = 1024 * 1024
 _APPENDIX_MAX_FILE_BYTES = 2 * 1024 * 1024
 _APPENDIX_MAX_TOTAL_BYTES = 4 * 1024 * 1024
 _APPENDIX_MAX_FILES = 64
-_AUTO_OMIT_LARGE_DATA_EXTS = frozenset({".json", ".jsonl", ".csv", ".tsv", ".log", ".out", ".err", ".ndjson", ".npz", ".npy", ".parquet", ".h5", ".hdf5", ".pkl", ".pt", ".pth", ".bin"})
+_AUTO_OMIT_LARGE_DATA_EXTS = frozenset({
+    ".json", ".jsonl", ".csv", ".tsv", ".log", ".out", ".err", ".ndjson",
+    ".npz", ".npy", ".parquet", ".h5", ".hdf5", ".pkl", ".pt", ".pth", ".bin",
+    ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z",
+})
 _SUPPORTING_TEXT_EXTS = frozenset({".json", ".csv", ".tsv", ".txt", ".md", ".yaml", ".yml"})
 _SUPPORTING_IMAGE_EXTS = frozenset({".png", ".svg", ".pdf", ".jpg", ".jpeg", ".webp"})
 _SUPPORTING_LOG_EXTS = frozenset({".log", ".out", ".err", ".ndjson", ".jsonl"})

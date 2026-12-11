@@ -34,7 +34,7 @@
     "conference_post_hard_chars": 12000
   },
   "orchestration_and_eval": {
-    "version": "0.4.4-alpha.1",
+    "version": "0.4.4-alpha.2",
     "require_explicit_model_binding": true,
     "role_model_overrides": {},
     "model_routing": {

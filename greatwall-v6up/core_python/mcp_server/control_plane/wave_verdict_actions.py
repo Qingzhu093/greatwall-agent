@@ -314,7 +314,14 @@ def preflight_validate_wave_actions(
             if fam is None or str(fam.get("family_status")) != "ACTIVE":
                 violations.append(f"actions[{idx}] SET_TREE_SLOTS：活跃学派树 {fid!r} 不存在")
                 continue
-            sim_slots[fid] = int(action["slot_quota"])
+            new_q = int(action["slot_quota"])
+            prot = int(fam.get("protection_waves_left") or 0)
+            if new_q == 0 and prot > 0:
+                violations.append(
+                    f"actions[{idx}] 保护期拦截：学派树 {fid!r} 尚余 {prot} 波幼苗保护期，严禁 SET_TREE_SLOTS(0) 休耕（保护期内至少保留 1 槽）"
+                )
+                continue
+            sim_slots[fid] = new_q
 
         elif kind == "PRUNE_BRANCH_TIP":
             nid = str(action.get("node_id") or action.get("target_node_id") or "").strip()
@@ -494,6 +501,12 @@ def _exec_set_tree_slots(conn: sqlite3.Connection, conf: sqlite3.Row, action: di
     ).fetchone()
     if fam is None:
         raise FailClosedError(ERR_LOCKED, f"活跃学派树 {fid!r} 不存在")
+    prot = int(fam["protection_waves_left"] or 0)
+    if new_quota == 0 and prot > 0:
+        raise FailClosedError(
+            ERR_LOCKED,
+            f"学派树 {fid!r} 尚余 {prot} 波幼苗保护期，禁止 SET_TREE_SLOTS(0) 休耕（至少保留 1 槽）",
+        )
     old_quota = int(fam["slot_quota"] or 0)
     conn.execute(
         "UPDATE method_families SET slot_quota = ? WHERE question_id = ? AND family_id = ?",

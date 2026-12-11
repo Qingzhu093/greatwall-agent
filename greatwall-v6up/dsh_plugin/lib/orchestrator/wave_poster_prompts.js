@@ -239,7 +239,7 @@ export function buildPortfolioAdjudicatorMessage({
   if (humanAgenda) parts.push(`**人类研究者 / 总控特别议题**：\n${humanAgenda}`)
   if (liveBanner) parts.push(liveBanner)
   parts.push(
-    `核对完毕后，一次性调用 \`submit_conference_verdict(conference_id="${cid}", actions=[...], communique_public_md=..., rationale_md=..., tree_mandates={...}, node_takeaways={...}, human_review_notes_md=...)\` 正式签发《资助公报》（严格满足总槽位守恒与有槽必有单；凡含 \`CONVERGE_SUBPROBLEM\` 将自动挂起待人类研究者审批）。`,
+    `核对完毕后，一次性调用 \`submit_conference_verdict(conference_id="${cid}", actions=[...], communique_public_md=..., rationale_md=..., tree_mandates={...}, node_takeaways={...}, human_review_notes_md=...)\` 正式签发《资助公报》（严格满足总槽位守恒、两波幼苗保护期不可清零休耕与有槽必有单；若人类修订了目标或本波调整了各树方向，请务必在 \`tree_mandates\` 中同步刷新对应保留树的战略委任状以防旧章程残留；凡含 \`CONVERGE_SUBPROBLEM\` 将自动挂起待人类研究者审批）。`,
   )
   return parts.join('\n\n')
 }

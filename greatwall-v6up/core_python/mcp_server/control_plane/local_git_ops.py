@@ -19,6 +19,7 @@ from .blind_sanitize import sanitize_blind_str
 
 _GIT_BIN: str | None = shutil.which("git")
 _GIT_SUBPROC_TIMEOUT_SEC = 10
+_BASE_TAG_NAME = "gw-base"
 
 _WORKTREE_GITIGNORE = """# GreatWall 节点本地轻 Git 忽略清单（保留 papers/ 与自写源码）
 inputs/
@@ -177,8 +178,23 @@ def init_local_worktree_git(worktree_abs_path: str | Path, *, base_message: str 
         st = _run_git(wt, ["status", "--porcelain"])
         if st is not None and st.stdout.strip():
             _run_git(wt, ["commit", "-q", "-m", base_message])
+    # 锚定开局基线标签，防止探索者中途多次 git commit 推进 HEAD 后导致 vs-base diff 失明
+    _run_git(wt, ["tag", "-f", _BASE_TAG_NAME, "HEAD"])
     _clear_git_readonly_bits(wt / ".git")
     return {"enabled": True, "worktree": str(wt)}
+
+
+def _resolve_base_commit_ref(wt: Path) -> str:
+    """解析开局基线 Commit 引用：优先 gw-base 标签，兼容无标签旧仓回退首个根 Commit，最后降级 HEAD。"""
+    tag_chk = _run_git(wt, ["rev-parse", "--verify", "--quiet", f"refs/tags/{_BASE_TAG_NAME}"])
+    if tag_chk is not None and tag_chk.returncode == 0 and tag_chk.stdout.strip():
+        return _BASE_TAG_NAME
+    root_chk = _run_git(wt, ["rev-list", "--max-parents=0", "HEAD"])
+    if root_chk is not None and root_chk.returncode == 0:
+        roots = [ln.strip() for ln in root_chk.stdout.splitlines() if ln.strip()]
+        if roots:
+            return roots[0]
+    return "HEAD"
 
 
 def refresh_local_git_base_commit(worktree_abs_path: str | Path, *, message: str = "pre-spawn base") -> bool:
@@ -238,15 +254,20 @@ def build_directory_code_diff_md(
 
     sections: list[str] = []
 
-    # 1. 若工作树具备健康本地 .git，提取本代相对初始基线的重命名敏感变更与未跟踪文件概览
+    # 1. 若工作树具备健康本地 .git，提取本代相对开局初始基线（而非最新 HEAD）的重命名敏感变更与未跟踪文件概览（排除伴随封存写入的根目录 README.md）
     if (wt / ".git").is_dir():
         git_lines: list[str] = []
-        stat_res = _run_git(wt, ["diff", "--stat", "-M", "HEAD"])
+        base_ref = _resolve_base_commit_ref(wt)
+        stat_res = _run_git(wt, ["diff", "--stat", "-M", base_ref, "--", ".", ":(exclude)README.md"])
         if stat_res is not None and stat_res.returncode == 0 and stat_res.stdout.strip():
             git_lines.append(stat_res.stdout.strip()[:1200])
         st_res = _run_git(wt, ["status", "--short", "--untracked-files=normal"])
         if st_res is not None and st_res.returncode == 0:
-            untracked = [ln.rstrip() for ln in st_res.stdout.splitlines() if ln.startswith("?? ")]
+            untracked = [
+                ln.rstrip()
+                for ln in st_res.stdout.splitlines()
+                if ln.startswith("?? ") and ln.strip() not in ("?? README.md", '?? "README.md"')
+            ]
             if untracked:
                 git_lines.append("Untracked:\n" + "\n".join(untracked[:20]))
         if git_lines:

@@ -1,7 +1,7 @@
 {
   "name": "dsh-greatwall-v6up",
-  "version": "0.4.4-alpha.1",
-  "description": "GreatWall Agent v0.4.4-alpha.1：双场无主席海报学术研讨会 × 同会话两步双纪要 × 三席独立旁观算力制衡局 × 结账手记本地投影无损反哺 × 颠倒双盲审极简三出口 × Parse 0 多模型异构路由 × Python Single-Writer 42 窄工具引擎。",
+  "version": "0.4.4-alpha.2",
+  "description": "GreatWall Agent v0.4.4-alpha.2：双场无主席海报学术研讨会 × 同会话两步双纪要 × 三席独立旁观算力制衡局 × 结账手记独立小文件本地投影 × 两波幼苗硬保护 × 颠倒双盲审极简三出口 × Python Single-Writer 42 窄工具引擎。",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",

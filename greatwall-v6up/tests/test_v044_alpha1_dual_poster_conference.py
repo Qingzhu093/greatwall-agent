@@ -507,6 +507,95 @@ class TestV044Alpha1DualPosterConference(unittest.TestCase):
         assert opened is not None
         self.assertEqual(opened["status"], "SESSION1_R1_POSTERS")
 
+    def test_4_protection_waves_blocks_set_tree_slots_zero(self) -> None:
+        # 两波幼苗保护期内严禁 SET_TREE_SLOTS(0) 休耕；保护期归 0 后允许正常休耕
+        _seed_sealed_family(self.conn, self.ws, qid="Q1", family_id="fam_old", node_id="node_q1_old", slot_quota=2)
+        _seed_sealed_family(self.conn, self.ws, qid="Q1", family_id="fam_young", node_id="node_q1_young", slot_quota=1)
+        with self.conn:
+            self.conn.execute("UPDATE method_families SET protection_waves_left = 1 WHERE family_id = 'fam_young'")
+        conf = check_and_open_wave_conference(self.conn, question_id="Q1", force=True)
+        assert conf is not None
+        cid = conf["conference_id"]
+        with self.conn:
+            self.conn.execute("UPDATE wave_conferences SET status = 'ADJUDICATING' WHERE conference_id = ?", (cid,))
+
+        with self.assertRaises(FailClosedError) as err:
+            submit_wave_verdict_decision(
+                self.conn,
+                workspace_root=str(self.ws),
+                conference_id=cid,
+                verdict_payload={
+                    "actions": [{"type": "SET_TREE_SLOTS", "family_id": "fam_young", "slot_quota": 0}],
+                    "communique_public_md": "试图在保护期内清零幼苗树。",
+                },
+                rationale_md="测试保护期硬拦截 SET_TREE_SLOTS(0)。",
+            )
+        self.assertIn("保护期拦截", str(err.exception))
+
+        # 保护期归 0 后再试则正常放行
+        with self.conn:
+            self.conn.execute("UPDATE method_families SET protection_waves_left = 0 WHERE family_id = 'fam_young'")
+        ok = submit_wave_verdict_decision(
+            self.conn,
+            workspace_root=str(self.ws),
+            conference_id=cid,
+            verdict_payload={
+                "actions": [{"type": "SET_TREE_SLOTS", "family_id": "fam_young", "slot_quota": 0}],
+                "communique_public_md": "保护期满后允许可逆休耕。",
+                "tree_mandates": {"fam_old": "维持主线推进。"},
+            },
+            rationale_md="保护期已满，正常休耕。",
+        )
+        self.assertEqual(ok["status"], "COMPLETED")
+
+    def test_5_paper_capsule_auto_omits_large_archive_attachments(self) -> None:
+        from core_python.mcp_server.control_plane.paper_capsule import collect_paper_dir_submission
+
+        wt = self.ws / "worktrees" / "node_zip_test"
+        pdir = wt / "papers" / "big_evidence"
+        (pdir / "appendix").mkdir(parents=True, exist_ok=True)
+        (pdir / "paper.md").write_text("# 验证报告\n\n本稿包含大样本实证结果与自包含推导正文。\n", encoding="utf-8")
+        (pdir / "appendix" / "solver.py").write_text("def solve():\n    return 42\n", encoding="utf-8")
+        # 写入超过 2 MB 的 .zip 压缩包，必须安全省略而不触发 FailClosedError 卡死交班
+        (pdir / "appendix" / "evidence.zip").write_bytes(b"PK\x03\x04" + b"\x00" * (2 * 1024 * 1024 + 512))
+
+        sub = collect_paper_dir_submission(str(wt), "papers/big_evidence")
+        self.assertIn("appendix/solver.py", sub["appendix_rel_paths"])
+        omitted_paths = [x["rel_path"] for x in sub["omitted_large_data_files"]]
+        self.assertIn("appendix/evidence.zip", omitted_paths)
+
+    def test_6_local_git_diff_stat_tracks_vs_base_after_explorer_commits(self) -> None:
+        import subprocess
+        from core_python.mcp_server.control_plane.local_git_ops import (
+            build_directory_code_diff_md,
+            init_local_worktree_git,
+        )
+
+        wt = self.ws / "worktrees" / "node_git_base_test"
+        wt.mkdir(parents=True, exist_ok=True)
+        init_res = init_local_worktree_git(wt, base_message="base")
+        if not init_res.get("enabled"):
+            self.skipTest("git not available")
+
+        # 模拟探索者新建核心代码并多次自行 git commit 推进 HEAD
+        (wt / "solver_v1.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "solver_v1.py"], cwd=wt, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-q", "-m", "feat: add solver v1"], cwd=wt, check=True, capture_output=True)
+
+        (wt / "solver_v2.py").write_text("def run():\n    return 2\n", encoding="utf-8")
+        subprocess.run(["git", "add", "solver_v2.py"], cwd=wt, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-q", "-m", "feat: add solver v2"], cwd=wt, check=True, capture_output=True)
+
+        # 模拟伴随导师封存时写入根目录 README.md
+        (wt / "README.md").write_text("# Node Archive\n", encoding="utf-8")
+
+        diff_md = build_directory_code_diff_md(wt)
+        self.assertIn("### Local Git Diff Stat (vs base)", diff_md)
+        self.assertIn("solver_v1.py", diff_md)
+        self.assertIn("solver_v2.py", diff_md)
+        stat_section = diff_md.split("### Local Git Diff Stat (vs base)", 1)[1].split("### ", 1)[0]
+        self.assertNotIn("README.md", stat_section)
+
 
 if __name__ == "__main__":
     unittest.main()
