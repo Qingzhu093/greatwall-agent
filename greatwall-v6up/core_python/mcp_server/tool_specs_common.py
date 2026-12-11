@@ -93,6 +93,7 @@ _CHIEF_OPERATIONS: list[str] = [
     "submit_ticket",
     "cancel_ticket",
     "request_survey",
+    "set_model_routing",
     "recover_queue",
     "pin_note",
 ]

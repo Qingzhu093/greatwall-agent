@@ -111,3 +111,4 @@
 - `handback_to_chief(question_id, human_request_md, reason)`
   - 若人类研究者在当前窗口提出了跨学派调度、改题或结题等全局请求，原样转交总控处理。
 - 封存后获邀以只读分叉出席跨学派学术海报研讨会时，系统仅额外解锁 `read_conference_posts` 与 `submit_conference_statement`（正常探索期物理隐藏）。
+- 若课题在 Phase 0 统一注册了开放科学 MCP 插件（如符号计算、求解器等）或标准 Skill，它们会在 `get_library_overview` 仪器名录中列出并按需直接挂载为可用工具，可直接用于辅助推导与交叉验证（正式跨代凭证仍须走 `run_isolated_eval` 签发 `[Obs-###]`）。

@@ -10,6 +10,7 @@ import { installLiveClockObservers, registerScopedMcpTools } from '../clock_and_
 import { buildBlackboxTrajectorySummary } from '../blackbox_projection.js'
 
 const READONLY_NATIVE_TOOLS = new Set(['read', 'glob', 'grep'])
+const FORBIDDEN_ECOSYSTEM_ROLES = new Set(['external_surveyor', 'library_verifier', 'library_chronicler'])
 const MOUNTED_AGENT_CTXS = new WeakSet()
 
 export function mountCapabilitiesOnAgentSession(
@@ -52,13 +53,21 @@ export function mountCapabilitiesOnAgentSession(
     ? []
     : (Array.isArray(allowedMcpOverride) ? allowedMcpOverride : (ROLE_MCP_TOOLS[role] || []))
 
+  const ecosystemGrant = (!readonly && !FORBIDDEN_ECOSYSTEM_ROLES.has(role) && typeof hostDeps.getRoleEcosystemGrants === 'function')
+    ? (hostDeps.getRoleEcosystemGrants(role) || {})
+    : {}
+  const extAllowedTools = Array.isArray(ecosystemGrant.allowed_mcp_tools) ? ecosystemGrant.allowed_mcp_tools : []
+  const extWriteTools = Array.isArray(ecosystemGrant.write_mcp_tools) ? ecosystemGrant.write_mcp_tools : []
+  const extAllowedSkills = new Set(Array.isArray(ecosystemGrant.allowed_skill_names) ? ecosystemGrant.allowed_skill_names : [])
+
   const inherited = agentCtx.tools?.schemas?.(agent)?.map((s) => s.name) || []
   if (inherited.length > 0 && typeof agentCtx.tools?.restrict === 'function') {
     let restrictDispose = null
-    if (allowNative.length === 0) {
+    const combinedAllow = [...allowNative, ...extAllowedTools]
+    if (combinedAllow.length === 0) {
       restrictDispose = agentCtx.tools.restrict({ deny: inherited })
     } else {
-      const allowSet = new Set(allowNative)
+      const allowSet = new Set(combinedAllow)
       const matchedAllow = inherited.filter((n) => allowSet.has(n))
       restrictDispose = matchedAllow.length > 0
         ? agentCtx.tools.restrict({ allow: matchedAllow })
@@ -88,6 +97,8 @@ export function mountCapabilitiesOnAgentSession(
       sharedInputPaths: hostDeps.sharedInputPaths,
       readonly: () => Boolean(readonly) || hostDeps.isSessionReadonly(sessionKey),
       readonlyPhase: () => hostDeps.getSessionReadonlyPhase?.(sessionKey),
+      externalAllowedTools: extAllowedTools,
+      externalWriteTools: extWriteTools,
       bridge: hostDeps.bridge,
     }),
   )
@@ -170,6 +181,11 @@ export function mountCapabilitiesOnAgentSession(
         out.sections = out.sections.filter((sec) => {
           const nm = String(sec?.name || '')
           if (nm === 'tool-fs:guidance') return false
+          if (nm.startsWith('skills:')) {
+            if (FORBIDDEN_ECOSYSTEM_ROLES.has(role) || extAllowedSkills.size === 0) return false
+            const skName = nm.slice('skills:'.length)
+            return extAllowedSkills.has(skName) || extAllowedSkills.has('*')
+          }
           return nm === 'harness:identity' || nm.startsWith('greatwall:') || nm.startsWith('tool-')
         })
       }

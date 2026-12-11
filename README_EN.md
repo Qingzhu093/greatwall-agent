@@ -3,14 +3,14 @@
 **English** | [简体中文](./README.md)
 
 > **An open-source multi-agent experimental testbed for long-horizon, multi-school concurrent autonomous scientific discovery**  
-> **Current Version**: `v0.4.4-alpha.1` (8 physically isolated standard roles × 42 narrow MCP tools · Four Core Engineering Pillars · Parse 0 Heterogeneous Model Routing · Two-Beat Cognitive Rhythm & Night Science · Reversed Two-Stage Blind Review · Chairless Dual-Session Poster Conferences × Dual Minutes × 3-Seat Independent Portfolio Council · Open-Plugin 3-Layer Instrumentation Bedrock · GitHub-Style Node Micro-Repos; actively iterated research testbed, not a turnkey production tool)  
-> **License**: [Apache License 2.0](./LICENSE) + [DCO 1.1](./CONTRIBUTING.md#三许可证与-dcodeveloper-certificate-of-origin签署要求) ｜ **Runtime Stack**: [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `>= 0.2.2-rc.3` (recommended `0.2.2-rc.5`) × Python `3.11+` × [MCP](https://modelcontextprotocol.io)
+> **Current Version**: `v0.5.0` (Host-Agnostic Python Single-Writer Kernel · 8 Physically Isolated Standard Roles × 42 Narrow MCP Tools · Dual-Mode Runtime: DSH Cordis Plugin × Per-Session Dynamic HTTP/SSE MCP Gateway & 4-Harness Sanitized Headless ACP v2/v1 Drivers · Minimalist Phase 0 Open Science Tooling with Built-In SymPy MCP · Two-Beat Cognitive Rhythm & Night Science · Reversed Two-Stage Blind Review · Chairless Dual-Session Poster Conferences × Dual Minutes × 3-Seat Independent Portfolio Council · GitHub-Style Node Micro-Repos; actively iterated research testbed, not a turnkey production tool)  
+> **License**: [Apache License 2.0](./LICENSE) + [DCO 1.1](./CONTRIBUTING.md#三许可证与-dcodeveloper-certificate-of-origin签署要求) ｜ **Runtime Stack**: [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `>= 0.2.2-rc.3` or external ACP harnesses (OpenCode / Codex / Claude Code / Antigravity) × Python `3.11+` × [MCP](https://modelcontextprotocol.io) / [ACP](https://agentclientprotocol.com)
 
 ---
 
 > ⚠️ **Candid Upfront Notice**  
-> GreatWall Agent is an actively iterated open experimental testbed. Following multiple multi-hour Desktop/CLI stress campaigns, controlled macro-governance ablations, and clean-room overhauls, `v0.4.4-alpha.1` delivers a hardened single-writer SQLite state kernel, heterogeneous model routing, chairless dual-session poster conferences with a 3-seat portfolio council, lossless idempotent migrations, and full-stack automated contract & regression suites (including strict `< 900`-line modular file guards, Python regressions, 94 Node orchestrator/sandbox tests, and `doctor` 8/8 health checks).  
-> We remain candid about our boundaries: controlled iso-budget ablations comparing this multi-agent research institute against bare single-agent baselines across diverse domains remain ahead; Desktop execution currently uses an application-level soft sandbox (Docker/WSL2 kernel-level container isolation is P0 on the roadmap); and gradient-free non-scalar scientific discovery remains a fundamental open challenge.  
+> GreatWall Agent is an actively iterated open experimental testbed. `v0.5.0` delivers a host-agnostic single-writer SQLite state kernel, a Per-Session dynamic HTTP/SSE MCP gateway, four-harness sanitized ACP v2/v1 drivers, a minimalist Phase 0 open science tool ecosystem (including a built-in read-only `SymPy` MCP server), chairless dual-session poster conferences with a 3-seat portfolio council, lossless idempotent migrations, and full-stack automated contract & regression suites—further audited end-to-end across four live heterogeneous CLI testbeds (`deepseek-v4.1-flash` × `gemini-4-hydrogen` via OpenCode ACP, 358 real MCP calls at 97.8% first-try success).  
+> We remain candid about certification tiers and boundaries: **Tier-1 (live end-to-end verified)** covers DSH and OpenCode ACP; **Tier-2 (sanitization & regression ready, pending dedicated long-horizon live runs)** covers Codex (`codex-acp`) and Claude (`claude-agent-acp`); **Tier-3 (degraded fallback)** covers Antigravity (`agy acp`, requires headless CLI and lacks native `session/fork`). Iso-budget ablations against single-agent baselines remain ahead, local execution uses application/permission-callback light sandboxing rather than kernel containers, and gradient-free non-scalar discovery remains an open challenge.  
 > Open-sourced under **Apache 2.0 + DCO** so researchers and engineers can inspect, adapt, stress-test, and evolve frontier AI-for-Science multi-agent architectures together.
 
 ---
@@ -29,17 +29,17 @@ Recent breakthroughs—from OpenAI's large-scale multi-agent exploration of the 
 
 ---
 
-## 2. System Overview & Four Core Pillars (`v0.4.4-alpha.1`)
+## 2. System Overview & Four Core Pillars (`v0.5.0`)
 
 ![GreatWall Agent System Architecture](./docs/assets/greatwall_architecture.svg)
 
 ```mermaid
 flowchart LR
-    H["Human PI"] <-->|"Interactive scoping / Calm dashboard / Convergence sign-off"| SA["Human Gateway\nPersistent read-only gw_chief (Full code audit · Direct ops)\n+ Read-only Workbench (3-Question Signals · Surveys · Micro-Repos)"]
+    H["Human PI"] <-->|"Interactive scoping / Calm dashboard / Convergence sign-off"| SA["Human Gateway\nPersistent read-only gw_chief (Full code audit · Direct ops)\n+ DSH Read-only Workbench / Headless ACP Multi-Harness Runtime"]
     SA -.->|"Init / Slots / Reserve-slot leads / Communiqué"| CORE
-    subgraph CORE["Concurrent Autonomous Research Institute (8 Isolated Roles × 42 Narrow Tools)"]
+    subgraph CORE["Host-Agnostic Concurrent Research Institute (8 Isolated Roles × 42 Narrow Tools · Phase 0 Open Science MCP/Skill/CLI)"]
         direction LR
-        M1["1. Approach Trees & Micro-Repos\nClean blank desk × Companion Push/Clone × Git B+\n0% Solo -> 37% 11-Dim Reflection -> 62% Two-Beat Night Science -> 85% Two-Beat Seal\nPure-leaf short-slots for manuscript revision · Heterogeneous Routing"] --> M2["2. Reversed Blind Review & Pure 3-Shelf Library\nStage 1 Zero-Sandbox Triage -> Stage 2 True Blind Red-Team Sandbox\nCORE L3 / Tree-Verified / FIX / SALVAGE\nLightweight Index + Dual-Path Topic Surveys"]
+        M1["1. Approach Trees & Micro-Repos\nClean blank desk × Companion Push/Clone × Git B+\n0% Solo -> 37% 11-Dim Reflection (.greatwall_trace) -> 62% Two-Beat Night Science -> 85% Two-Beat Seal\nPure-leaf short-slots for manuscript revision · Cross-Model / Cross-Harness"] --> M2["2. Reversed Blind Review & Pure 3-Shelf Library\nStage 1 Zero-Sandbox Triage -> Stage 2 True Blind Red-Team Sandbox\nCORE L3 / Tree-Verified / FIX / SALVAGE\nLightweight Index + Dual-Path Topic Surveys"]
         M2 --> M3["3. Chairless Dual-Session Poster Conference × 3-Seat Portfolio Council\nRead-only Forks of Sealed Explorers + 2 Async Guest Advisors\nSession 1 (R1 Poster -> R2 Micro-Batch Visits -> R3 Checkout) -> Dual Minutes -> Session 2\n2 Independent Portfolio Advisors + 1 Adjudicator · Local Checkout Projection"]
         M3 -.->|"Slots · Reversible Fallow · New Trees (2-Wave Shield) · Synthesis · Pool Pruning"| M1
     end
@@ -47,12 +47,12 @@ flowchart LR
 
 The architecture converges into **four orthogonal engineering pillars** across **8 physically privilege-separated standard roles × 42 narrow MCP tools**:
 
-| Engineering Pillar | Core Mission | Key Mechanisms (`v0.4.4`) |
+| Engineering Pillar | Core Mission | Key Mechanisms (`v0.5.0`) |
 | :--- | :--- | :--- |
-| **1. Infrastructure**<br>(Runtime Bedrock & Gateway) | **Deterministic single-writer bedrock + calm PI command center** | Thin Node.js DSH plugin × dual-pool single-writer Python/SQLite WAL kernel (34 clean business tables + 2 views + 5 tamper-proof triggers), transactional Outbox, `host.lock`, `epoch_id`, Parse 0 6-strategy heterogeneous model routing, and bidirectional `fs.realpathSync` sandbox guards. Enforces Structured JSON Write × Clean Markdown Read, cleanly separates host 50 KB physical limits from elastic plugin budgets, runs **three-channel scheduling** (mainline slots, unrestricted Reserve Slots for human/ad-hoc leads, and per-tree revision short-slots) with graceful draining, and pairs read-only **`gw_chief`** with a zero-dependency workbench UI. |
-| **2. Instrumentation Science**<br>(Open Tooling Bedrock) | **3-layer orthogonal experimental lab for open community plugins** | Unified tool registry + mandatory Usage Manuals + four native adapters (`python_eval`, `cli_runner`, `mcp_plugin`, `toolkit_lib`) supporting custom scripts, Lean 4, C++/Rust/Julia, external simulators, and community scientific plugins. **Orthogonally decouples tool function from acceptance authority** (tools default to `RESEARCH_TOOL`; only explicit `Parse 0` entries act as `BENCHMARK_GATE`, enabling zero-verdict pure theory starts). Enforces four-state error isolation ("unable to measure ≠ scientific failure") and instant frozen code snapshots, keeping `works_engineer` focused on cross-wave reusable scientific infrastructure. |
-| **3. Logistics & Lineage**<br>(Trees & Micro-Repos) | **Append-only approach trees × GitHub-style node micro-repos** | Decouples append-only approach DAGs from dynamic concurrency quotas (supporting reversible fallow `slot_quota=0`). Abstracts every node into a GitHub-style micro-repo (`about / topics / README / packages`) under institute-wide View + Clone. Every new node starts on a clean blank desk where its companion `Clone`s needed donors at spawn, reads lossless ancestor conference checkout notes projected locally to `.greatwall_donors/_wave_<W>_checkout_notes.md`, and autonomously `Push`es curated snapshots at handoff via a `git status`-like inventory. Runs a balanced rhythm (**`0% solo dive → 37% 11-dimension dual-lens expert reflection & paradigm check → 62% two-beat Night Science → 85% two-beat handoff & zero-padding frontier queue`**), while isolating `REVISE_MANUSCRIPT` into pure-leaf short-slots (never restricting Reserve Slots). |
-| **4. Library & Peer Review**<br>(Archive, Blind Review & Macro Governance) | **Lightweight index + topic surveys × reversed blind review × chairless dual-session poster conferences & 3-seat portfolio council** | Physically separated governance: `external_surveyor` (sole internet access, single-source classic cards `[R###]`), `library_chronicler` (offline, produces dual-path independent topic surveys `SURVEY-###`, a two-step same-session dual-minutes handoff between conference sessions—a full archive memo plus a concise ~750-word Session 2 signpost—and Stage 3 frozen five-piece delivery), `library_verifier` (**reversed two-stage blind review**: Stage 1 zero-sandbox Assume-True editorial triage → Stage 2 fresh blank dual-zone sandbox blinding author/lineage/Stage-1 scores while granting read-only access to sanitized published archive & tool manuals, deterministically routing into three clean exits: `CORE L3 / VERIFIED_IN_TREE`, `FIX`, or `SALVAGE`), and **Chairless Dual-Session Poster Conferences × 3-Seat Independent Portfolio Council** (scientific discourse is strictly decoupled from slot allocation: read-only forks of sealed frontline explorers plus 2 async cross-disciplinary guest advisors run two sessions of R1 blind posters → R2 micro-batch visits with neutral crowding feedback → R3 self-contained checkout notes; afterward, 2 independent bystander portfolio advisors write blind resource proposals and 1 stateless adjudicator commits 10 orthogonal communiqué actions with mandatory human sign-off on any subproblem convergence). |
+| **1. Infrastructure**<br>(Dual-Mode Bedrock & Gateway) | **Deterministic single-writer kernel + multi-harness ACP layer + calm PI command center** | Host-agnostic dual-pool single-writer Python/SQLite WAL kernel (34 clean business tables + 2 views + 5 tamper-proof triggers) running in **two modes**: (a) Thin Node.js DSH plugin (`runtime_port.js`, stdio JSON-RPC, bidirectional `fs.realpathSync` guards, read-only workbench UI); (b) **Per-Session Dynamic HTTP/SSE MCP Gateway** (per-session random Bearer token, dynamic `notifications/tools/list_changed` hot-mounting, RPC audit log) + **`core_python/runtime/` 4-harness sanitized ACP v2/v1 drivers** (zero custom OAuth code, four tailored sanitizers, streaming idle watchdog, permission-callback light sandbox, Win32 Job Object zero-orphan cleanup, unified `.greatwall_trace/` projection & `acp_sessions.json` registry). Paired with 3-channel scheduling and read-only `gw_chief`. |
+| **2. Instrumentation Science**<br>(Minimalist Open Tooling) | **Phase 0 open science plugins + immutable experimental logbook** | Rejects heavy bureaucratic tool taxonomies and extra SQLite tables in favor of a lightweight `phase0_ecosystem.json` manifest registering standard external science **MCP servers** (bundled with a read-only `SymPy` symbolic algebra server `core_python/plugins/sympy_mcp_server.py`), **`agentskills.io` `SKILL.md` packs**, and the generic **`cli_runner`** adapter (Lean 4, C++/Rust/Julia, simulators, Conda/uv). Open roles receive whitelisted tools while sealed referee/chronicler roles have external plugins physically stripped. Preserves authority decoupling (zero-verdict pure theory starts), four-state error isolation ("unable to measure ≠ scientific failure"), Win32 3 GB/4 GB memory guardrails, and immutable `[Obs-###]` records. |
+| **3. Logistics & Lineage**<br>(Trees & Micro-Repos) | **Append-only approach trees × GitHub-style node micro-repos** | Decouples append-only approach DAGs from dynamic concurrency quotas (supporting reversible fallow `slot_quota=0`). Abstracts every node into a GitHub-style micro-repo (`about / topics / README / packages`) under institute-wide View + Clone. Every new node starts on a clean blank desk where its companion `Clone`s needed donors at spawn, reads lossless ancestor conference checkout notes projected locally to `.greatwall_donors/_wave_<W>_checkout_notes.md` and full explorer traces projected to `.greatwall_trace/{INDEX.md, trace.md}`, and autonomously `Push`es curated snapshots at handoff. Runs a balanced rhythm (**`0% solo dive → 37% 11-dimension dual-lens expert reflection → 62% two-beat Night Science with dynamic tool hot-mounting → 85% two-beat handoff & zero-padding frontier queue`**), while isolating `REVISE_MANUSCRIPT` into pure-leaf short-slots. |
+| **4. Library & Peer Review**<br>(Archive, Blind Review & Macro Governance) | **Lightweight index + topic surveys × reversed blind review × chairless dual-session poster conferences & 3-seat portfolio council** | Physically separated governance: `external_surveyor` (sole internet access, single-source classic cards `[R###]`), `library_chronicler` (offline, produces dual-path independent topic surveys `SURVEY-###`, a two-step same-session dual-minutes handoff between conference sessions—a full archive memo plus a concise ~750-word Session 2 signpost—and Stage 3 frozen five-piece delivery), `library_verifier` (**reversed two-stage blind review**: Stage 1 zero-sandbox Assume-True editorial triage → Stage 2 fresh blank dual-zone sandbox blinding author/lineage/Stage-1 scores, physically excluding external science plugins while granting read-only access to sanitized published archive & tool manuals, deterministically routing into three clean exits: `CORE L3 / VERIFIED_IN_TREE`, `FIX`, or `SALVAGE`), and **Chairless Dual-Session Poster Conferences × 3-Seat Independent Portfolio Council** (scientific discourse strictly decoupled from slot allocation, with mandatory human sign-off on any subproblem convergence). |
 
 ---
 
@@ -62,10 +62,10 @@ The architecture converges into **four orthogonal engineering pillars** across *
 
 | Document | Scope |
 | :--- | :--- |
-| **[`ARCHITECTURE.md`](./ARCHITECTURE.md)** | **`v0.4.4` Master System Architecture (Start Here)**: Design philosophy, open-source ethos, *Engineering Cybernetics* tensions, role isolation & plain-language deep dive into all four pillars |
-| **[`ROADMAP.md`](./ROADMAP.md)** | **Problem Ledger & Open Research Agenda (`v0.4.4`)**: Full `v0.1 → v0.4.4` ledger, P0–P3 roadmap (container sandboxes, iso-budget ablations, *Harness²* dual-track KB, ACP & heterogeneous LLM swarms) |
-| **[`docs/agent_kb_v0_3/`](./docs/agent_kb_v0_3/README.md)** | **Authoritative Four-Pillar Whitepapers & SQLite DDL (`v0.4.4`)**: Zero-prerequisite subsystem papers, state machines, migrations & 42-tool specifications |
-| **[`greatwall-v6up/MODULE_MAP.md`](./greatwall-v6up/MODULE_MAP.md)** | **`v0.4.4` One-Page Code Map**: Module boundaries, `< 900`-line file redlines & verification commands |
+| **[`ARCHITECTURE.md`](./ARCHITECTURE.md)** | **`v0.5.0` Master System Architecture (Start Here)**: Design philosophy, dual-mode & multi-harness ACP boundaries, role isolation & plain-language deep dive into all four pillars |
+| **[`ROADMAP.md`](./ROADMAP.md)** | **Problem Ledger & Open Research Agenda (`v0.5.0`)**: Full `v0.1 → v0.5.0` ledger, P0–P3 roadmap (standalone Python daemon, multi-harness live certification, iso-budget ablations, container sandboxes) |
+| **[`docs/agent_kb_v0_3/`](./docs/agent_kb_v0_3/README.md)** | **Authoritative Four-Pillar Whitepapers & SQLite DDL (`v0.5.0`)**: Zero-prerequisite subsystem papers, state machines, migrations & 42-tool specifications |
+| **[`greatwall-v6up/MODULE_MAP.md`](./greatwall-v6up/MODULE_MAP.md)** | **`v0.5.0` One-Page Code Map**: Module boundaries, `< 900`-line file redlines & verification commands |
 | **[`docs/dsh_development_handbook.md`](./docs/dsh_development_handbook.md)** | **DSH Plugin Engineering Handbook**: Cordis bundles, Presets, Schema, session hosting & Windows pitfalls |
 | **[`docs/paper_study/README.md`](./docs/paper_study/README.md)** | **Frontier Literature Archive**: 37+ in-depth Chinese reviews of autonomous-discovery papers and engineering posts |
 | **[`docs/archive/README.md`](./docs/archive/README.md)** | **Historical Design & Audit Archive**: Post-OSS release history and pre-OSS design manuscripts/audits |
@@ -103,13 +103,16 @@ Link `greatwall-v6up/dsh_plugin` inside `~/.dsh/profiles/desktop/package.json` (
 
 Select the **`长城 · 科研总控 (gw-chief)`** preset in DSH to start interactive research scoping (or use the minimalist `greatwall_orchestrate` tool for headless CLI orchestration), and open the right-hand research workbench panel.
 
-### 3. Local Full-Stack Verification
+### 3. Local Full-Stack Verification & Multi-Harness Doctor
 
 ```powershell
-# 1. Full Python regression suite (chairless dual-session poster conferences, 3-seat portfolio council, reversed blind review, 3-channel slots, <900-line contracts & lossless hot migration)
-pwsh -NoProfile -Command "Set-Location greatwall-v6up; uv run --with pytest python -m pytest -q --ignore=tests/legacy_v03 --ignore=tests/test_v031_operator_plane.py"
+# 1. Full Python regression suite (open science ecosystem, ACP multi-harness sanitizers & gateway, chairless dual-session poster conferences, reversed blind review, <900-line contracts & lossless hot migration)
+pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m unittest discover -s tests -p 'test_*.py'"
 
-# 2. Cross-layer contract sync, frontend build, full Node test suite & Doctor health checks
+# 2. Read-only multi-harness installation & sanitization probe (no login prompts)
+pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m core_python.runtime.cli_doctor"
+
+# 3. Cross-layer contract sync, frontend build, full Node test suite & Doctor health checks
 pwsh -NoProfile -Command "Set-Location greatwall-v6up/dsh_plugin; node tools/build_contracts.mjs; npm run build:client; npm test; npm run doctor"
 ```
 
@@ -119,20 +122,20 @@ pwsh -NoProfile -Command "Set-Location greatwall-v6up/dsh_plugin; node tools/bui
 
 ```text
 greatwall-agent/
-├── README.md                       # Chinese overview (v0.4.4-alpha.1)
-├── README_EN.md                    # English overview (this file · v0.4.4-alpha.1)
-├── ARCHITECTURE.md                 # v0.4.4 master architecture guide (philosophy + four-pillar deep dive)
+├── README.md                       # Chinese overview (v0.5.0)
+├── README_EN.md                    # English overview (this file · v0.5.0)
+├── ARCHITECTURE.md                 # v0.5.0 master architecture guide (philosophy + dual-mode ACP + four-pillar deep dive)
 ├── ROADMAP.md                      # Problem ledger & open research roadmap
 ├── REFERENCES.md                   # Complete academic & engineering bibliography
 ├── CONTRIBUTING.md                 # Contribution guidelines & DCO 1.1 sign-off
 ├── LICENSE & NOTICE                # Apache License 2.0 & third-party notices
-├── greatwall-v6up/                 # v0.4.4 modular runnable codebase (every source file < 900 lines)
+├── greatwall-v6up/                 # v0.5.0 modular runnable codebase (every source file < 900 lines)
 │   ├── MODULE_MAP.md               # One-page module map & verification commands
-│   ├── core_python/                # Python Single-Writer kernel (34 clean tables + 2 views, 8 standard roles / 42 tools, 11-dim reflection & scientific charters)
-│   ├── dsh_plugin/                 # DSH Cordis plugin (8 Presets, runtime/, sessions/, host/, orchestrator/, client_src/)
-│   └── tests/                      # Python architecture contracts, clean-room migrations & full regression suite
+│   ├── core_python/                # Host-agnostic Python Single-Writer kernel (34 clean tables + 2 views, Per-Session MCP gateway, 4-harness ACP runtime, Phase 0 open ecosystem + SymPy plugin, 8 standard roles / 42 tools)
+│   ├── dsh_plugin/                 # DSH Cordis plugin (8 Presets, runtime_port.js, sessions/, host/, orchestrator/, client_src/)
+│   └── tests/                      # Python architecture contracts, clean-room migrations, open ecosystem & ACP portability regression suite
 └── docs/
-    ├── agent_kb_v0_3/              # Authoritative four-pillar architecture papers & SQLite DDL (synced to v0.4.4-alpha.1)
+    ├── agent_kb_v0_3/              # Authoritative four-pillar architecture papers & SQLite DDL (synced to v0.5.0)
     ├── dsh_development_handbook.md # DSH plugin engineering handbook
     ├── paper_study/                # 37+ frontier literature reviews
     ├── assets/                     # Architecture diagram assets

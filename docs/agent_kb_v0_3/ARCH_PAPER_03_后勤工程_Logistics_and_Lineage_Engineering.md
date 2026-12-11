@@ -1,8 +1,8 @@
 # GreatWall Agent 后勤与谱系工程架构与运行机制详述白皮书（Logistics & Lineage Engineering）
 
-> **适用版本**：GreatWall Agent `v0.4.4-alpha.1`  
-> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，完整详述 GreatWall Agent 的**后勤与谱系工程（Logistics & Lineage Engineering）**。如果说图书馆与研讨会是全院的“学术共同体广场”，那么后勤与谱系工程就是每一条学派路线赖以运转的“研究实验室与代际传承引擎”。阅读本文后，你可以完整复述：学派谱系树（DAG）如何与动态并发槽位解耦、类 GitHub 节点微仓库与 `pull_lineage` 四模式如何替代传统八股交班、统一空白工作台与伴随自主 Push / `PRE_SPAWN` 按需 Clone（含前辈研讨会《结账手记》本地只读投影反哺）如何运作、主线/预备队探索节点如何按 `0% → 37% → 62% 双拍 → 85% 双拍` 匀称节律协同、前沿排班的四档品味标尺与开放悬赏备忘池如何流转、盲审退修任务（`REVISE_MANUSCRIPT`）为何被精确隔离为纯叶子而不束缚总预备队槽位，以及全院跨树信息隔离真值表。  
-> **阅读说明**：本文以 **`v0.4.4-alpha.1` 完整系统设计规范**为主线撰写，所有机制、状态流转与源码锚点均经查证，并在第 9 章列出当前代码对齐清单。
+> **适用版本**：GreatWall Agent `v0.5.0`  
+> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，完整详述 GreatWall Agent 的**后勤与谱系工程（Logistics & Lineage Engineering）**。如果说图书馆与研讨会是全院的“学术共同体广场”，那么后勤与谱系工程就是每一条学派路线赖以运转的“研究实验室与代际传承引擎”。阅读本文后，你可以完整复述：学派谱系树（DAG）如何与动态并发槽位解耦、类 GitHub 节点微仓库与 `pull_lineage` 四模式如何替代传统八股交班、统一空白工作台与伴随自主 Push / `PRE_SPAWN` 按需 Clone（含前辈研讨会《结账手记》本地只读投影反哺与跨平台统一 `.greatwall_trace/` 轨迹投影）如何运作、主线/预备队探索节点如何按 `0% → 37% → 62% 双拍动态热挂载 → 85% 双拍` 匀称节律协同、前沿排班的四档品味标尺与开放悬赏备忘池如何流转、盲审退修任务（`REVISE_MANUSCRIPT`）为何被精确隔离为纯叶子而不束缚总预备队槽位，以及全院跨树信息隔离真值表。  
+> **阅读说明**：本文以 **`v0.5.0` 完整系统设计规范**为主线撰写，所有机制、状态流转与源码锚点均经查证，并在第 9 章列出当前代码对齐清单。
 
 ---
 
@@ -16,7 +16,7 @@
 - [第 6 章：前沿排班品味宪章、`0..2` 零凑数弹性池与退修纯叶子隔离](#第-6-章前沿排班品味宪章02-零凑数弹性池与退修纯叶子隔离)
 - [第 7 章：交班正交双决定、开放悬赏备忘池与「单树杈 vs 整棵树」粒度律](#第-7-章交班正交双决定开放悬赏备忘池与单树杈-vs-整棵树粒度律)
 - [第 8 章：跨树信息隔离真值表（单代探索 vs 合体全代 vs 参会态）](#第-8-章跨树信息隔离真值表单代探索-vs-合体全代-vs-参会态)
-- [第 9 章：源码模块映射与 `v0.4.4` 代码对齐清单](#第-9-章源码模块映射与-v044-代码对齐清单)
+- [第 9 章：源码模块映射与 `v0.5.0` 代码对齐清单](#第-9-章源码模块映射与-v050-代码对齐清单)
 
 ---
 
@@ -166,12 +166,12 @@ sequenceDiagram
 
 - **有效窗口锚定 `360,000` tokens**（`W = min(360000, 模型物理窗口)`）：避免超长会话注意力腐化；
 - **开局 `0%` 单题完整注入与学派承诺期守夜**：直接读取 `subproblem_runtime_state.question_goal_md` 完整单子题定义，绝不对多题总契约做截断腰斩；初代（`Gen 1`）或本树尚未真正实现并实测过其核心正交范式（`orthogonal_contrast`）前，伴随导师在 `PRE_SPAWN` 必须护航探索者直面本学派核心机制构造最小原型，严禁命其先绕去做他派基线；
-- **`37%` 博导元反思与配对时间线把脉（借鉴 *The Station*）**：
+- **`37%` 博导元反思与跨平台无损轨迹投影（借鉴 *The Station*）**：
   - 不设 `evalCount >= 1` 限制，纯数学理论推导节点同样准时在 `37%` 获得反思与全馆解锁；
-  - 宿主升级 `blackbox_projection.js`，将探索者 **`0% → 37%` 全程动作压缩为 `<= 12 KB` 紧凑配对时间线**（每步保留精简思考意图 `<= 220` 字 + 工具动作 + 实测结果配对）直接随 37% 首轮 `User Message` 任务书推给伴随（保住伴随固定精简顶部 System Prompt 的 95%+ KV Cache）；
+  - 无论运行在 DSH 宿主（`blackbox_projection.js`）还是无头 ACP 多 Harness 底座（`core_python/runtime/trace_projection.py`），系统都会在检查点将探索者至今的完整思考流、工具调用与工具输出正文统一投影为工作台文件 **`.greatwall_trace/INDEX.md`（带精确行号的紧凑目录）+ `.greatwall_trace/trace.md`（三级标题 `### Thinking` / `### ToolCall` / `### ToolResult` 无损正文）**，并随 37% 首轮 `User Message` 推送目录给伴随导师按行号精准抽读（既保住伴随固定精简顶部 System Prompt 的 95%+ KV Cache，又避免一次性读全本撑爆上下文）；
   - 内核 RNG 从完整深度还原版 [`meta_reflection_categories.yaml`](../../greatwall-v6up/core_python/prompts/meta_reflection_categories.yaml) 的 11 大博导反思维度（`S01–S11`，单次仅随机抽 2 维入窗约 `3 KB`，既厚实又不撑上下文）中抽取 2 个不同维度，伴随以**温和但直击本质的博导视角**（废除冷酷审稿人错位人设与 `450` 字限制）与探索者开展 **1–2 轮**（最多 3 轮硬顶、单轮倡导 `<= 1,500` 字）自然苏格拉底对话，同步核对立树正交基因防止未试先逃，解锁全馆 `TIER_2`；
   - 解锁全馆后秉持 **「校准而非跟风（Calibration, Not Herding）」**：先扫轻索引，再显式 `get_library_entry` 将目标条目独立拷贝（本地可写）进 `.greatwall_library/<ID>/` 用原生 `read / grep / import` 按需取用与本地实验改造，同时坚守本学派核心正交视角。
-- **`62%` 双拍夜科学脱锚绿洲（Night Science · 24 题全中文题库）**：精准落在 `37%` 与 `85%` 的黄金中点，彻底升级为双拍脱锚绿洲——Turn 1（`HOLIDAY_BUFFER`）切入只读且**物理不挂载 `submit_holiday_bet`**，结合 24 张全中文高密度启发卡（`holiday_prompts.yaml` id 1–24，另附 3 张导师卡 id 25–27）先无功利放空审视主线假设；Turn 2（`HOLIDAY_52`）解锁挂载 `submit_holiday_bet`，凝练可证伪猜想落盘后立即恢复写权，并在恢复写码的首条续推提示中轻提按需扫一次 `get_library_overview` 对拍最新边界；
+- **`62%` 双拍夜科学脱锚绿洲（Night Science · 24 题全中文题库与动态工具热挂载）**：精准落在 `37%` 与 `85%` 的黄金中点，按双拍节奏运行——Turn 1（`HOLIDAY_BUFFER`）切入只读且**物理不挂载 `submit_holiday_bet`**（DSH 侧由沙箱守卫拦截、ACP 侧由 `request_permission` 物理阻写），结合 24 张全中文高密度启发卡（`holiday_prompts.yaml` id 1–24，另附 3 张导师卡 id 25–27）先无功利放空审视主线假设；Turn 2（`HOLIDAY_52`）动态热挂载 `submit_holiday_bet`（在无头 ACP 模式下由 `session_mcp_gateway.py` 原地更新工具表并推送 `notifications/tools/list_changed`，触发外部宿主实时刷新 `tools/list` 零重启立即可见），凝练可证伪猜想落盘后立即恢复写权，并在恢复写码的首条续推提示中轻提按需扫一次 `get_library_overview` 对拍最新边界；
 - **`85%` 双拍传灯仪式（`HANDOFF_SEAL` · 优先级高于 `holidayDue`）**：
   - 废除精确小数催命横幅，改用粗粒度相位横幅与 `>= 82%` 实时防空转安全阀；**时序上硬保障 `HANDOFF_SEAL` 优先级高于 `holidayDue`**，杜绝 85% 触顶时被未跑的 62% 夜科学抢跑截胡；
   - **只读相位物理豁免时钟看门狗**，并分两拍完成传灯——Turn 1（终生自省）引导探索者先切换为导师视角复盘这一代的机理、盲区、未竟 `open` 与夜科学线索；Turn 2（导师落墨）正式写出四栏科研遗嘱（仅取本轮新增消息切片，空回复干净补发 1 次）；
@@ -250,23 +250,23 @@ sequenceDiagram
 
 ---
 
-## 第 9 章：源码模块映射与 `v0.4.4` 代码对齐清单
+## 第 9 章：源码模块映射与 `v0.5.0` 代码对齐清单
 
 ### 9.1 后勤与谱系工程核心源码锚点
 
 | 职责域 | 精确源码文件 | 核心入口 / 关键对象 |
 | :--- | :--- | :--- |
 | **类 GitHub 微仓库渲染与 `pull_lineage`** | `core_python/mcp_server/control_plane/lineage_repo_view.py`<br>`core_python/mcp_server/tools_explorer_pull.py` | `execute_pull_lineage`（`tree / readme / filter / checkout`）、`render_family_tree_markdown` |
-| **统一空白工作台、本地手记投影与伴随自主 Push** | `core_python/mcp_server/control_plane/tree_worktree_prep.py`<br>`core_python/mcp_server/control_plane/workspace_sync.py`<br>`core_python/mcp_server/control_plane/wave_poster_state.py` | `prepare_node_worktree`、`copy_tree_clean`、`REVISION_TASK.md`、`backup_retained_candidate_snapshot`、`project_wave_checkout_notes_to_worktree`（`.greatwall_donors/_wave_<W>_checkout_notes.md`） |
+| **统一空白工作台、本地手记投影与伴随自主 Push** | `core_python/mcp_server/control_plane/tree_worktree_prep.py`<br>`core_python/mcp_server/control_plane/workspace_sync.py`<br>`core_python/mcp_server/control_plane/wave_poster_state.py`<br>`core_python/runtime/trace_projection.py` | `prepare_node_worktree`、`copy_tree_clean`、`REVISION_TASK.md`、`backup_retained_candidate_snapshot`、`project_wave_checkout_notes_to_worktree`（`.greatwall_donors/_wave_<W>_checkout_notes.md`）、`export_acp_trace_to_worktree`（`.greatwall_trace/{INDEX.md, trace.md}`） |
 | **学派树前沿池、退修短槽与公平派发** | `core_python/mcp_server/control_plane/tree_frontier.py` | `add_frontier_lead`（弹性缓冲 `max(12, slot_quota*6)`、`[1, 100]` 夹紧）、`reconcile_tree_frontier_spawns`（总预备队独立记账不挤占主线槽）、`resolve_library_access_tier` |
-| **伴随导师全周期与交班封存** | `core_python/mcp_server/tools_companion.py`<br>`core_python/mcp_server/tools_companion_handoff.py`<br>`core_python/mcp_server/tools_companion_handoff_helpers.py`<br>`core_python/mcp_server/control_plane/worktree_inventory.py` | `get_companion_context`（`PRE_SPAWN` 轻量目录 + 本地结账手记路径）、`save_spawn_guidance`、`record_reflection_and_unlock_pull`、`submit_node_handoff`（`0..2` 零凑数、单树挖空仅休耕不下放归档权）、`summarize_worktree_inventory`（`<4KB` 预算折叠） |
+| **伴随导师全周期与交班封存** | `core_python/mcp_server/tools_companion.py`<br>`core_python/mcp_server/tools_companion_handoff.py`<br>`core_python/mcp_server/tools_companion_handoff_helpers.py`<br>`core_python/mcp_server/control_plane/worktree_inventory.py` | `get_companion_context`（`PRE_SPAWN` 懒投影本地结账手记并返回轻量目录）、`save_spawn_guidance`、`record_reflection_and_unlock_pull`、`submit_node_handoff`（`0..2` 零凑数、单树挖空仅休耕不下放归档权）、`summarize_worktree_inventory`（`<4KB` 预算折叠） |
 | **单代节律编排、时钟与角色宪章** | `dsh_plugin/lib/pair_lifecycle.js`<br>`dsh_plugin/lib/clock_and_turn_gap.js`<br>`core_python/prompts/meta_reflection_categories.yaml`<br>`core_python/prompts/companion_pre_spawn.md`<br>`core_python/agents/explorer.md` & `lineage_companion.md` | `driveExplorerCompanionPair`、四段时钟与退修纯叶子轻快收口、`S01–S11` 反思题库 |
 
-### 9.2 现行代码基线与 `v0.4.4` 对齐清单
+### 9.2 现行代码基线与 `v0.5.0` 对齐清单
 
 > [!NOTE]
-> **现行 `v0.4.4-alpha.1` 已对齐说明**：
-> 1. **会议成果无损反哺到树（回归 View + Clone）**：`PRE_SPAWN` 自动把本树（合体树为双亲）前辈的两场《结账手记》无损投影至工作台 `.greatwall_donors/_wave_<W>_checkout_notes.md`，接口仅返轻量目录与路径（将合体树 `PRE_SPAWN` 返回体积从 85 KB 级压回 `< 30 KB`，彻底根绝 50 KB Spill），并自然融入 `companion_pre_spawn.md` 开局医嘱引导；
-> 2. **高品味提示词与双拍认知节律**：维持 `lineage_companion.md`、`explorer.md` 与 4 份保 KV Cache 伴随任务书的朴素自然语言质感；24+3 全中文高密度夜科学题库、`62%` 双拍脱锚绿洲（`HOLIDAY_BUFFER → HOLIDAY_52`）、`85%` 双拍传灯仪式（终生自省 → 导师落墨，且 `HANDOFF_SEAL` 优先于 `holidayDue`）以及 `37%` 反思第四态 `PIVOT_CONSTRUCTIVE_BET` 均已实盘跑穿；
-> 3. **Git 路线 B+ 卫生、正线/退修双列解耦与幼苗保护期兑现**：`.gitignore` 屏蔽只读挂区与临时缓存，封存自动 Post-Seal GC；`pull_lineage(tree)` 在 `< 10 KB` 预算下硬保底不截断 `OPEN` 主线工单与待决夜科学假说；新开树与跨树合体树统一兑现 **2 波幼苗保护期**。
-> 4. **夜科学内部阶段枚举名兼容说明**：配置与文档统一使用 `62%`（`context_holiday_pct = 0.62`），Node 内部两拍阶段枚举名为 `'HOLIDAY_BUFFER'` 与 `'HOLIDAY_52'` 以保持旧日志向后兼容。
+> **现行 `v0.5.0` 已对齐说明**：
+> 1. **跨平台无损轨迹投影与动态夜科学热挂载全数实机验真**：`core_python/runtime/trace_projection.py` 将 ACP 思考流与工具输出正文统一投影为与 DSH 同构的 `.greatwall_trace/{INDEX.md, trace.md}`；`62%` 双拍夜科学经 `session_mcp_gateway.py` 推送 `notifications/tools/list_changed` 实现 `HOLIDAY_BUFFER` 物理阻写 → `HOLIDAY_52` 零重启热挂载 `submit_holiday_bet`（OpenCode ACP 实测 100% 通过）；
+> 2. **会议成果无损反哺到树（回归 View + Clone）**：`PRE_SPAWN` 在伴随调用 `get_companion_context` 时按需懒投影本树（合体树为双亲）前辈的两场《结账手记》至工作台 `.greatwall_donors/_wave_<W>_checkout_notes.md`，接口仅返轻量目录与路径，彻底根绝 50 KB Spill；
+> 3. **高品味提示词与双拍认知节律**：维持 `lineage_companion.md`、`explorer.md` 与 4 份保 KV Cache 伴随任务书的朴素自然语言质感；24+3 全中文高密度夜科学题库、`62%` 双拍脱锚绿洲、`85%` 双拍传灯仪式以及 `37%` 反思第四态 `PIVOT_CONSTRUCTIVE_BET` 均已在 DSH 与 OpenCode ACP 异构双模型实盘跑穿；
+> 4. **Git 路线 B+ 卫生、正线/退修双列解耦与幼苗保护期兑现**：`.gitignore` 屏蔽只读挂区与临时缓存，封存自动 Post-Seal GC；`pull_lineage(tree)` 在 `< 10 KB` 预算下硬保底不截断 `OPEN` 主线工单与待决夜科学假说；新开树与跨树合体树统一兑现 **2 波幼苗保护期**；夜科学内部阶段枚举名继续沿用 `'HOLIDAY_BUFFER'` 与 `'HOLIDAY_52'` 以保持向后兼容。

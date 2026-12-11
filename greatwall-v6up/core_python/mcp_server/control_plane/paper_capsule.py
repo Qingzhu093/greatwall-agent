@@ -567,6 +567,10 @@ def _copy_sanitized_capsule_dir(
         if fp.suffix.lower() in _TEXT_SANITIZE_EXTS and not fp.name.lower().endswith(".sha256"):
             raw = fp.read_text(encoding="utf-8", errors="replace")
             out_fp.write_text(sanitize_blind_str(raw, extra_ids=sensitive_ids), encoding="utf-8")
+        elif fp.suffix.lower() in _STRUCTURED_SANITIZE_EXTS and not fp.name.lower().endswith(".sha256"):
+            raw = fp.read_text(encoding="utf-8", errors="replace")
+            cleaned, _ = sanitize_blind_structured_text(raw, fp.suffix.lower(), extra_ids=sensitive_ids)
+            out_fp.write_text(cleaned, encoding="utf-8")
         else:
             shutil.copy2(fp, out_fp)
         rel_files.append(rel.as_posix())

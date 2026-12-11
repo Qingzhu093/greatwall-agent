@@ -750,11 +750,9 @@ export class AgentSessionHost {
     const live = this.liveSessions.get(sessionId)
     let notes = []
     if (role === 'explorer' && live?.nodeId && typeof this.bridge.control === 'function') {
-      const queued = await this.bridge.control('control_plane/operator_notes', {
-        workspace_root: this.workspaceRoot, node_id: live.nodeId,
-      }).catch(() => null)
-      notes = queued?.data?.notes || []
-      promptText += notes.map((note) => `\n\n[分支通知 ${note.id}]\n${note.text}`).join('')
+      const queued = await this.bridge.control('control_plane/operator_notes', { workspace_root: this.workspaceRoot, node_id: live.nodeId }).catch(() => null)
+      notes = (queued?.data?.notes || []).filter((n) => n && typeof n === 'object')
+      promptText += notes.map((n) => { const b = String(n.note_md || n.message || n.text || '').trim(); return b ? `\n\n[分支通知 ${n.id || n.note_id || ''}]\n${b}` : '' }).join('')
     }
     const onAbortSignal = () => {
       try { handle.agent.cancel?.({ kind: 'parent' }) } catch {}

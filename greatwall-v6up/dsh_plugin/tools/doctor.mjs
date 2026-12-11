@@ -170,7 +170,9 @@ function checkToolContractsSync(pySnapshot) {
 
   const mismatches = []
   if (pySnapshot.schema_version !== '0.4.3') mismatches.push({ field: 'schema_version' })
-  if (pySnapshot.tool_count !== 42 || ALL_MCP_TOOLS.size !== 42) mismatches.push({ field: 'tool_count' })
+  // 校验 42 个核心内建窄工具完整无缺；Phase 0 动态开放 MCP 扩展工具按独立命名空间记账，不计入核心 42 上限
+  const coreToolCount = Number(pySnapshot.core_tool_count ?? pySnapshot.tool_count ?? 0)
+  if (coreToolCount !== 42 || ALL_MCP_TOOLS.size !== 42) mismatches.push({ field: 'tool_count' })
   const pyRoles = pySnapshot.role_mcp_tools || {}
   const pyAllTools = [...new Set(Object.values(pyRoles).flat())]
 

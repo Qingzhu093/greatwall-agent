@@ -66,12 +66,14 @@ export async function runReflect37SocraticDialogue(
   }
   let traceExport = null
   try {
-    traceExport = await exportExplorerTraceToWorktree(
-      orchestrator?.ctx,
-      expSessionId,
-      node.worktree_abs_path,
-      { session: expSession, stage: 'REFLECT_37' },
-    )
+    traceExport = typeof orchestrator?.exportExplorerTrace === 'function'
+      ? await orchestrator.exportExplorerTrace(expSessionId, node.worktree_abs_path, { session: expSession, stage: 'REFLECT_37' })
+      : await exportExplorerTraceToWorktree(
+          orchestrator?.ctx,
+          expSessionId,
+          node.worktree_abs_path,
+          { session: expSession, stage: 'REFLECT_37' },
+        )
   } catch {}
 
   const traceSection = traceExport?.ok && traceExport.indexMarkdown

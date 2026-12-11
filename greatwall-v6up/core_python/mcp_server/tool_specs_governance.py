@@ -131,6 +131,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                         "max_revise_per_family": {"type": "integer"},
                         "human_reserve_slots": {"type": "integer"},
                         "total_budget": {"type": "object"},
+                        "model_routing_policy": {"type": "object"},
                         "delivery_spec_md": {"type": "string"},
                         "shared_inputs_rel_paths": {"type": "array", "items": {"type": "string"}},
                     },

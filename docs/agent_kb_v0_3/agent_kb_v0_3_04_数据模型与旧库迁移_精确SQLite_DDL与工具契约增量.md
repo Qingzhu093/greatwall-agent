@@ -1,17 +1,17 @@
-# GreatWall Agent 全量数据模型、SQLite DDL、触发器与 42 工具契约参考手册（`v0.4.4-alpha.1`）
+# GreatWall Agent 全量数据模型、SQLite DDL、触发器与 42 工具契约参考手册（`v0.5.0`）
 
-> **适用版本**：GreatWall Agent `v0.4.4-alpha.1`（`CONTRACTS_SCHEMA_VERSION = "0.4.3"` · 42 窄工具跨层契约）  
-> **文档定位（权威施工参考）**：本文是 GreatWall Agent 数据库真相源与 MCP 工具接口的**全量权威参考手册**，涵盖 `core_python/mcp_server/db/` 与 `core_python/mcp_server/tool_registry.py` 的完整规范。阅读本文后，人类审阅者与开发协作者无需翻阅十余个源码文件，即可直接查明**全部 34 张纯净核心业务表的列级结构与状态机语义（已彻底退役对中文失效的 FTS5 虚表与 6 条同步触发器）、2 个只读视图、5 条纯业务防篡改硬约束触发器、全院 8 类标准角色 × 42 个内核窄工具的精确参数签名与行为边界，以及从历史旧库到 `v0.4.4-alpha.1` 的幂等无损热迁移规程**。
+> **适用版本**：GreatWall Agent `v0.5.0`（`CONTRACTS_SCHEMA_VERSION = "0.4.3"` · 42 窄工具跨层契约 · 零新表 Phase 0 开放科学工具生态与 ACP 会话注册表）  
+> **文档定位（权威施工参考）**：本文是 GreatWall Agent 数据库真相源与 MCP 工具接口的**全量权威参考手册**，涵盖 `core_python/mcp_server/db/` 与 `core_python/mcp_server/tool_registry.py` 的完整规范。阅读本文后，人类审阅者与开发协作者无需翻阅十余个源码文件，即可直接查明**全部 34 张纯净核心业务表的列级结构与状态机语义（已彻底退役对中文失效的 FTS5 虚表与 6 条同步触发器）、2 个只读视图、5 条纯业务防篡改硬约束触发器、零新表轻量文件契约（`phase0_ecosystem.json`、`acp_sessions.json`、`gateway_rpc_audit.jsonl`）、全院 8 类标准角色 × 42 个内核窄工具的精确参数签名与行为边界，以及从历史旧库到 `v0.5.0` 的幂等无损热迁移规程**。
 
 ---
 
 ## 目录
 
 - [第一部分：数据库全景与全部 34 张表列级结构参考](#第一部分数据库全景与全部-34-张表列级结构参考)
-- [第二部分：核心只读视图与全部 5 条触发器精确语义](#第二部分核心只读视图与全部-5-条触发器精确语义)
+- [第二部分：核心只读视图、5 条触发器与零新表轻量运行契约](#第二部分核心只读视图5-条触发器与零新表轻量运行契约)
 - [第三部分：全院 8 角色 × 42 个内核窄工具全量精确契约表](#第三部分全院-8-角色--42-个内核窄工具全量精确契约表)
-- [第四部分：存量旧库到 `v0.4.4` 幂等无损热迁移规程](#第四部分存量旧库到-v044-幂等无损热迁移规程)
-- [第五部分：代码契约单一真源与 `v0.4.4-alpha.1` 同步核查清单](#第五部分代码契约单一真源与-v044-alpha1-同步核查清单)
+- [第四部分：存量旧库到 `v0.5.0` 幂等无损热迁移规程](#第四部分存量旧库到-v050-幂等无损热迁移规程)
+- [第五部分：代码契约单一真源与 `v0.5.0` 同步核查清单](#第五部分代码契约单一真源与-v050-同步核查清单)
 
 ---
 
@@ -74,7 +74,7 @@
 
 ---
 
-## 第二部分：核心只读视图与全部 5 条触发器精确语义
+## 第二部分：核心只读视图、5 条触发器与零新表轻量运行契约
 
 ### 2.1 2 个只读视图
 1. **`v_library_mini_papers_catalog`**：从 `internal_research_ledger`（`is_active = 1`）实时投影纯净书架目录，按 `CORE` 置顶、`significance_score DESC`、`overall_score DESC`、`created_at DESC` 排序。
@@ -89,6 +89,13 @@
 | **`trg_nodes_lock_sealed_handoff`** | `lineage_nodes` | **微仓库封存锁（带精确豁免）**：节点封存（`briefing_sealed_at IS NOT NULL`）后锁死 `briefing_sealed_at / about_md / topics_json / readme_md / explorer_summary_md / headline_summary / bound_obs_ids_json / candidate_rel_path`（违者 `RAISE(ABORT, 'SEALED_HANDOFF_IMMUTABLE')`），**显式豁免 `tree_verified / verifier_receipt_md / verified_review_id`** 以支持异步回写 `[✅ Tree-Verified]` 徽章 |
 | **`trg_obs_pending_reval_require_queue`** | `observations` | **重评一致性锁**：任何观测更新为 `PENDING_REVALIDATION` 时，强制要求 `pending_revalidation_queue` 中存在对应待重评记录 |
 | **`trg_lineage_session_epoch`** | `lineage_nodes` | **纪元栅栏自动继承**：新节点插入时自动继承 `parse0_contract.epoch_id`，配合运行期校验阻断旧纪元残存会话写库 |
+
+### 2.3 零新表轻量外置运行契约（不污染 34 张核心业务表）
+
+为保持 SQLite 核心科研库表长期精干克制，开放科学插件清单、ACP 外部会话索引与动态网关审计采用**原子文件持久化**，零新增 SQLite 表：
+1. **`phase0_ecosystem.json`**（位于 `$PLUGIN_DATA/workspaces/<ws_hash>/` 或工作区配置目录，由 `control_plane/phase0_ecosystem.py` 读写）：登记立项阶段挂载的外部标准科学 `mcp_servers`（含 `stdio/http` 传输、允许暴露的工具名白名单与授权角色）及标准 `agentskills.io` `skill_packs`（`SKILL.md` 目录）；对 `library_verifier`、`library_chronicler`、`external_surveyor` 三类封闭角色实施静态物理剔除，并经 `control_plane/{save_phase0_ecosystem, load_phase0_ecosystem, get_role_ecosystem_grants}` 暴露控制面原语。
+2. **`acp_sessions.json`**（由 `runtime/trace_projection.py` 中 `AcpSessionRegistry` 原子读写）：持久化记录 `session_id → {harness, acp_session_id, role, model_id, cwd, clean_profile_dir, trace_jsonl_path, node_id}` 映射，支撑跨进程审计与诊断。
+3. **`gateway_rpc_audit.jsonl`** 与 **`acp_traces/<session_id>.jsonl`**（由 `session_mcp_gateway.py` 与 `acp_driver.py` 追加写）：分别记录每次 MCP 工具调用的会话、角色、阶段、参数摘要、耗时与报错状态，以及逐事件的 ACP 流式思考段、完整工具输出正文与上下文水位，并统一经 `export_acp_trace_to_worktree()` 投影为工作台 `.greatwall_trace/{INDEX.md, trace.md}`。
 
 ---
 
@@ -172,24 +179,24 @@
 
 ---
 
-## 第四部分：存量旧库到 `v0.4.4` 幂等无损热迁移规程
+## 第四部分：存量旧库到 `v0.5.0` 幂等无损热迁移规程
 
-`init_database_schema(conn)`（[`core_python/mcp_server/db/migrations.py`](../../greatwall-v6up/core_python/mcp_server/db/migrations.py)）启动时全自动幂等执行，支持从任意历史存量库（`v0.2.0 / v0.3.x / v0.4.0–v0.4.3`）无损升级至 **`v0.4.4-alpha.1`**：
+`init_database_schema(conn)`（[`core_python/mcp_server/db/migrations.py`](../../greatwall-v6up/core_python/mcp_server/db/migrations.py)）启动时全自动幂等执行，支持从任意历史存量库（`v0.2.0 / v0.3.x / v0.4.0–v0.4.4`）无损升级至 **`v0.5.0`**（`v0.4.4 → v0.5.0` 保持 34 张业务表结构完全向后兼容，零破坏性改表）：
 
 1. **清理历史 FTS5 遗产**：幂等卸除历史残留的 6 条 FTS5 同步触发器与 2 张对中文失效的 FTS5 虚表（`external_literature_fts`、`internal_research_fts`），瘦身为纯净 34 张业务表；
 2. **多篇专题综述无损升维**：新建 `library_surveys` 与 `topic_survey_requests`，将历史 `subproblem_archive_maps` 中的各版综述记录自动转换迁入 `library_surveys`（按 `POST_CONFERENCE_SYNTHESIS` 保留完整历史正文、引用清单与关联研讨会编号，绝不丢数据）；
 3. **开放科研工具正交列无损补齐**：为 `instruments` 幂等补增 `tool_kind`（按 `VERDICT→VERIFIER / ENV→ENV / PROBE→ANALYZER` 回填）、`adapter_type`（默认 `python_eval`）、`source_origin`（默认 `WORKS_BUILT`）、`authority_level`（默认 `RESEARCH_TOOL`）与 `env_allowlist_json`；为 `observations` 补增 `adapter_type` 与 `output_artifacts_json`；为 `parse0_contract` 补增 `benchmark_gate_instruments_json`；
-4. **研讨会状态机无损扩展（覆盖 `v0.4.4` 双场海报态与传统双大区态）**：若存量旧库 `wave_conferences` 表 `CHECK` 约束尚未包含 `SESSION1_R1_POSTERS .. PORTFOLIO_COUNCIL` 或 `PORTFOLIO_DISCUSSION` 等状态，热迁移原子重建表保留全部历史记录并放宽约束；
+4. **研讨会状态机无损扩展（覆盖双场海报态与传统双大区态）**：若存量旧库 `wave_conferences` 表 `CHECK` 约束尚未包含 `SESSION1_R1_POSTERS .. PORTFOLIO_COUNCIL` 或 `PORTFOLIO_DISCUSSION` 等状态，热迁移原子重建表保留全部历史记录并放宽约束；
 5. **零表重建增量热迁移**：通过幂等 `ALTER TABLE ADD COLUMN` 依次为 `parse0_contract` 补 `max_concurrent_workers` 与 `model_routing_json`、为 `lineage_nodes` 补 `origin_research_node_id / revision_round / revision_mode / assigned_model_json`、为 `review_queue` 补 `origin_research_node_id / salvaged_from_review_id / salvage_target_md`、为 `tree_frontier_leads` 补 `revision_mode`，自动幂等回填历史行；**0 新表、5 条触发器零破坏**；
 6. **视图、触发器与完整性强制断言**：重建 2 个只读视图与 5 条纯业务硬约束触发器，最终执行 `PRAGMA foreign_key_check` 与 `PRAGMA integrity_check` 断言 0 违例。
 
 ---
 
-## 第五部分：代码契约单一真源与 `v0.4.4-alpha.1` 同步核查清单
+## 第五部分：代码契约单一真源与 `v0.5.0` 同步核查清单
 
 > [!NOTE]
-> **`v0.4.4-alpha.1` 已落地的契约单一真源核查清单**：
-> 1. `core_python/mcp_server/db/` 净室 34 张业务表（含轻量增量列与双场无主席海报状态机约束）+ 2 视图 + 5 条业务硬触发器；
-> 2. `tool_registry.py`：`EXPECTED_TOOL_COUNT = 42`（零新增工具即可跑穿双场双纪要与三席算力制衡；`explorer` 与 `conference_chair` 同步开放会议发言/读帖并由宿主按席位精确裁剪）；
+> **`v0.5.0` 已落地的契约单一真源核查清单**：
+> 1. `core_python/mcp_server/db/` 净室 34 张业务表 + 2 视图 + 5 条业务硬触发器；外置 `phase0_ecosystem.json`、`acp_sessions.json` 与 `gateway_rpc_audit.jsonl` 保持零新表持久化；
+> 2. `tool_registry.py`：`EXPECTED_TOOL_COUNT = 42`（跨 DSH `stdio` 插件与 Per-Session 动态 HTTP/SSE MCP 网关共用同一份 Schema 真源；外部科学 MCP 工具通过网关按角色白名单动态合入开放角色工具列表、对封闭角色物理剔除）；
 > 3. 执行 `node greatwall-v6up/dsh_plugin/tools/build_contracts.mjs` 重新生成 `contracts.generated.json`；
-> 4. 运行 `test_architecture_contracts.py`、`test_v044_alpha1_dual_poster_conference.py`、`npm test`（94 项）与 `npm run doctor`（8/8）验证跨语言契约、单文件 `< 900` 行红线与插件健康状态 100% 全绿。
+> 4. 运行 `python -m unittest discover -s tests -p "test_*.py"`（覆盖 `test_architecture_contracts.py`、P1/P2/P3 全量回归、单文件 `< 900` 行红线与无环导入）、`npm test` 与 `npm run doctor` 验证 100% 全绿。

@@ -277,6 +277,25 @@ def tool_register_question_instrument(
     auth_u = str(authority_level or "RESEARCH_TOOL").strip().upper()
     if auth_u not in ALLOWED_AUTHORITY_LEVELS:
         raise FailClosedError(ERR_INVALID_INPUT, f"非法 authority_level={authority_level!r}，仅允许 {sorted(ALLOWED_AUTHORITY_LEVELS)}")
+    if auth_u == "BENCHMARK_GATE" and str(caller_role or "").strip() != "gw_chief":
+        p0_row = conn.execute(
+            "SELECT stage, initial_instruments_json FROM parse0_contract WHERE contract_id = 'active'"
+        ).fetchone()
+        if p0_row is not None and str(p0_row["stage"] or "") == "STAGE2_EVOLVE":
+            try:
+                p0_insts = json.loads(p0_row["initial_instruments_json"] or "[]")
+            except Exception:
+                p0_insts = []
+            allowed_gate_ids = {
+                str(it.get("instrument_id") or it.get("id") or "").strip()
+                for it in (p0_insts if isinstance(p0_insts, list) else [])
+                if isinstance(it, dict) and str(it.get("instrument_id") or it.get("id") or "").strip()
+            }
+            if allowed_gate_ids and iid not in allowed_gate_ids:
+                raise FailClosedError(
+                    ERR_INVALID_INPUT,
+                    f"STAGE2_EVOLVE 禁止擅自将未在 Parse 0 登记的仪器 {iid!r} 标为 BENCHMARK_GATE（允许清单: {sorted(allowed_gate_ids)}），请改用 RESEARCH_TOOL",
+                )
     env_allow_json = json.dumps([str(x).strip() for x in (env_allowlist or []) if str(x).strip()], ensure_ascii=False)
 
     eff_one_liner, eff_manual = _normalize_and_validate_manual(

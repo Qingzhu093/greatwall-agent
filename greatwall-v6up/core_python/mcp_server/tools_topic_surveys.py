@@ -35,7 +35,7 @@ from .mcp_core_helpers import (
     next_prefixed_id,
 )
 
-_MIN_SURVEY_CHARS = 10
+_MIN_SURVEY_CHARS = 80
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_\u4e00-\u9fff-]+")
 
 
@@ -246,7 +246,7 @@ def tool_publish_topic_survey(
 
     cfg = load_runtime_config()
     soft_chars = int(cfg.get("max_topic_survey_soft_chars", cfg.get("max_archive_map_soft_chars", 8000)) or 8000)
-    hard_chars = max(2000, min(32000, int(cfg.get("max_topic_survey_chars", cfg.get("max_archive_map_chars", 24000)) or 24000)))
+    hard_chars = max(2000, min(24000, int(cfg.get("max_topic_survey_chars", cfg.get("max_archive_map_chars", 24000)) or 24000)))
 
     text = str(body_md or "").strip()
     if len(text) < _MIN_SURVEY_CHARS:

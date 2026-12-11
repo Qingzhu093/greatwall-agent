@@ -94,16 +94,14 @@ def resolve_node_badge(
     if status in ("EXPLORING", "ACTIVE_REVISING"):
         claim = str(node_row["active_claim_md"] or "").strip().replace("\n", " ")[:48]
         return f"[🚧 EXPLORING: {claim}]" if claim else "[🚧 EXPLORING]"
-    headline = str(node_row["headline_summary"] or "").strip().replace("\n", " ")[:64]
-    if headline:
-        return f"[📌 {headline}]"
     de_cnt = dead_end_counts.get(nid, 0)
-    if de_cnt > 0 and str(node_row["evidence_grade"] or "NONE") != "MEASURED":
-        return f"[❌ Scoped-Failure ×{de_cnt}]"
-    if de_cnt > 0 and status == "CLOSED":
+    if de_cnt > 0 and (str(node_row["evidence_grade"] or "NONE") != "MEASURED" or status == "CLOSED"):
         return f"[❌ Scoped-Failure ×{de_cnt}]"
     if int(node_row["is_pruned"] or 0) == 1:
         return "[✂️ PRUNED]"
+    headline = str(node_row["headline_summary"] or "").strip().replace("\n", " ")[:64]
+    if headline:
+        return f"[📌 {headline}]"
     return "[📦 SEALED]"
 
 

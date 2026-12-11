@@ -292,6 +292,11 @@ export function installLiveClockObservers({
       emitOnce('HANDOFF_SEAL', pressurePct, `${sourceHook}:gentle_exit:${String(rowData.pending_handoff_reason).slice(0, 48)}`)
       return rowData
     }
+    // 85% HANDOFF_SEAL 严格高于 62% 夜科学，避免单步跨越双线时误锁进 HOLIDAY_BUFFER
+    if (trigger === 'HANDOFF_SEAL') {
+      emitOnce('HANDOFF_SEAL', pressurePct, sourceHook)
+      return rowData
+    }
     if (!isReviseSlot && unlocked && rowData.holiday_completed === false && pressurePct >= effHolidayPct) {
       if (!holidayTriggered) {
         holidayTriggered = true
@@ -299,9 +304,7 @@ export function installLiveClockObservers({
       }
       return rowData
     }
-    if (trigger === 'HANDOFF_SEAL') {
-      emitOnce('HANDOFF_SEAL', pressurePct, sourceHook)
-    } else if (trigger === 'REFLECT_37' && !isReviseSlot && !lastTriggerEmitted) {
+    if (trigger === 'REFLECT_37' && !isReviseSlot && !lastTriggerEmitted) {
       emitOnce('REFLECT_37', pressurePct, sourceHook)
     }
     return rowData

@@ -391,28 +391,20 @@ def sync_public_instruments_and_skills_to_worktree(
             }
         )
 
-    # 同步 SKILL_LEDGER.json 中的共享探针
+    # 仅同步工作区级自定义共享技能（禁止将 core_root 内部 evaluators/mcp_server 源码拷贝进探索者工作区）
     try:
         paths = resolve_storage_paths(workspace_root, create_dirs=False)
         ledger_path = paths["skills_ledger_path"]
-        if not ledger_path.is_file():
-            ledger_path = core_root / "skills" / "SKILL_LEDGER.json"
         if ledger_path.is_file():
             ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
             skills_map = ledger.get("skills") if isinstance(ledger, dict) else {}
             if isinstance(skills_map, dict):
-                for sid, sinfo in sorted(skills_map.items()):
-                    if not isinstance(sinfo, dict):
+                for _sid, sinfo in sorted(skills_map.items()):
+                    v_rel = str(sinfo.get("verified_artifact_rel_path") or "").strip() if isinstance(sinfo, dict) else ""
+                    if not v_rel or not ws.is_dir():
                         continue
-                    v_rel = str(sinfo.get("verified_artifact_rel_path") or "").strip()
-                    if not v_rel:
-                        continue
-                    src_sk: Path | None = None
-                    if ws.is_dir() and (ws / v_rel).is_file():
-                        src_sk = ws / v_rel
-                    elif (core_root / v_rel).is_file():
-                        src_sk = core_root / v_rel
-                    if src_sk is not None and src_sk.is_file() and src_sk.suffix.lower() != ".pyc" and "_hidden" not in src_sk.as_posix().lower():
+                    src_sk = ws / v_rel
+                    if src_sk.is_file() and src_sk.suffix.lower() != ".pyc" and "_hidden" not in src_sk.as_posix().lower():
                         skills_out_dir.mkdir(parents=True, exist_ok=True)
                         dst_sk = skills_out_dir / Path(v_rel).name
                         try:

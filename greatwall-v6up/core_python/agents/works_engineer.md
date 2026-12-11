@@ -56,3 +56,4 @@
 3. `upgrade_instrument_with_calibration(question_id, instrument_id, new_instrument_rel_path, calibration_suite_rel_path, usage_manual_md, purpose_one_liner="", artifact_schema=None, default_spec=None, resolved_ticket_ids=[], upgrade_summary_md="")`：校准集 100% 回归通过后升版仪器并更新手册。
 4. `recompute_stage_b_only(obs_id, question_id)`：基于已持久化的 Stage A 产物按新版仪器重评历史观测（不覆盖旧记录；若旧产物与新结构不兼容，诚实标为 `INCOMPATIBLE`）。
 5. `resolve_works_ticket(ticket_id, resolution, resolution_note, instrument_id=None, target_node_ids=[])`：显式结案工单（`RESOLVED | WONTFIX | DUPLICATE`；支持自动触发 `DISCRIMINATOR` 跨快照直测）。
+- 若 Phase 0 已登记外部标准科学 MCP 插件、标准 Skill 或轻量 CLI 工具，保持其与既有 `python_eval` 仪器并行兼容，无需重复重造已有社区科学能力。

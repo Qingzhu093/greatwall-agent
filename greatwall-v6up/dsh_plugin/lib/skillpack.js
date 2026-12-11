@@ -64,6 +64,39 @@ export function loadSkillPack(skillsDir) {
   return { skills, problems }
 }
 
+/** 兼容发现 core_python/skills/、标准 agentskills.io (.agents/skills/) 与 Phase 0 登记目录。 */
+export function discoverStandardSkillDirs(workspaceRoot, extraDirs = []) {
+  const candidates = []
+  if (workspaceRoot) {
+    candidates.push(path.join(workspaceRoot, '.agents', 'skills'))
+  }
+  for (const d of Array.isArray(extraDirs) ? extraDirs : []) {
+    const raw = String(d || '').trim()
+    if (!raw) continue
+    candidates.push(path.isAbsolute(raw) ? raw : (workspaceRoot ? path.resolve(workspaceRoot, raw) : path.resolve(raw)))
+  }
+  const seen = new Set()
+  return candidates.filter((dir) => {
+    const norm = path.normalize(dir)
+    if (seen.has(norm) || !fs.existsSync(norm)) return false
+    seen.add(norm)
+    return true
+  })
+}
+
+export function loadMultiDirSkillPacks(dirs = []) {
+  const byName = new Map()
+  const problems = []
+  for (const dir of dirs) {
+    const { skills, problems: p } = loadSkillPack(dir)
+    for (const sk of skills) {
+      if (!byName.has(sk.name)) byName.set(sk.name, { ...sk, sourceDir: dir })
+    }
+    problems.push(...p)
+  }
+  return { skills: [...byName.values()], problems }
+}
+
 export function loadSkillLedger(skillsDir) {
   const ledgerPath = path.join(skillsDir, 'SKILL_LEDGER.json')
   if (!fs.existsSync(ledgerPath)) return { schema_version: '2.2.0', skills: {} }

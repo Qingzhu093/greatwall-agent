@@ -42,7 +42,7 @@ export const HOLIDAY_UNLOCK_TOOL = 'submit_holiday_bet'
 
 export const PROCESS_MD_FORBIDDEN_RE = /(?:^|[\\/])(?:HANDOFF[^\\/]*|REVIEW[^\\/]*|SUPERVISORY[^\\/]*|LINEAGE_BRIEFING[^\\/]*|.*_(?:AUDIT|CLOSURE|HANDOFF|BRIEFING|VERDICT|REPORT))\.md$/i
 
-export const PROTECTED_TOKEN_RE = /(?:greatwall\.db(?:-wal|-shm)?|greatwall-v6up[\\/]workspaces|_hidden_calibrations|_hidden[a-z0-9_]*|eval_artifacts|blind_sandboxes|frozen_deliveries|final_delivery|GREATWALL_DATA_DIR|GREATWALL_DB_PATH|GREATWALL_PLUGIN_DATA_DIR|PLUGIN_DATA)/i
+export const PROTECTED_TOKEN_RE = /(?:greatwall\.db(?:-wal|-shm)?|_hidden_calibrations|_hidden[a-z0-9_]*|eval_artifacts|blind_sandboxes|frozen_deliveries|final_delivery|GREATWALL_DATA_DIR|GREATWALL_DB_PATH|GREATWALL_PLUGIN_DATA_DIR|PLUGIN_DATA)/i
 
 export const VERIFIER_NETWORK_CMD_RE = /(?:(?:^|[;\n|&]\s*)(?:nc|dig|iwr|irm|ftp)(?=\s+[^\s=])|\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|nslookup|ncat|telnet|ssh|scp|urllib|httpx|aiohttp|http\.client|socket\.create_connection)\b|\bimport\s+requests\b|\bfrom\s+requests\b|\brequests\.(?:get|post|put|delete|head|patch|request|Session)\b)/i
 
@@ -310,13 +310,18 @@ export function createSandboxCallEvaluator(opts) {
   if (role === 'library_verifier') autoProtected.push(worktreesCanon)
   const protectedCanons = [...new Set(autoProtected.map((d) => resolveCanonicalTarget(d)).filter(Boolean))]
 
+  const extAllowedSet = new Set(Array.isArray(opts.externalAllowedTools) ? opts.externalAllowedTools.map(String) : [])
+  const extWriteSet = new Set(Array.isArray(opts.externalWriteTools) ? opts.externalWriteTools.map(String) : [])
+  const isClosedEcosystemRole = role === 'external_surveyor' || role === 'library_verifier' || ZERO_NATIVE_ROLES.has(role)
+
   return function evaluateToolCall(exec) {
     const name = String(exec?.name || '')
     let args = exec?.arguments || {}
     const isReadonlyNow = Boolean(getReadonly())
 
-    const isWriteTool = WRITE_TOOL_NAMES.has(name) || name.includes('write') || name.includes('edit')
-    const isShellTool = SHELL_TOOL_NAMES.has(name) || typeof args?.command === 'string' || typeof args?.CommandLine === 'string'
+    const isExternalAuthorized = !isClosedEcosystemRole && extAllowedSet.has(name)
+    const isWriteTool = WRITE_TOOL_NAMES.has(name) || (!isExternalAuthorized && (name.includes('write') || name.includes('edit'))) || extWriteSet.has(name)
+    const isShellTool = SHELL_TOOL_NAMES.has(name) || (!isExternalAuthorized && (typeof args?.command === 'string' || typeof args?.CommandLine === 'string'))
 
     if (isReadonlyNow && (isWriteTool || isShellTool || READONLY_BLOCKED_MCP_TOOLS.has(name))) {
       if (opts.readonlyPhase?.() === 'HOLIDAY_BUFFER') {
@@ -336,7 +341,7 @@ export function createSandboxCallEvaluator(opts) {
       return `SANDBOX_VIOLATION: ${HOLIDAY_UNLOCK_TOOL} 仅在 62% 夜科学漫游回合（HOLIDAY_52）开放，当前阶段不可提前调用。`
     }
 
-    if (ALL_MCP_TOOLS.has(name) || name.startsWith('greatwall_')) {
+    if (ALL_MCP_TOOLS.has(name) || name.startsWith('greatwall_') || isExternalAuthorized) {
       return undefined
     }
 

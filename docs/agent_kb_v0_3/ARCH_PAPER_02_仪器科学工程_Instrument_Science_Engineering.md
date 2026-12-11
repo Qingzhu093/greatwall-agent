@@ -1,21 +1,21 @@
 # GreatWall Agent 仪器科学工程架构与运行机制详述白皮书（Instrument Science Engineering）
 
-> **适用版本**：GreatWall Agent `v0.4.4-alpha.1`  
-> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，系统拆解 GreatWall Agent 的**仪器科学工程（Instrument Science Engineering，亦称“科研仪器科 / 工造司”）**。阅读本文后，你可以完整复述：为什么科研工具系统绝不能被写死成单一学科的 Python 竞赛评分机、面向开放社区科学插件的**三层正交科研工具架构**如何运转、四类执行适配器如何无痛承接 Python 脚本 / Lean 4 / C++ / 化学与生物计算 CLI / 外部科学 MCP 插件与共享代码库、为什么必须将“工具能力类型”与“题面官方验收权威（`BENCHMARK_GATE`）”彻底解耦、观测记录本与观测瞬间代码快照如何保障可复现性，以及仪器科如何专注跨波次复用的通用科研基建。  
-> **阅读说明**：本文以 **`v0.4.4` 开放科研工具与插件完整设计规范**为主线撰写，并在第 8 章列出源码模块锚点与当前对齐清单。
+> **适用版本**：GreatWall Agent `v0.5.0`  
+> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，系统拆解 GreatWall Agent 的**仪器科学工程（Instrument Science Engineering，亦称“科研仪器科 / 工造司”）**。阅读本文后，你可以完整复述：为什么科研工具系统既绝不能被写死成单一学科的 Python 竞赛评分机、也绝不能因堆砌复杂官僚分类门禁而令复杂度爆炸；**Phase 0 极简开放科学工具生态（`phase0_ecosystem.json` + 外部标准科学 MCP / 随仓只读 `SymPy` 插件 + `agentskills.io` `SKILL.md` + `cli_runner` 通用命令行适配器）**如何以零新增数据库表实现即插即用与开放/封闭角色物理隔离；为什么必须将“科研工具用途”与“题面官方验收门槛（`BENCHMARK_GATE`）”彻底解耦；观测记录本、Win32 防蓝屏硬护栏与观测瞬间代码快照如何保障可复现性，以及仪器科如何克制聚焦跨波次复用的通用科研基建。  
+> **阅读说明**：本文以 **`v0.5.0` 极简开放科研工具与插件完整设计规范**为主线撰写，并在第 8 章列出源码模块锚点与当前对齐清单。
 
 ---
 
 ## 目录
 
 - [第 1 章：仪器科学工程的使命与跨学科开放难题](#第-1-章仪器科学工程的使命与跨学科开放难题)
-- [第 2 章：面向开放社区插件的三层正交科研工具架构](#第-2-章面向开放社区插件的三层正交科研工具架构)
+- [第 2 章：Phase 0 极简开放科学工具生态与多形态执行适配器](#第-2-章phase-0-极简开放科学工具生态与多形态执行适配器)
 - [第 3 章：《工具使用手册》强制交付、统一目录与分级健康自检](#第-3-章工具使用手册强制交付统一目录与分级健康自检)
 - [第 4 章：不可变实验记录本（`observations`）、三档调用与观测瞬间快照](#第-4-章不可变实验记录本observations三档调用与观测瞬间快照)
 - [第 5 章：纯粹科学边界、版本域隔离与 Stage B 诚实重评](#第-5-章纯粹科学边界版本域隔离与-stage-b-诚实重评)
 - [第 6 章：仪器科职责边界与历史兼容的冻结快照直测引擎（`DISCRIMINATOR`）](#第-6-章仪器科职责边界与历史兼容的冻结快照直测引擎discriminator)
 - [第 7 章：防洪报修队列、工具维护治理与自动熔断机制](#第-7-章防洪报修队列工具维护治理与自动熔断机制)
-- [第 8 章：源码模块映射与 `v0.4.4` 代码对齐清单](#第-8-章源码模块映射与-v044-代码对齐清单)
+- [第 8 章：源码模块映射与 `v0.5.0` 代码对齐清单](#第-8-章源码模块映射与-v050-代码对齐清单)
 
 ---
 
@@ -36,27 +36,30 @@
 
 ---
 
-## 第 2 章：面向开放社区插件的三层正交科研工具架构
+## 第 2 章：Phase 0 极简开放科学工具生态与多形态执行适配器
 
-GreatWall `v0.4.3` 建立一套面向跨学科通用科研与开放社区插件生态的**三层正交架构**：
+在仪器科学的设计上，长城刻意拒绝“给工具再造一整套重型官僚审批流和繁杂分类门禁”的工程过度设计，而是采用钱学森《工程控制论》推崇的高性价比简洁方案：**以零新增 SQLite 表的 Phase 0 开放生态声明（`phase0_ecosystem.json`）承接一切外部标准 MCP、标准 `agentskills.io` 技能包与通用 `cli_runner`，同时保留轻量的 `instruments` 观测注册表与不可变实验记录本。**
 
 ```mermaid
 flowchart TB
-    subgraph L1["第 1 层：统一科研工具与插件注册表 (instruments) + 四类执行适配器"]
-        A1["python_eval 适配器<br/>Python 验证器/数值仿真<br/>(兼容 run/evaluate 与文件直传)"]
-        A2["cli_runner 适配器<br/>通用命令行与多文件工程<br/>(Lean 4 / C++ / Rust / Conda / uv / Docker)"]
-        A3["mcp_plugin 适配器<br/>开放社区科学 MCP 插件<br/>(化学 / 生信 / 结构生物 / 数据库 / 云仿真)"]
-        A4["toolkit_lib 适配器<br/>共享只读领域代码库<br/>(统一收编原 SKILL_LEDGER)"]
+    subgraph P0["入口 A：Phase 0 极简开放科学工具生态（零新表 phase0_ecosystem.json）"]
+        MCP["外部标准科学 MCP 服务器 (stdio / http)<br/>示例：随仓内置只读 SymPy 符号代数插件<br/>(sympy_calculus / solve / linear_algebra / simplify)"]
+        SK["标准技能包 (agentskills.io SKILL.md)<br/>领域研究方法论与操作规程按需挂载"]
+        GATE["Per-Session 网关与 DSH 桥接按角色白名单分发<br/>• 开放角色 (explorer / companion / works) 白名单即插即用<br/>• 封闭角色 (library_verifier / chronicler / external_surveyor) 物理剔除"]
+        MCP & SK --> GATE
     end
 
-    subgraph L2["第 2 层：四维正交元数据（彻底摘离工具类型与验收权威）"]
-        M1["tool_kind (功能形态)<br/>ENV | ANALYZER | VERIFIER | TOOLKIT"]
-        M2["adapter_type (执行载体)<br/>python_eval | cli_runner | mcp_plugin | toolkit_lib"]
-        M3["source_origin (来源归属)<br/>WORKS_BUILT | COMMUNITY_PLUGIN | HUMAN_PROVIDED"]
-        M4["authority_level (验收权威 · 默认 RESEARCH_TOOL)<br/>RESEARCH_TOOL (95% 自由使用)<br/>BENCHMARK_GATE (仅 Parse 0 显式指定)"]
+    subgraph L1["入口 B：院内仪器注册表 (instruments) + 可插拔执行适配器"]
+        A1["python_eval 适配器<br/>Python 验证器/数值仿真<br/>(isolated_runner.py + Win32 3GB/4GB 护栏)"]
+        A2["cli_runner 适配器<br/>通用命令行与多文件工程<br/>(evaluators/cli_runner.py · Lean 4 / C++ / Rust / Conda)"]
+        A3["toolkit_lib / mcp_plugin 兼容适配<br/>共享只读领域代码库与可观测外部插件"]
     end
 
-    subgraph L3["第 3 层：不可变实验记录本 (observations) × 隔离归因 × 跨代可比性"]
+    subgraph L2["核心解耦底线（克制不官僚）"]
+        M4["工具用途与官方验收权威彻底解耦<br/>• 默认 RESEARCH_TOOL：自由引入、自由调用、永不卡论文<br/>• 显式 BENCHMARK_GATE：仅当 Parse 0 明确指定方为官方验收尺"]
+    end
+
+    subgraph L3["不可变实验记录本 (observations) × 四态隔离归因 × 跨代可比性"]
         O1["ArtifactRef 泛化输入<br/>单文件 / 工程目录 / JSON / 外部 ID"]
         O2["结构化输出 + 产物附件<br/>summary + metrics + output_artifacts + 可选 verdict"]
         O3["四态物理归因<br/>OK | CANDIDATE_ERROR | INSTRUMENT_ERROR | INFRA_ERROR"]
@@ -65,33 +68,31 @@ flowchart TB
     L1 --> L2 --> L3
 ```
 
-### 2.1 第 1 层：统一工具注册表 × 四类可插拔执行适配器（Adapter）
+### 2.1 Phase 0 极简开放生态：外部标准 MCP 与 `agentskills.io` `SKILL.md` 即插即用
 
-任何科研工具——无论是 `works_engineer` 为本题从零编写的仪器、人类开题提供的基准环境，还是未来从开放社区直接安装的科学插件——都通过**同一套轻量 Manifest（编号、版本指纹、用途摘要、结构化《工具使用手册》、运行环境声明与自检方案）**注册进系统，按真实运行形态挂载对应适配器：
+在立项阶段（Phase 0），人类或 `gw_chief` 只需通过控制面原语 `control_plane/save_phase0_ecosystem` 维护一份轻量的 `phase0_ecosystem.json`（由 [`control_plane/phase0_ecosystem.py`](../../greatwall-v6up/core_python/mcp_server/control_plane/phase0_ecosystem.py) 与 [`control_plane/external_mcp_client.py`](../../greatwall-v6up/core_python/mcp_server/control_plane/external_mcp_client.py) 驱动），即可零改码把开放社区的科研工具接进长城：
+
+1. **标准外部科学 MCP 服务器（`mcp_servers`）**：
+   - 支持标准 `stdio` 与 `http` 两类 MCP 传输，启动子进程时严格过滤敏感宿主环境变量并校验路径安全；
+   - **随仓参考样板（[`core_python/plugins/sympy_mcp_server.py`](../../greatwall-v6up/core_python/plugins/sympy_mcp_server.py) 与 [`SKILL.md`](../../greatwall-v6up/core_python/plugins/sympy_skill/sympy-symbolic-math/SKILL.md)）**：内置一套零外部复杂配置的只读符号数学 MCP 服务器与对应 `SKILL.md`，提供 `sympy_calculus`（求导/积分/极限/泰勒展开）、`sympy_solve`（代数/超越方程组求解）、`sympy_linear_algebra`（行列式/求逆/秩/特征值/RREF）与 `sympy_simplify`（化简/因式分解/配方法验证）四个工具，已通过 OpenCode ACP 真机 15/15 零错调用验证；
+   - **角色级安全分发与封闭角色物理剔除**：网关（`session_mcp_gateway.py`）自动将已授权的外部 MCP 工具并入开放角色（`explorer`、`lineage_companion`、`works_engineer`）的 `tools/list` 并同时投影到 `get_library_overview` 抬头名录；而对负责独立学术裁决、全馆测绘与外部检索的三类封闭角色（`library_verifier`、`library_chronicler`、`external_surveyor`），`get_role_ecosystem_grants()` 强制返回 `blocked=True, allowed_mcp_tools=[]`，在网关层做物理剔除，绝不污染盲审中立性。
+2. **标准技能包（`skill_packs` · 兼容 `agentskills.io` `SKILL.md`）**：
+   - 支持直接挂入包含 `SKILL.md` 的开源社区科学技能目录（同时向 DSH `skillpack.js` 与无头 ACP 角色透传已授权技能摘要），无需为不同 Harness 重复造私有插件。
+
+### 2.2 院内仪器执行适配器与权威解耦（保持兼容、拒绝官僚化）
+
+对于需要纳入 `[Obs-###]` 不可变实验记录本与冻结代码快照的院内测试/验证脚本与命令行工具，系统继续提供精简稳定的执行适配器（对应表 `instruments` 保留原有 `tool_kind / adapter_type / source_origin / authority_level` 兼容字段，但不对其层层叠床架屋加行政门禁）：
 
 | Adapter 类型 | 适用学科与典型场景 | 输入载体（`ArtifactRef`） | 输出与观测留痕 |
 | :--- | :--- | :--- | :--- |
-| **`python_eval`** | 数学建模、算法基准、Python 数值与符号验证器（100% 兼容既有脚本） | Python 模块（`run(public_input)` 或自定义入口）、单文件或 JSON | 标准四态字典 + 指标字典 + 可选附件路径；支持 Stage A 持久化与 Stage B 重评 |
-| **`cli_runner`** | **Lean 4 (`lake build`)、Coq、C++/Rust/Julia 求解器、OpenFOAM、RDKit/PyMOL/OpenMM CLI、独立 Conda/uv 虚拟环境、容器** | **任意文件或完整工程目录路径** + 可选参数 JSON（绝不强把二进制或大目录转成 JSON 字符串！） | 进程退出码 + 结构化结果摘要 + **任意产出文件/图表/证明日志目录**，支持按插件 Manifest 声明受控环境变量白名单（如 `CONDA`、`VIRTUAL_ENV`、`LEAN_PATH`、`CUDA_VISIBLE_DEVICES`） |
-| **`mcp_plugin`** | **面向开放社区直接接入的外部科学 MCP 插件**（如 PubChem/ChEMBL、AlphaFold/Foldseek、基因组数据库、物理仿真云服务等） | 外部工具 JSON 参数或实体标识符（如 UniProt ID / SMILES / DOI） | 探索者按统一手册调用受控外部工具，内核自动将「调用入参 + 插件版本 + 返回摘要与下载产物路径」固化为可复现的 `[Obs-###]` 收据 |
-| **`toolkit_lib`** | 跨树共享的可导入领域计算库与公共脚手架（**将原先割裂的 `SKILL_LEDGER` 正式收编进统一工具体系**） | 由探索者在工作树中直接 `import` 或命令行调用 | 以只读目录同步/挂载至工作树，带版本指针、API 手册、最小自检与复用溯源 |
+| **`python_eval`** | 数学建模、算法基准、Python 数值与符号验证器（100% 兼容既有脚本，内置 Win32 3GB/4GB 内存护栏） | Python 模块（`run(public_input)` 或自定义入口）、单文件或 JSON | 标准四态字典 + 指标字典 + 可选附件路径；支持 Stage A 持久化与 Stage B 重评 |
+| **`cli_runner`** | **真实落地（`evaluators/cli_runner.py`）**：Lean 4 (`lake build`)、Coq、C++/Rust/Julia 求解器、OpenFOAM、RDKit/PyMOL CLI、独立 Conda/uv 虚拟环境 | **任意文件或完整工程目录路径** + 可选参数 JSON（绝不强把二进制或大目录转成 JSON 字符串） | 进程退出码 + 结构化结果摘要 + **任意产出文件/图表/证明日志目录**，支持受控环境变量白名单与超时/内存防蓝屏护栏 |
+| **`mcp_plugin`** | 需写入 `[Obs-###]` 观测本的外部科学 MCP 插件（常规自由交互型外部 MCP 优先直接走 Phase 0 生态零摩擦接入） | 外部工具 JSON 参数或实体标识符（如 UniProt ID / SMILES / DOI） | 固化「调用入参 + 插件版本 + 返回摘要与下载产物路径」为可复现的 `[Obs-###]` 收据 |
+| **`toolkit_lib`** | 跨树共享的可导入领域计算库与公共脚手架（统一收编原 `SKILL_LEDGER`） | 由探索者在工作树中直接 `import` 或命令行调用 | 以只读目录同步/挂载至工作树，带版本指针、API 手册与最小自检 |
 
-### 2.2 第 2 层：四维正交属性——彻底解耦「工具能力」与「验收权威」
-
-每件工具在 `instruments` 注册表中携带四个彼此独立、绝不互相劫持的正交维度：
-
-1. **`tool_kind`（客观科学功能）**：
-   - **`ENV`**：可控实验/仿真环境（给定方案或参数，产生客观现象与实验数据）；
-   - **`ANALYZER`**：机理诊断、统计分析、可视化、反例搜索与**跨分支对比判别探针**（不强迫输出 PASS/FAIL）；
-   - **`VERIFIER`**：自动化或形式化检验器（如 Lean 4 编译器校验、约束满足验证器、基准测试器，可输出 `PASS / FAIL / UNDECIDED`）；
-   - **`TOOLKIT`**：公共可复用领域代码库、数据接口或社区工具封装。
-2. **`adapter_type`（执行载体）**：`python_eval | cli_runner | mcp_plugin | toolkit_lib`。
-3. **`source_origin`（来源归属）**：`WORKS_BUILT`（仪器科自造或定制维护）、`COMMUNITY_PLUGIN`（外部/社区科学插件接入）、`HUMAN_PROVIDED`（人类开题提供）。
-4. **`authority_level`（验收权威，核心解耦开关！）**：
-   - **`RESEARCH_TOOL`（默认值，覆盖 95% 以上工具）**：所有日常自造仪器、跨分支判别器、分析探针、公共代码库以及社区科学插件默认均属此层级——它们**自由建造、自由引入、自由调用，绝不会因为注册进库就莫名其妙变成卡死全院论文的行政门槛**！
-   - **`BENCHMARK_GATE`（显式官方验收尺，默认无！）**：**唯有当人类首席科学家在 `Parse 0` 契约中显式指定“本题存在必须通过的官方验收标准工具”时，才对该指定工具授予 `BENCHMARK_GATE` 权威**。
-     - 对于带有官方仿真验收或基准榜单的工程/竞赛课题：人类在 `Parse 0` 挂接对应的 `BENCHMARK_GATE`，审稿合流 `FULL_GOAL` 时由内核核对是否具备该门禁工具的有效正式观测；
-     - 对于开放式纯数学猜想、理论物理推导、新材料/生信机理探索课题：**本题不设机械的 `BENCHMARK_GATE`**，任何论文是否达成 `FULL_GOAL`，由 Stage 2 盲审红队结合 `question_goal_md` 原始目标与严格证明/可复现实验证据做真正的科学实质裁决！
+**最核心的一条解耦底线（`authority_level`）**：
+- **默认 `RESEARCH_TOOL`（覆盖 95% 以上工具与全部 Phase 0 社区插件）**：所有日常自造仪器、分析探针、公共代码库以及外部科学插件默认均属自由科研工具——**自由引入、自由调用，绝不会因为注册进库就变成卡死全院论文的行政红线**；
+- **显式 `BENCHMARK_GATE`（默认无）**：唯有当人类首席科学家在 `Parse 0` 契约中显式指定“本题存在必须通过的官方验收标准工具”时，才授予该工具 `BENCHMARK_GATE` 权威。纯数学证明或开放机理课题允许 0 验收门禁顺畅开局，论文是否真正达成 `FULL_GOAL` 始终由颠倒双盲审红队结合 `question_goal_md` 原始目标与严格实证证据作实质裁决。
 
 ### 2.3 四态物理归因协议
 
@@ -184,7 +185,7 @@ sequenceDiagram
 
 ## 第 6 章：仪器科职责边界与历史兼容的冻结快照直测引擎（`DISCRIMINATOR`）
 
-在 `v0.4.4` 的默认宏治理体系（双场无主席海报学术会 × 三席独立旁观算力制衡局）中，**仪器科（`works_engineer`）回归其纯粹的科研基础设施本职——建造与维护跨波次复用的通用实验环境、高性能分析工具、共享代码库与开放社区插件，修补环境故障与封堵评测漏洞**。会议不再向仪器科派发拖慢节奏的一次性单轮判别短单，避免打断仪器科的通用基建节奏；凡涉及假说与机制分歧，直接在后续波次的学派探索与对照实验中自然推进。
+在 `v0.5.0` 的默认宏治理体系（双场无主席海报学术会 × 三席独立旁观算力制衡局）中，**仪器科（`works_engineer`）回归其纯粹的科研基础设施本职——建造与维护跨波次复用的通用实验环境、高性能分析工具、共享代码库与开放社区插件，修补环境故障与封堵评测漏洞**。会议不再向仪器科派发拖慢节奏的一次性单轮判别短单，避免打断仪器科的通用基建节奏；凡涉及假说与机制分歧，直接在后续波次的学派探索与对照实验中自然推进。
 
 同时，底层内核仍向后兼容保留了冻结快照直测引擎（`works_discriminator_eval.py`），当人类总控或传统单主席模式显式派发 `DISCRIMINATOR` 对比任务时，仍遵循以下无污染机制：
 
@@ -216,25 +217,23 @@ flowchart LR
 
 ---
 
-## 第 8 章：源码模块映射与 `v0.4.4` 代码对齐清单
+## 第 8 章：源码模块映射与 `v0.5.0` 代码对齐清单
 
 ### 8.1 仪器科学工程核心源码锚点
 
 | 职责域 | 精确源码文件 | 核心入口 / 关键对象 |
 | :--- | :--- | :--- |
-| **工具契约与多适配器执行引擎** | `core_python/evaluators/base_instrument.py`<br>`core_python/evaluators/isolated_runner.py`<br>`core_python/evaluators/calibration_runner.py` | 协议校验、四态归因、四元复合缓存、冻结代码快照与健康自检/回归运行器 |
+| **Phase 0 极简开放生态与外部 MCP 客户端** | `core_python/mcp_server/control_plane/phase0_ecosystem.py`<br>`core_python/mcp_server/control_plane/external_mcp_client.py`<br>`core_python/plugins/sympy_mcp_server.py`<br>`core_python/plugins/sympy_skill/sympy-symbolic-math/SKILL.md` | `save_phase0_ecosystem`、`load_phase0_ecosystem`、`get_role_ecosystem_grants`（封闭角色物理剔除）、`render_ecosystem_catalog_lines`、`ExternalMcpClientManager`、随仓只读 `SymPy` MCP 样板 |
+| **工具契约与多适配器执行引擎** | `core_python/evaluators/base_instrument.py`<br>`core_python/evaluators/isolated_runner.py`<br>`core_python/evaluators/cli_runner.py`<br>`core_python/evaluators/win32_job_guard.py`<br>`core_python/evaluators/calibration_runner.py` | 协议校验、四态归因、四元复合缓存、通用多文件 `cli_runner`、Windows Win32 `Job Object` 3GB/4GB 内存护栏与零孤儿清树、冻结代码快照与健康自检运行器 |
 | **工单提交与科学边界拦截** | `core_python/mcp_server/control_plane/lifecycle_ops.py` | `submit_works_ticket`、`_NON_SCIENTIFIC_TICKET_RE`、防洪流控 |
 | **仪器注册、自检升版与结案** | `core_python/mcp_server/tools_works.py`<br>`core_python/mcp_server/works_revalidation.py` | `get_works_engineering_queue`、`register_question_instrument`、`upgrade_instrument_with_calibration`、`recompute_stage_b_only`、`resolve_works_ticket` |
 | **判别器冻结快照直测引擎** | `core_python/mcp_server/works_discriminator_eval.py` | 对 `target_node_ids` 冻结快照隔离对拍并生成结构化对比报告 |
 | **工具契约与角色宪章** | `core_python/mcp_server/tool_specs_governance.py`<br>`core_python/agents/works_engineer.md` | 5 个仪器科窄工具 Schema 与科研软件工程师（RSE）宪章 |
 
-### 8.2 现行代码基线与 `v0.4.4` 对齐清单
+### 8.2 现行代码基线与 `v0.5.0` 对齐清单
 
 > [!NOTE]
-> **`v0.4.3-alpha.7` 落地状态与延后项清晰标注**：
-> 1. **已完成与 `alpha.7` 对齐**：
->    - 彻底拔除 `tools_verifier_merge.py` 中对任意 `VERDICT/ENV` 硬拦截 `FULL_GOAL` 的隐性过拟合，改为仅当 `authority_level == 'BENCHMARK_GATE'` 时生效；
->    - `instruments` 表已幂等补齐四维正交列（`tool_kind / adapter_type / source_origin / authority_level / env_allowlist_json`），默认 `RESEARCH_TOOL`；`observations` 补齐 `adapter_type / output_artifacts_json`；`parse0_contract` 补齐 `benchmark_gate_instruments_json`；
->    - **`alpha.6–alpha.7` 硬件防蓝屏、反引力阱与最小止血**：`isolated_runner.py` 内置 Windows 原生 Win32 `Job Object` 内存/进程树硬隔离并固定 `OMP/OPENBLAS/MKL_NUM_THREADS=2`；取消 `tools/shared_probes/` 双份冗余拷贝统一收口单一只读 `inputs/instruments/`（同卷硬链接省磁盘）；允许 `upgrade_instrument_with_calibration` 对历史 `is_active = 0` 停用仪器直接升版重激活。
-> 2. **刻意延后按需实现（工具与开放科研插件生态大重构留待 `v0.5.0`）**：
->    - `isolated_runner.py` 当前维持稳定可靠的 `python_eval` 隔离执行引擎；`cli_runner`（Lean 4 / C++ / Conda / Docker 多文件命令行适配器）与 `mcp_plugin`（外部社区科学 MCP 插件观测留痕运行时桥接）已在架构与数据模型中预留标准扩展槽，留待后续大版本演进。
+> **现行 `v0.5.0` 完整对齐状态**：
+> 1. **Phase 0 极简开放生态全面落地**：零新增 SQLite 表，通过 `phase0_ecosystem.json` + `ExternalMcpClientManager` + `session_mcp_gateway.py` 实现标准外部科学 MCP 与 `agentskills.io` `SKILL.md` 即插即用，随仓提供只读 `SymPy` 符号代数 MCP 插件并在 OpenCode ACP 真机实测达成 15/15 零错调用，同时对 `library_verifier` / `library_chronicler` / `external_surveyor` 实施物理剔除；
+> 2. **通用多文件命令行适配器真实落地**：`core_python/evaluators/cli_runner.py` 正式上线，与 `isolated_runner.py` 共同受 Windows Win32 `Job Object`（默认 3GB/4GB 内存护栏 + 退出 `TerminateJobObject` 清树）保护；
+> 3. **兼容与克制底线保持完好**：`instruments` 表原有兼容列、权威解耦（仅 `Parse 0` 显式指定为 `BENCHMARK_GATE`）、四态防错归因、停用历史仪器升版重激活与 Stage B 诚实重评全部无损保留，拒绝任何无谓的官僚分类门禁膨胀。

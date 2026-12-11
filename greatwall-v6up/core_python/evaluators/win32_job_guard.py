@@ -32,8 +32,9 @@ def win32_job_guard(
     *,
     process_memory_mb: int | None = None,
     job_memory_mb: int | None = None,
+    enforce_memory_limit: bool = True,
 ) -> Iterator[bool]:
-    """在 Windows 下将指定 PID 绑定至受限 Win32 Job Object，退出上下文时关闭句柄自动清树。"""
+    """在 Windows 下将指定 PID 绑定至受限 Win32 Job Object，退出上下文时原子终止并清理整棵进程树。"""
     if os.name != "nt" or int(pid or 0) <= 0:
         yield False
         return
@@ -95,6 +96,8 @@ def win32_job_guard(
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateJobObject.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
 
@@ -106,13 +109,12 @@ def win32_job_guard(
         h_job = kernel32.CreateJobObjectW(None, None)
         if h_job:
             info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            info.BasicLimitInformation.LimitFlags = (
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_PROCESS_MEMORY
-                | JOB_OBJECT_LIMIT_JOB_MEMORY
-            )
-            info.ProcessMemoryLimit = proc_mb * 1024 * 1024
-            info.JobMemoryLimit = job_mb * 1024 * 1024
+            flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if enforce_memory_limit:
+                flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY
+                info.ProcessMemoryLimit = proc_mb * 1024 * 1024
+                info.JobMemoryLimit = job_mb * 1024 * 1024
+            info.BasicLimitInformation.LimitFlags = flags
             ok_set = kernel32.SetInformationJobObject(
                 h_job,
                 JobObjectExtendedLimitInformation,
@@ -140,6 +142,11 @@ def win32_job_guard(
         yield attached
     finally:
         if h_job and kernel32 is not None:
+            try:
+                if attached:
+                    kernel32.TerminateJobObject(h_job, 1)
+            except Exception:
+                pass
             try:
                 kernel32.CloseHandle(h_job)
             except Exception:

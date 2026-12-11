@@ -192,6 +192,9 @@ def dispatch_control_call(
                 max_active_branches_by_question=p.get("max_active_branches_by_question"),
                 model_routing_policy=p.get("model_routing_policy") if isinstance(p.get("model_routing_policy"), dict) else (p.get("model_routing") if isinstance(p.get("model_routing"), dict) else None),
             )
+            if isinstance(p.get("phase0_ecosystem"), dict) and eff_ws:
+                from .control_plane.phase0_ecosystem import save_phase0_ecosystem
+                res["phase0_ecosystem"] = save_phase0_ecosystem(eff_ws, p["phase0_ecosystem"])
             return {"ok": True, "data": res}
 
         if method.startswith("control_plane/operator_"):
@@ -523,6 +526,56 @@ def dispatch_control_call(
                     binding=p.get("binding") if isinstance(p.get("binding"), dict) else {},
                 ),
             }
+
+        if method == "control_plane/get_phase0_ecosystem":
+            from .control_plane.phase0_ecosystem import load_phase0_ecosystem
+            return {"ok": True, "data": load_phase0_ecosystem(eff_ws)}
+
+        if method == "control_plane/set_phase0_ecosystem":
+            from .control_plane.phase0_ecosystem import save_phase0_ecosystem
+            spec = p.get("ecosystem") if isinstance(p.get("ecosystem"), dict) else p
+            return {"ok": True, "data": save_phase0_ecosystem(eff_ws, spec)}
+
+        if method == "control_plane/get_role_ecosystem_grants":
+            from .control_plane.phase0_ecosystem import get_role_ecosystem_grants
+            return {"ok": True, "data": get_role_ecosystem_grants(eff_ws, str(p.get("role") or ""))}
+
+        if method == "control_plane/call_external_mcp_tool":
+            from .control_plane.external_mcp_client import StdioMcpClient
+            from .control_plane.phase0_ecosystem import get_role_ecosystem_grants
+
+            role_s = str(p.get("caller_role") or p.get("role") or "").strip()
+            tool_name = str(p.get("tool_name") or p.get("name") or "").strip()
+            is_ro = bool(p.get("readonly", False))
+            grants = get_role_ecosystem_grants(eff_ws, role_s)
+            if grants["blocked"] or tool_name not in grants["allowed_mcp_tools"]:
+                raise FailClosedError(ERR_LOCKED, f"角色 {role_s!r} 无权调用外部 MCP 工具 {tool_name!r}")
+            if is_ro and tool_name in grants["write_mcp_tools"]:
+                raise FailClosedError(ERR_LOCKED, f"只读相位禁止调用可写外部 MCP 工具 {tool_name!r}")
+            target_srv = next(
+                (s for s in grants["mcp_servers"] if tool_name in s["readonly_tools"] or tool_name in s["write_tools"]),
+                None,
+            )
+            if target_srv is None or target_srv.get("transport") != "stdio":
+                raise FailClosedError(ERR_INVALID_INPUT, f"未找到可调用的 stdio MCP Server 承载工具 {tool_name!r}")
+            with StdioMcpClient(
+                target_srv["command"],
+                args=target_srv.get("args"),
+                cwd=target_srv.get("cwd") or eff_ws or None,
+                env=target_srv.get("env"),
+                timeout_sec=float(target_srv.get("timeout_sec") or 60),
+            ) as client:
+                call_res = client.call_tool(tool_name, p.get("arguments") if isinstance(p.get("arguments"), dict) else {})
+            with rw_immediate_tx(conn):
+                record_fact_edge(
+                    conn,
+                    source_id=str(p.get("node_id") or p.get("session_id") or role_s or "host"),
+                    target_id=f"ext_mcp:{target_srv['id']}:{tool_name}",
+                    edge_type="USED_TOOL",
+                    session_id=str(p.get("session_id") or ""),
+                    metadata={"role": role_s, "server_id": target_srv["id"], "tool_name": tool_name},
+                )
+            return {"ok": True, "data": {"server_id": target_srv["id"], "tool_name": tool_name, "result": call_res}}
 
         if method == "control_plane/fact_edge":
             with rw_immediate_tx(conn):

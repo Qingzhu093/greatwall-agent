@@ -1,21 +1,21 @@
 # GreatWall Agent 设施工程架构与运行机制详述白皮书（Infrastructure Engineering）
 
-> **适用版本**：GreatWall Agent `v0.4.4-alpha.1`  
-> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，用清晰、平实的自然语言完整阐述 GreatWall Agent 的**设施工程（Infrastructure Engineering）**。无论你是审阅顶层设计的人类首席科学家（PI），还是需要定位模块开展施工的工程协作者，阅读本文后都能完整复述：整座系统如何做到跨进程并发不撕裂、如何将“宿主物理门禁”与“插件业务门禁”彻底划清界限并统一收口、如何用三通道算力调度把“总预备队槽位”与“退修短槽”解耦、如何通过双向物理沙箱与零污染会话只读 Fork 守住科研防伪红线、如何用温和退场与崩溃恢复保证长跑零丢活，以及如何借由常驻总控 `gw_chief` 与只读指挥舱实现低噪音的人机协同。  
-> **阅读说明**：本文以 **`v0.4.4-alpha.1` 完整系统设计规范**为主线撰写，所有文件名、表名、配置项与工具签名均经源码核对，并在第 8 章列出源码模块锚点与当前对齐清单。
+> **适用版本**：GreatWall Agent `v0.5.0`  
+> **文档定位（零前提可读原则）**：本文假设读者**没有任何过往对话上下文**，用清晰、平实的自然语言完整阐述 GreatWall Agent 的**设施工程（Infrastructure Engineering）**。无论你是审阅顶层设计的人类首席科学家（PI），还是需要定位模块开展施工的工程协作者，阅读本文后都能完整复述：整座系统如何以宿主无关的 Python 单写者内核支撑**双模运行（DSH 原生插件 × 无头 Per-Session 动态 HTTP/SSE MCP 网关与四家去污 ACP v2/v1 驱动）**、如何做到跨进程并发不撕裂与流式长考不误杀、如何将“宿主物理门禁”与“插件业务门禁”彻底划清界限并统一收口、如何用三通道算力调度把“总预备队槽位”与“退修短槽”解耦、如何通过双向物理沙箱、ACP 权限回调轻沙箱与零污染会话只读 Fork 守住科研防伪红线、如何用温和退场与崩溃恢复保证长跑零丢活，以及如何借由常驻总控 `gw_chief` 与只读指挥舱实现低噪音的人机协同。  
+> **阅读说明**：本文以 **`v0.5.0` 完整系统设计规范**为主线撰写，所有文件名、表名、配置项与工具签名均经源码核对，并在第 8 章列出源码模块锚点与当前对齐清单。
 
 ---
 
 ## 目录
 
 - [第 1 章：设施工程的使命与设计公理](#第-1-章设施工程的使命与设计公理)
-- [第 2 章：双层物理分离架构、进程级并发与单写者真相源](#第-2-章双层物理分离架构进程级并发与单写者真相源)
+- [第 2 章：双模物理分离架构、多 Harness ACP 底座与单写者真相源](#第-2-章双模物理分离架构多-harness-acp-底座与单写者真相源)
 - [第 3 章：跨层契约单一真源、双层门禁哲学与统一配置体系](#第-3-章跨层契约单一真源双层门禁哲学与统一配置体系)
 - [第 4 章：会话生命周期、纪元栅栏与温和退场机制](#第-4-章会话生命周期纪元栅栏与温和退场机制)
 - [第 5 章：物理隔离存储与双向目录沙箱守卫](#第-5-章物理隔离存储与双向目录沙箱守卫)
 - [第 6 章：事务后 Outbox、三通道算力槽位账本与故障恢复](#第-6-章事务后-outbox三通道算力槽位账本与故障恢复)
 - [第 7 章：人机协同总控平面（`gw_chief`、权限边界与只读指挥舱）](#第-7-章人机协同总控平面gw_chief权限边界与只读指挥舱)
-- [第 8 章：源码模块映射与 `v0.4.4` 代码对齐清单](#第-8-章源码模块映射与-v044-代码对齐清单)
+- [第 8 章：源码模块映射与 `v0.5.0` 代码对齐清单](#第-8-章源码模块映射与-v050-代码对齐清单)
 
 ---
 
@@ -38,11 +38,13 @@
 
 ---
 
-## 第 2 章：双层物理分离架构、进程级并发与单写者真相源
+## 第 2 章：双模物理分离架构、多 Harness ACP 底座与单写者真相源
 
-### 2.1 双层运行时全景图
+### 2.1 双模运行时全景图
 
-GreatWall Agent 作为 DeepSeek Harness（DSH）的原生 Cordis 插件运行，在进程拓扑上严格切分为**上层 Node.js 编排插件（`dsh_plugin/`）**与**下层 Python 确定性内核（`core_python/`）**，二者通过标准输入输出（`stdio`）上的 JSON-RPC 2.0 协议通信：
+GreatWall Agent 以宿主无关的 **Python 确定性内核（`core_python/`）** 和 SQLite WAL 状态库为唯一心脏，并对外提供**完全同构、同库 100% 互操作的双模运行底座**：
+- **模式 A（DSH 原生插件模式）**：上层为挂载在 DeepSeek Harness（DSH）中的轻薄 Node.js Cordis 插件（`dsh_plugin/`），经 `runtime_port.js` 端口抽象与下层 Python 内核通过 `stdio` JSON-RPC 2.0 通信；
+- **模式 B（无头 Per-Session 动态 MCP 网关 + 四家去污 ACP 多 Harness 模式）**：Python 内核直接拉起仅监听本地回环（`127.0.0.1`）的 **`session_mcp_gateway.py`**（Streamable HTTP / SSE MCP 网关 + `stdio` 兼容桥），并由 **`core_python/runtime/`** 通过标准 **ACP（Agent Client Protocol v2/v1 双栈）** 原生驾驭 OpenCode / Codex / Claude Code / Antigravity 等外部编程 Agent。
 
 ```mermaid
 flowchart TB
@@ -54,15 +56,20 @@ flowchart TB
         PI <--> UI
     end
 
-    subgraph NODE["上层：DSH Cordis 插件 (Node.js / ESM · dsh_plugin/)"]
+    subgraph MODE_A["模式 A：DSH Cordis 插件 (Node.js / ESM · dsh_plugin/)"]
         CTRL["多工作区互斥控制服务 (control_service.js)<br/>host.lock 独占锁 · 启停/暂停/恢复"]
-        ORCH["主控编排循环 (orchestrator.js)<br/>Stage 1–3 调度 · 三通道槽位 · Outbox 消费"]
+        ORCH["主控编排循环 (orchestrator.js × runtime_port.js)<br/>Stage 1–3 调度 · 三通道槽位 · Outbox 消费"]
         HOST["会话宿主与时钟 (agent_session_host.js / clock_and_turn_gap.js)<br/>按需 resume/create · 0.37/0.62/0.85 实时水位采样"]
         SBX["双向沙箱拦截器 (read_isolated_sandbox.js)<br/>工具调用前拦截 · fs.realpathSync 防逃逸 · Shell 写保护"]
         ROUTES["控制台路由 (console_routes.js)<br/>只读桥接独立服务 UI 轮询，不阻塞主控写入"]
     end
 
-    subgraph PY["下层：Python 确定性状态内核 (core_python/mcp_server/)"]
+    subgraph MODE_B["模式 B：无头多 Harness 运行层 (core_python/runtime/ & session_mcp_gateway.py)"]
+        GW["Per-Session 动态 HTTP/SSE MCP 网关 (127.0.0.1)<br/>随机会话 Bearer Token · 动态 tools/list_changed 热挂载<br/>Phase 0 外部科学 MCP 白名单代理 · gateway_rpc_audit.jsonl"]
+        ACP["四家去污无头 ACP v2/v1 驱动 (sanitizers.py + acp_driver.py)<br/>0 行自写 OAuth · 流式静止看门狗 · request_permission 轻沙箱<br/>Win32 Job 零孤儿 · trace_projection (.greatwall_trace/)"]
+    end
+
+    subgraph PY["下层：宿主无关 Python 确定性状态内核 (core_python/mcp_server/)"]
         RPC["stdio JSON-RPC 2.0 入口 (greatwall_core_mcp.py)<br/>支持 $/cancelRequest 实时取消"]
         FAST["快池 (fast_pool)<br/>只读快照 / UI 投影 / 状态查询 (<50ms)"]
         COMP["计算池 (compute_pool)<br/>多适配器工具执行 / 沙箱装配 / 目录快照拷贝"]
@@ -74,11 +81,39 @@ flowchart TB
     CHIEF & ORCH & HOST <-->|"主写/读写 MCP Bridge"| RPC
     ROUTES <-->|"独立只读 MCP Bridge"| FAST
     CTRL --> ORCH --> HOST --> SBX
+    ACP <-->|"Per-Session HTTP/SSE + Token"| GW
+    GW --> FAST & COMP
     RPC --> FAST & COMP
     FAST -->|"ro_consistent_tx (mode=ro)"| DB
     COMP -->|"耗时磁盘/子进程计算在写锁外执行"| WRITER
     WRITER -->|"rw_immediate_tx"| DB
 ```
+
+### 2.3 Per-Session 动态 MCP 网关与四家去污 ACP 驱动设计机理
+
+为了让个人研究者零成本复用自己已有的官方 CLI 订阅（同时彻底杜绝外部 Agent 的私有 Plan/Swarm/Skill 干扰长城科研制度），模式 B 在 `core_python/` 中建立了五个彼此咬合的核心基础设施：
+
+1. **Per-Session 隔离动态 HTTP/SSE MCP 网关（`session_mcp_gateway.py`）**：
+   - 仅绑定 `127.0.0.1` 随机端口，为每个存活 Agent 会话签发独立随机 Bearer Token 并绑定其 `(role, node_id, review_id, conference_id, phase, readonly, allowed_tools_override)` 上下文；
+   - **运行时动态工具热挂载**：当探索者从 `62%` 夜科学首拍（`HOLIDAY_BUFFER`，物理隐藏 `submit_holiday_bet`）切入第二拍（`HOLIDAY_52`），或切换海报会席位裁剪白名单时，网关原地更新该会话工具表并推送标准 MCP `notifications/tools/list_changed`，触发外部宿主实时重拉 `tools/list`，零重启即可使新工具立即可见；
+   - **透明聚合 Phase 0 外部科学 MCP 与封闭角色物理剔除**：对开放角色自动代理 `phase0_ecosystem.json` 中登记的外部科学 MCP 工具（如随仓只读 `SymPy`）；对 `library_verifier`、`library_chronicler`、`external_surveyor` 物理屏蔽全部外部插件；所有调用统一写入 `gateway_rpc_audit.jsonl`。
+2. **零自写 OAuth 认证 × 四家四策纯净去污启动器（`runtime/sanitizers.py`）**：
+   - 绝不自写 OAuth、绝不篡改 `HOME`/`USERPROFILE`，100% 复用本机已登录官方 CLI 凭据，并按正交参数 `readonly` 与 `stage1_blind_zero_tools` 对四家同标收口写与执行权限：
+     - **Claude (`claude-agent-acp`)**：剥离 12 个 `CLAUDE_*` 嵌套环境变量，经 `_meta.claudeCode.options` 传 `settingSources: []`、`plugins: []`、无管理员锁时启用 `strictMcpConfig: true`，并用 `disallowedTools` 屏蔽 Plan/Agent/Task/Skill/WebSearch；
+     - **Codex (`codex-acp`)**：反向 Shadow `CODEX_HOME=<clean_dir>`，仅挂 `auth.json`/`auth.lock`（绝不链宿主 `skills/plugins/config.toml`），在隔离 `config.toml` 关停 `agents`、`multi_agent`、`plugins`、`apps`、`codex_hooks`、`update_plan`；当 Windows 非管理员 symlink 退化为文件拷贝时，通过 `sync_refreshed_auth_back()` 按 `last_refresh` 时间戳单调原子回写刷新后的 OAuth 凭据，彻底防 Refresh Token Rotation 吊销漂移；通过 ACP 标准 `systemPrompt` 注入角色宪章，绝不滥用 `CODEX_CONFIG`；
+     - **Antigravity (`agy acp`)**：原生 OS Keyring 解耦 + 空 `--gemini-dir <clean_dir>` + `GEMINI_HOME=<clean_dir>` + `AGY_CLI_DISABLE_AUTO_UPDATE=true` + 空 `mcp_config.json` + 锁 `mode="default"`，并配合 `acp_driver.py` 防虚假 `end_turn` 双信号守卫；
+     - **OpenCode (`opencode acp`)**：保留 `XDG_DATA_HOME`（原样继承 `opencode.db`/`auth.json`），隔离 `OPENCODE_CONFIG_DIR`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME`，写入角色宪章至 `instructions`（保 KV Cache）、向隔离 `service.json` 写 `port: 0` 避免撞死桌面默认服务端口，并用 `PermissionRuleset` 物理 `deny` 宿主私有 `task/subagent/skill/websearch/webfetch/todowrite/question/doom_loop`。
+3. **流式静止看门狗 × 权限回调轻沙箱 × Windows 零孤儿清树（`runtime/acp_driver.py` / `win32_job_guard.py`）**：
+   - **流式静止看门狗**：摒弃易误杀长考推理模型的短固定壁钟，与 DSH `transient_retry.js` 对齐为流式静止检测（默认 `idle_timeout_sec=240s`、宽松总上限 `timeout_sec=1200s`），只要持续收到 `session/update`（如 `agent_thought_chunk`）或存在在途未结束工具调用，即持续重置静止计时器；
+   - **精确水位采样**：在 Prefix Cache 场景下严格采样 ACP `usage_update.used`（`context_used_tokens`），所有返回路径统一经局部工厂 `_build_outcome()` 构造，杜绝漏传；
+   - **ACP `session/request_permission` 回调轻沙箱**：个人科研控制台零重容器部署成本即可实时拦截只读相位（`37%/62%/85%/海报会`）写盘、`inputs/` 只读区篡改及全机盲杀进程命令（实诚注明：OpenCode v2.5.1 内置无文件/无网络的 Code Mode `execute` JS 调度壳不受 `permission` 配置拦截，虽不突破磁盘与网络红线，但无法通过静态权限禁用）；
+   - **Windows 零孤儿回收**：ACP 宿主启动时绑定 `win32_job_guard(pid, enforce_memory_limit=False)`（避免 3GB 虚拟内存上限误伤 Bun/Node 引擎，而隔离评测仍保持默认 `enforce_memory_limit=True` 守防蓝屏红线），退出 `finally` 显式 `TerminateJobObject(h_job, 1)`，实测 0 僵尸孙进程残留。
+4. **跨平台无损轨迹投影与轻量会话注册表（`runtime/trace_projection.py`）**：
+   - 完整提取 ACP 分段思考流（`agent_thought`）与工具正文输出（含 OpenCode `tool_call_update.content` 提取），在 37%/85% 节点检查点按与 DSH `blackbox_projection.js` 完全一致的格式导出 `.greatwall_trace/{INDEX.md, trace.md}`（三级标题 `### Thinking` / `### ToolCall` / `### ToolResult` + 精确行号目录），让异构伴随导师按需抽读而不撑爆上下文；同时由 `AcpSessionRegistry` 原子维护零新表索引 `acp_sessions.json`。
+5. **诚实能力分档（`runtime/driver.py` & `cli_doctor.py`）**：
+   - **Tier-1（实机全链路认证）**：DSH 与 OpenCode ACP（支持原生 `session/fork`、精确水位、完整思考流与动态 `tools/list` 热刷新，已通过异构双模型微/中/宏观全流程实测）；
+   - **Tier-2（协议去污与单测就绪，待各自长程真机跑测）**：Codex (`codex-acp`，支持 `session/fork`，OpenAI API 仅吐 Reasoning Summary 不吐原始 CoT) 与 Claude (`claude-agent-acp`)；
+   - **Tier-3（受限降级）**：Antigravity (`agy acp`，需独立无头 CLI 且不支持原生 `session/fork`，海报会固定走 `SNAPSHOT_DEGRADED_READONLY` 冷启降级)。
 
 ### 2.2 为什么必须采用“快慢双池 + 锁外重活 + 进程级单写者”？
 
@@ -298,22 +333,23 @@ Python 内核修改数据库后，不在写事务内直接跨进程拉起或取�
 
 ---
 
-## 第 8 章：源码模块映射与 `v0.4.4` 代码对齐清单
+## 第 8 章：源码模块映射与 `v0.5.0` 代码对齐清单
 
 ### 8.1 设施工程核心源码锚点
 
 | 职责域 | 精确源码文件 | 核心入口 / 关键对象 |
 | :--- | :--- | :--- |
 | **Python 并发入口与单写者底座** | `core_python/mcp_server/greatwall_core_mcp.py`<br>`core_python/mcp_server/db_runtime.py`<br>`core_python/mcp_server/control_plane_dispatch.py` | `fast_pool / compute_pool`、`$/cancelRequest`、`_SINGLE_WRITER_LOCK`、`open_ro_connection`、`rw_immediate_tx` |
+| **Per-Session 动态 MCP 网关与四家去污 ACP 运行时** | `core_python/mcp_server/session_mcp_gateway.py`<br>`core_python/runtime/driver.py`<br>`core_python/runtime/sanitizers.py`<br>`core_python/runtime/acp_driver.py`<br>`core_python/runtime/trace_projection.py`<br>`core_python/runtime/hardening.py`<br>`core_python/runtime/cli_doctor.py`<br>`core_python/evaluators/win32_job_guard.py` | `SessionMcpGateway`、`notifications/tools/list_changed`、`build_sanitized_launch_spec`、`sync_refreshed_auth_back`、`AcpSessionDriver`、流式静止看门狗、`_extract_acp_tool_output`、`export_acp_trace_to_worktree`、`AcpSessionRegistry`、`win32_job_guard(enforce_memory_limit=...)` |
 | **单一契约源与跨层同步** | `core_python/mcp_server/tool_registry.py`<br>`dsh_plugin/tools/build_contracts.mjs`<br>`dsh_plugin/lib/contracts.generated.json` | `TOOL_SPECS`、`ALLOWED_TOOLS_BY_ROLE`（8 角色）、`CONTRACTS_SCHEMA_VERSION` |
 | **总控操作、回执与槽位回收** | `core_python/mcp_server/control_plane/operator_ops.py`<br>`core_python/mcp_server/control_plane/operator_ops_helpers.py`<br>`core_python/mcp_server/control_plane/operator_policy.py`<br>`core_python/mcp_server/tools_chief.py` | `recover_runtime_slots`、`OCCUPIED_BRANCHES`、`effective_policy`、`chief_operate`、`chief_read`、`chief_trace_entity` |
 | **事务后 Outbox、槽位与 UI 投影** | `core_python/mcp_server/control_plane/effects_outbox.py`<br>`core_python/mcp_server/control_plane/ui_projection.py`<br>`dsh_plugin/lib/runtime/effects_consumer.js`<br>`dsh_plugin/lib/runtime/worker_slots.js` | `enqueue_runtime_effect`、60 秒租约认领与消费、`WorkerSlotAllocator`、`ui_inspector` |
-| **会话宿主、异构路由与沙箱守卫** | `dsh_plugin/lib/agent_session_host.js`<br>`dsh_plugin/lib/host/model_routing.js`<br>`dsh_plugin/lib/host/session_fork.js`<br>`core_python/mcp_server/control_plane/model_routing.py`<br>`dsh_plugin/lib/host/session_registry_ops.js`<br>`dsh_plugin/lib/host/capability_mount.js`<br>`dsh_plugin/lib/clock_and_turn_gap.js`<br>`dsh_plugin/lib/read_isolated_sandbox.js`<br>`dsh_plugin/lib/runtime/transient_retry.js` | `resolveHostSessionModelAndWindow`、`computeEffectiveWindow`、`forkSealedExplorerSessionForConference`、`attachAndNameSessionOp`、`MOUNTED_AGENT_CTXS`、`GENTLE_EXIT_PREFIXES`、`configureClockThresholds`、`isShellMutatingReadonlyDir`、`createSandboxCallEvaluator` |
+| **DSH 会话宿主、端口抽象与沙箱守卫** | `dsh_plugin/lib/orchestrator/runtime_port.js`<br>`dsh_plugin/lib/agent_session_host.js`<br>`dsh_plugin/lib/host/model_routing.js`<br>`dsh_plugin/lib/host/session_fork.js`<br>`core_python/mcp_server/control_plane/model_routing.py`<br>`dsh_plugin/lib/host/session_registry_ops.js`<br>`dsh_plugin/lib/host/capability_mount.js`<br>`dsh_plugin/lib/clock_and_turn_gap.js`<br>`dsh_plugin/lib/read_isolated_sandbox.js`<br>`dsh_plugin/lib/runtime/transient_retry.js` | `createDshRuntimePort`、`resolveHostSessionModelAndWindow`、`computeEffectiveWindow`、`forkSealedExplorerSessionForConference`、`attachAndNameSessionOp`、`MOUNTED_AGENT_CTXS`、`GENTLE_EXIT_PREFIXES`、`configureClockThresholds`、`isShellMutatingReadonlyDir`、`createSandboxCallEvaluator` |
 | **控制服务、路由与指挥舱前端** | `dsh_plugin/lib/control_service.js`<br>`dsh_plugin/lib/console_routes.js`<br>`dsh_plugin/client_src/` | `host.lock`、`getOrCreateReadonlyBridge`、`GreatwallConsoleBody` |
 
-### 8.2 现行代码基线与 `v0.4.4` 对齐清单
+### 8.2 现行代码基线与 `v0.5.0` 对齐清单
 
 > [!NOTE]
-> **现行 `v0.4.4-alpha.1` 已对齐状态与远期路线**：
-> 1. **已完成对齐**：Parse 0 全显式三桶算力真相源与 `OCCUPIED_BRANCHES` 排除 `is_human_reserve`；Parse 0 多模型异构路由引擎（6 策略 × 跨物理窗口时钟 × `assigned_model_json` 防 `resume` 漂移 × `chief_operate(set_model_routing)` 热切换）；封存一线探索者零污染只读会话分叉（`session_fork.js`）与 Stage 2 工作区短哈希会话隔离（`gw_ver_<wsTag>_<reviewId>`）；Win32 `Job Object` + 插件受管内存守卫双路防蓝屏；`TRANSPORT` 网络瞬断与 `CRASH_RECOVERY` 解耦；保 KV Cache 分段任务书与全套高品味提示词精修；
-> 2. **长期演进项**：强隔离内核容器化（Docker / WSL2 + cgroups）与多 Harness（ACP / OpenCode / Pi / Codex）适配列入 `v0.5.0` 路线图。
+> **现行 `v0.5.0` 已对齐状态与下一阶段演进**：
+> 1. **已完成对齐**：宿主无关双模架构（DSH `runtime_port.js` × Per-Session 动态 HTTP/SSE MCP 网关 + 四家去污无头 ACP v2/v1 驱动栈）；流式静止看门狗、`context_used_tokens` 采样收口、`tool_call_update.content` 与思考流统一投影（`trace_projection.py` + `AcpSessionRegistry`）、`win32_job_guard` 双模防孤儿与防蓝屏护栏、Codex 非管理员单调凭据回写、四家正交 `readonly` 权限收口，以及与 DSH 100% 同库互操作的只读控制面视图；已完成 DSH 与 OpenCode ACP（`deepseek-v4.1-flash` × `gemini-4-hydrogen` 异构协作）Tier-1 实机认证；
+> 2. **后续演进项**：将无头多波调度主循环提炼为独立常驻 Python Daemon（`greatwall-daemon`）；在对应账号/CLI 齐备后完成 Codex / Claude / Antigravity 长程真机认证；提供面向不可信代码的可选 Docker / WSL2 / OpenSandbox 容器级隔离后端；待内核完全定型后再围绕科研决策流重构独立工作台界面。

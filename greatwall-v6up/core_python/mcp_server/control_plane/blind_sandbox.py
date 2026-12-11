@@ -631,6 +631,11 @@ def stage_blind_review_sandbox(
     claims_list = s1_obj.get("claims_to_verify") if isinstance(s1_obj, dict) else None
     if isinstance(claims_list, list) and claims_list:
         c_lines = ["# 本次定向盲审核心待验主张 (CLAIMS_TO_VERIFY)", ""]
+        if str(rev["revises_review_id"] or "").strip():
+            c_lines.extend([
+                "> **退修复审说明**：本清单由系统继承自首审 Stage 1 锁定快照，**并非作者可编辑文件**；若前轮退修意见曾要求更正其中某项表述或指标口径，请以修订后的 `submission/paper.md` 与 `INCREMENTAL_DIFF.md` 为准，勿因本继承清单字面未变而重复退修。",
+                "",
+            ])
         for idx, c in enumerate(claims_list, 1):
             if not isinstance(c, dict):
                 continue

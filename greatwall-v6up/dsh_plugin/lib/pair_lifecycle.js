@@ -9,6 +9,7 @@
  * @module dsh-greatwall-v6up/pair_lifecycle
  */
 import { runContextHoliday } from './host/context_holiday.js'
+import { exportExplorerTraceToWorktree } from './blackbox_projection.js'
 import { loadCompanionHandoffSection, loadCompanionPhaseTemplate } from './host/companion_prompt_loader.js'
 import { runReflect37SocraticDialogue as runReflect37DialogueImpl } from './host/reflect_dialogue.js'
 import { isTransientProviderError, waitWithAbort } from './runtime/transient_retry.js'
@@ -466,7 +467,9 @@ export async function driveExplorerCompanionPair(
     const controlBridge = orchestrator.bridge || (typeof orchestrator.control === 'function' ? { control: orchestrator.control } : null)
     if (!controlBridge) return true
     try {
-      const sample = sampleAgentContextPressure(orchestrator.ctx, expRes.handle?.agent, effWindow)
+      const sample = typeof orchestrator.sampleContextPressure === 'function'
+        ? orchestrator.sampleContextPressure(expRes.handle?.agent, effWindow)
+        : sampleAgentContextPressure(orchestrator.ctx, expRes.handle?.agent, effWindow)
       const curTokens = Math.max(0, Number(sample?.pressureTokens || 0))
       if (qid && curTokens > lastAccountedTokens) {
         const delta = curTokens - lastAccountedTokens
@@ -478,14 +481,16 @@ export async function driveExplorerCompanionPair(
         }).catch(() => {})
       }
 
-      const syncRes = await syncLivePressureToDb(
-        orchestrator.ctx,
-        expRes.handle?.agent,
-        controlBridge,
-        orchestrator.workspaceRoot,
-        node.node_id,
-        effWindow,
-      )
+      const syncRes = typeof orchestrator.syncLivePressure === 'function'
+        ? await orchestrator.syncLivePressure(expRes.handle?.agent, node.node_id, effWindow)
+        : await syncLivePressureToDb(
+            orchestrator.ctx,
+            expRes.handle?.agent,
+            controlBridge,
+            orchestrator.workspaceRoot,
+            node.node_id,
+            effWindow,
+          )
       const rowData = syncRes?.data ?? syncRes ?? {}
       const liveStatus = String(rowData.node_status || '')
       if (liveStatus && !ACTIVE_EXPLORE_STATUSES.has(liveStatus)) {
@@ -762,6 +767,13 @@ export async function driveExplorerCompanionPair(
       : (pausedByHost ? 'paused_by_host' : (terminatedExternally ? 'terminated_external' : (interrupted ? 'interrupted_unclaimed' : 'completed')))
     try {
       if (finishCurrentTurn) await orchestrator.settleSessionJobs(expSessionId, { signal })
+      if (!terminatedExternally && !yieldedToHuman && !pausedByHost && node.worktree_abs_path) {
+        const traceOpts = { session: expRes.handle?.session || null, stage: interrupted ? 'CRASH_RECOVERY' : 'HANDOFF_SEAL' }
+        const tracePromise = typeof orchestrator.exportExplorerTrace === 'function'
+          ? orchestrator.exportExplorerTrace(expSessionId, node.worktree_abs_path, traceOpts)
+          : exportExplorerTraceToWorktree(orchestrator?.ctx, expSessionId, node.worktree_abs_path, traceOpts)
+        await Promise.resolve(tracePromise).catch(() => {})
+      }
     } finally {
       await expRes.dispose(disposeStatus, lastTurnEndReason, { archive: keepUnarchived ? false : undefined })
     }

@@ -4,6 +4,8 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { exportExplorerTraceToWorktree } from '../blackbox_projection.js'
+import { sampleAgentContextPressure, syncLivePressureToDb } from '../clock_and_turn_gap.js'
 
 export function assertValidBlindSandboxResult(staged, reviewId, workspaceRoot, telemetry = null) {
   const sandboxRaw = String(staged?.data?.sandbox_abs_path || '').trim()
@@ -32,9 +34,13 @@ export function buildDispatchRuntimePort(orch) {
     workspaceRoot: orch.workspaceRoot,
     corePythonRoot: orch.bridge?.corePythonRoot || '',
     runtimeConfig: orch.runtimeConfig || null,
-    ctx: orch.ctx,
     bridge: orch.bridge,
     slotAllocator: orch.slotAllocator,
+    sampleContextPressure: (agent, effWindow) => sampleAgentContextPressure(orch.ctx, agent, effWindow),
+    syncLivePressure: (agent, nodeId, effWindow) =>
+      syncLivePressureToDb(orch.ctx, agent, orch.bridge, orch.workspaceRoot, nodeId, effWindow),
+    exportExplorerTrace: (sessionId, worktreeAbsPath, opts) =>
+      exportExplorerTraceToWorktree(orch.ctx, sessionId, worktreeAbsPath, opts),
     isPoolStopped: () => orch.isPoolStopped(),
     isPoolPaused: () => orch.isPoolPaused(),
     getEffectiveContextWindow: () => orch.getEffectiveContextWindow(),

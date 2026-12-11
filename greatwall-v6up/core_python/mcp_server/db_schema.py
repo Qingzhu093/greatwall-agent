@@ -128,11 +128,11 @@ def compute_workspace_hash(workspace_root: str) -> str:
 
 
 def resolve_storage_paths(workspace_root: str = "", *, create_dirs: bool = True) -> dict[str, Path]:
-    """解析并按需准备 `$PLUGIN_DATA/workspaces/<ws_hash>/` 全套物理隔离受控目录。"""
+    """解析并按需准备隔离受控数据目录（优先标准 GREATWALL_DATA_DIR，无缝回退兼容旧 DSH 目录）。"""
     base_data = (
-        os.environ.get("GREATWALL_PLUGIN_DATA_DIR")
+        os.environ.get("GREATWALL_DATA_DIR")
+        or os.environ.get("GREATWALL_PLUGIN_DATA_DIR")
         or os.environ.get("PLUGIN_DATA")
-        or os.environ.get("GREATWALL_DATA_DIR")
         or str(Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh")) / "greatwall-v6up")
     )
     ws_hash = compute_workspace_hash(workspace_root)

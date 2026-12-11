@@ -98,7 +98,7 @@ from .tools_works import (  # noqa: E402
     tool_upgrade_instrument_with_calibration,
 )
 
-SERVER_INFO = {"name": "greatwall-v6up-core", "version": "0.4.3"}
+SERVER_INFO = {"name": "greatwall-v6up-core", "version": "0.5.0"}
 PROTOCOL_VERSION = "2024-11-05"
 
 # 纯只读且无任何写库副作用的窄工具集合（Stage 1 零沙箱 get_triage_manuscript_and_peers 可走快池只读连接）
@@ -464,6 +464,7 @@ def handle_jsonrpc_message(
     msg: dict[str, Any],
     *,
     cancel_event: threading.Event | None = None,
+    allow_control_plane: bool = True,
 ) -> dict[str, Any] | None:
     method = msg.get("method", "")
     msg_id = msg.get("id")
@@ -514,6 +515,12 @@ def handle_jsonrpc_message(
             },
         }
     if isinstance(method, str) and method.startswith("control_plane/"):
+        if not allow_control_plane:
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32601, "message": f"Control plane method disabled in llm-only mode: {method}"},
+            }
         res = dispatch_control_call(method, params, cancel_event=cancel_event)
         return {"jsonrpc": "2.0", "id": msg_id, "result": res}
     return {

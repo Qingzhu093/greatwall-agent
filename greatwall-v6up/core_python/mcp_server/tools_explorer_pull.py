@@ -93,6 +93,7 @@ def tool_get_library_overview(
     filter_text: str = "",
     offset: int = 0,
     limit: int = 12,
+    workspace_root: str = "",
 ) -> dict[str, Any]:
     """类 GitHub 纯自动轻索引唯一入口：支持按书架翻页、展开历史 SUPERSEDED、多词子串筛选与 Stage 2 真双盲脱敏。"""
     enforce_role_tool_permission(
@@ -127,6 +128,12 @@ def tool_get_library_overview(
         offset=int(offset or 0),
         limit=int(limit or 12),
     )
+    eff_ws = str(workspace_root or os.environ.get("GREATWALL_WORKSPACE_ROOT") or "").strip()
+    if eff_ws and not bool(overview.get("blind_sanitized")):
+        from .control_plane.phase0_ecosystem import render_ecosystem_catalog_lines
+        eco_lines = render_ecosystem_catalog_lines(eff_ws, caller_role)
+        if eco_lines:
+            overview["phase0_ecosystem_lines"] = eco_lines
     overview_md, md_bytes = render_library_overview_md(overview, max_bytes=_OVERVIEW_MAX_BYTES)
     warnings = [] if full else [str(overview.get("trimmed_notice") or "")]
     core_items = overview.get("core_l3_catalog") or []

@@ -47,7 +47,7 @@ def extract_capsule_api_one_liner(capsule_api_md: Any, max_chars: int = 84) -> s
         _re.IGNORECASE,
     )
     code_sig_re = _re.compile(
-        r"(?:^\s*(?:def|class|async\s+def)\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\([^)]*\)|^\s*from\s+[a-zA-Z0-9_.]+\s+import\s+.+|`[a-zA-Z0-9_./-]+\.py(?:::[a-zA-Z0-9_]+)?`|[a-zA-Z_][a-zA-Z0-9_]*\([^()]{0,60}\))"
+        r"(?:\b(?:def|class|async\s+def)\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\([^)]*\)|\bfrom\s+[a-zA-Z0-9_.]+\s+import\s+.+|`[a-zA-Z0-9_./-]+\.py(?:::[a-zA-Z0-9_]+)?`|`[a-zA-Z_][a-zA-Z0-9_./-]*\([^()]{0,60}\)`|[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*\([^()]{0,60}\))"
     )
 
     sig_candidates: list[str] = []
@@ -599,6 +599,11 @@ def render_library_overview_md_v042(overview: dict[str, Any], *, max_bytes: int 
                     desc = _compact_one_line(it.get("purpose_one_liner"), max(32, inst_chars - 12))
                     lines.append(f"  - `INST:{iid}` (v{ver}): {desc}")
 
+        eco_lines = [str(x).strip() for x in (overview.get("phase0_ecosystem_lines") or []) if str(x).strip()]
+        if eco_lines and not blind:
+            lines.extend(["", f"## Phase 0 开放科学插件与技能名录（共 {len(eco_lines)} 项 · 本角色已授权）"])
+            lines.extend(eco_lines)
+
         exts = overview.get("external_classics_menu") or []
         ext_total = int(overview.get("external_r_total") or len(exts))
         shown_exts = exts if ext_cap is None else exts[:ext_cap]
@@ -652,9 +657,11 @@ def render_library_overview_md_v042(overview: dict[str, Any], *, max_bytes: int 
                 lines.append("- *（暂无匹配专题综述）*")
         elif scope_u == "ALL" and isinstance(overview.get("latest_archive_map"), dict) and str(overview["latest_archive_map"].get("archive_map_md") or "").strip():
             amap = overview["latest_archive_map"]
+            amap_preview = _compact_one_line(amap.get("archive_map_md"), 240)
             lines.extend([
                 "",
                 f"## 专题综述书架（历史综述 `{amap.get('map_id', '')}` v{amap.get('revision', 1)}）",
+                f"- {amap_preview}",
             ])
 
         core_l3 = overview.get("core_l3_catalog") or []
