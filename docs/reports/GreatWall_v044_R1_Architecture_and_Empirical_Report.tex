@@ -1,0 +1,642 @@
+% !TEX program = xelatex
+% ==============================================================================
+% GreatWall Agent (v0.4.4-alpha.1) 系统架构导读与 R1 长周期实盘技术报告
+% 编译引擎：XeLaTeX（MiKTeX / TeX Live + ctexart）
+% ==============================================================================
+\documentclass[10.5pt, a4paper]{ctexart}
+
+% ---- 页面版心与页眉页脚 ----
+\usepackage[top=2.3cm, bottom=2.3cm, left=2.1cm, right=2.1cm, headheight=20pt]{geometry}
+\usepackage{fancyhdr}
+\usepackage{pdflscape}
+\usepackage{afterpage}
+
+% ---- 数学与符号 ----
+\usepackage{amsmath, amssymb, amsfonts}
+
+% ---- 图形、浮动体与图表题注 ----
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage[font=small, labelfont=bf, labelsep=quad, skip=6pt]{caption}
+\graphicspath{{assets/}}
+
+% ---- 规范三线表与自适应列宽 ----
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{makecell}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{C}{>{\centering\arraybackslash}X}
+\newcolumntype{R}{>{\raggedleft\arraybackslash}X}
+
+% ---- 色彩、信息框与列表 ----
+\usepackage[dvipsnames, svgnames, x11names]{xcolor}
+\definecolor{PrimaryBlue}{HTML}{1E3A8A}
+\definecolor{AccentBlue}{HTML}{2563EB}
+\definecolor{SlateDark}{HTML}{0F172A}
+\definecolor{SlateText}{HTML}{334155}
+\definecolor{MutedGray}{HTML}{64748B}
+\definecolor{TintBg}{HTML}{F8FAFC}
+\definecolor{QuoteBg}{HTML}{F1F5F9}
+\definecolor{RuleGray}{HTML}{CBD5E1}
+
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\setlist[itemize]{itemsep=3pt, topsep=4pt, leftmargin=1.8em}
+\setlist[enumerate]{itemsep=3pt, topsep=4pt, leftmargin=1.8em}
+
+% ---- 长标识符安全折行与超链接 ----
+\usepackage{xurl}
+\usepackage{microtype}
+\usepackage[
+  colorlinks=true,
+  linkcolor=PrimaryBlue,
+  citecolor=PrimaryBlue,
+  urlcolor=AccentBlue,
+  bookmarksnumbered=true,
+  bookmarksopen=true,
+  pdftitle={GreatWall Agent (v0.4.4-alpha.1) 系统架构导读与 R1 长周期实盘技术报告},
+  pdfauthor={GreatWall Agent Research Team}
+]{hyperref}
+
+% ---- 章节标题优雅样式 ----
+\ctexset{
+  section = {
+    format = \Large\bfseries\color{PrimaryBlue}\raggedright,
+    name = {第,章},
+    number = \chinese{section},
+    beforeskip = 16pt plus 4pt minus 2pt,
+    afterskip = 8pt plus 2pt minus 2pt,
+    aftername = {\texorpdfstring{\quad}{ }},
+  },
+  subsection = {
+    format = \large\bfseries\color{SlateDark}\raggedright,
+    beforeskip = 12pt plus 3pt minus 2pt,
+    afterskip = 5pt plus 1pt minus 1pt,
+  },
+  subsubsection = {
+    format = \normalsize\bfseries\color{SlateText}\raggedright,
+    beforeskip = 8pt plus 2pt minus 1pt,
+    afterskip = 3pt plus 1pt minus 1pt,
+  }
+}
+
+% ---- 段落间距与孤行/寡行硬抑制 ----
+\setlength{\parskip}{4pt plus 1pt minus 1pt}
+\linespread{1.22}
+\widowpenalty=10000
+\clubpenalty=10000
+\emergencystretch=1.5em
+
+% ---- 页眉页脚 ----
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{MutedGray} GreatWall Agent (\texttt{v0.4.4-alpha.1}) 系统架构与实盘技术报告}
+\fancyhead[R]{\footnotesize\color{MutedGray}\leftmark}
+\fancyfoot[C]{\footnotesize\color{MutedGray} 第 \thepage\ 页}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{RuleGray}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\sectionmark}[1]{\markboth{#1}{}}
+
+% ---- 自定义素雅信息框与辩论原声引文框 ----
+\newtcolorbox{noticebox}[1][]{
+  enhanced,
+  breakable,
+  colback=TintBg,
+  colframe=RuleGray,
+  borderline west={2.5pt}{0pt}{PrimaryBlue},
+  boxrule=0.5pt,
+  arc=2pt,
+  left=10pt, right=10pt, top=7pt, bottom=7pt,
+  fontupper=\small\color{SlateText},
+  #1
+}
+
+\newtcolorbox{quotebox}[1][]{
+  enhanced,
+  breakable,
+  colback=QuoteBg,
+  colframe=RuleGray,
+  borderline west={2pt}{0pt}{AccentBlue},
+  boxrule=0.3pt,
+  arc=2pt,
+  left=10pt, right=10pt, top=6pt, bottom=6pt,
+  fontupper=\small\color{SlateDark},
+  #1
+}
+
+% ---- 目录展示至二级节，端庄紧凑落于单页 ----
+\setcounter{tocdepth}{2}
+
+% ---- 圆圈数字归入 CJK 字符类以使用中文字体原生渲染，杜绝缺失字形 ----
+\xeCJKDeclareCharClass{CJK}{"2460 -> "2473}
+
+% ---- 便捷代码短语宏（健壮命令，带 \leavevmode 防表格单元格首行空行，且在下划线处自动折行） ----
+\DeclareRobustCommand{\code}[1]{\leavevmode{\ttfamily\small\color{SlateDark}\renewcommand{\_}{\textunderscore\allowbreak}#1}}
+
+% ==============================================================================
+\begin{document}
+
+% ---- 出版级封面抬头 ----
+\thispagestyle{empty}
+\begin{flushleft}
+  {\footnotesize\bfseries\color{AccentBlue} TECHNICAL ARCHITECTURE \& EMPIRICAL AUDIT REPORT \hfill Apache 2.0 + DCO $\cdot$ \texttt{v0.4.4-alpha.1}}\\[6pt]
+  {\color{PrimaryBlue}\rule{\textwidth}{1.8pt}}\\[14pt]
+  {\huge\bfseries\color{SlateDark} GreatWall Agent (\texttt{v0.4.4-alpha.1})\\[4pt] 系统架构导读与 R1 长周期实盘技术报告}\\[10pt]
+  {\normalsize\color{SlateText} 面向无历史上下文读者的多智能体自主科研基座说明与全量一手审计档案}\\[12pt]
+  {\color{RuleGray}\rule{\textwidth}{0.6pt}}\\[10pt]
+\end{flushleft}
+
+\begin{table}[H]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{@{} >{\bfseries\color{SlateDark}}l L >{\bfseries\color{SlateDark}}l L @{}}
+    \toprule
+    系统基线版本 & GreatWall Agent \code{v0.4.4-alpha.1} & 实盘测试课题 & 2026 全国大学生数模竞赛 B 题 Q3 \\
+    实验墙钟跨度 & 2026-12-10 02:03--23:30 CST（21.5 小时） & 有效并发运行 & 11.56 小时（累计 77.22 槽$\cdot$小时） \\
+    审计数据源 & \code{greatwall.db} 与全量 289 会话压缩日志 & 实验终态 & 23:29 CST 经官方控制面优雅暂停 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{noticebox}[title={\bfseries 文档定位与评测口径前置声明}, coltitle=PrimaryBlue, colbacktitle=TintBg, attach boxed title to top left={yshift=-2mm, xshift=4mm}, boxed title style={boxrule=0pt, colframe=TintBg}]
+  本文旨在面向无历史上下文的读者，提供一份扎实、克制、可核验的系统技术报告。第一章以工程手册体例系统阐述 GreatWall Agent 的四大正交工程布局，以及\textbf{宏观、中观、微观三层科研协同机制的具体运作方式}；第二至第六章围绕首轮长周期实盘压力测试（编号 R1），采取\textbf{自顶向下（先宏观演化与会议交锋，再中观知识与评审，后微观执行、算力时间剖析与算法物理边界，终至长周期稳态与遗留问题清账）}的顺序展开一手实证审计。
+
+  \textbf{评测口径说明}：本轮实测全部客观观测运行于严格遵循题面物理规律自研的\textbf{协议兼容影子模拟器（非官方竞赛评测程序）}之上；所有有效成绩均须满足 \textbf{100\% 全清全部隐藏干扰源}，且严格以无人机最终确认退出时刻封口计时。本报告不包含官方评测器实测数据。
+\end{noticebox}
+
+\begin{tcolorbox}[
+  before skip=8pt,
+  colback=white,
+  colframe=PrimaryBlue,
+  boxrule=0.7pt,
+  arc=2pt,
+  title={\bfseries 摘要},
+  coltitle=white,
+  colbacktitle=PrimaryBlue,
+  left=10pt, right=10pt, top=8pt, bottom=8pt
+]
+  \small
+  将通用大语言模型直接投入十小时级别的开放科学探索或复杂算法构造任务时，单线长会话往往面临注意力退化、局部直觉锚定、高并发群体多样性坍塌以及缺乏独立验真机制等结构性障碍。GreatWall Agent (\code{v0.4.4-alpha.1}) 将底层软件工程控制与上层学术制度正交解耦，在四大核心工程（设施工程、仪器科学工程、后勤与谱系工程、图书馆与评审工程）之上构建出\textbf{宏观多学派演化与算力治理、中观公共知识库与颠倒双盲审、微观有界短会话接力与类 GitHub 微仓库}三层闭环协同架构。
+
+  在 R1 无人值守实盘压测中（中途经历 1 次晨间复盘暂停与 2 次宿主机真实断电重启，活跃墙钟时长 11.56 小时，累计有效并发工时 77.22 槽$\cdot$小时），系统自 3 棵原生种子树出发，经由 3 届完整双场无主席海报学术会与三席独立旁观算力局（178 篇正式发言、495 次跨帖定向引用与质询、81 项原子落库裁决），动态生长并更迭为 \textbf{6 棵学派谱系树、62 个完整研究节点（53 个常规探索节点 + 9 个退修纯叶子节点）}，累计产出 \textbf{415 次客观仪器观测}并 100\% 闭环 \textbf{36 篇双盲审稿单}。在目标指标上，无人机单源平均搜寻清除耗时由初始全清基线的 \textbf{360.69 秒/源} 持续压低至 \textbf{235.59 秒/源}（下降 125.10 秒/源，降幅 34.7\%；最优解经匿名红队沙箱独立复现评定 8/10 分，16 源单局极值达 170.83 秒/源），同时 720 局大样本配对审计准确定位出 10--12 源稀疏场景（278--295 秒/源）构成距 200 秒参考目标的主要物理壁垒。
+
+  对全量 \textbf{289 个会话压缩日志（23,823 次模型调用、26,861 次工具调用）} 的底层核算表明：系统全局 KV 缓存命中率达 \textbf{97.31\%}（总吞吐 4,403.94\,M Token，真实净计算量 139.57\,M）；总 Token 中 \textbf{95.00\%} 投入一线研究探索，全部治理、盲审、伴随与会议体系合计仅占 \textbf{5.00\%}（三届研讨会与三席算力局仅占 0.38\%）。全周期工具一次成功率 \textbf{98.83\%}，七类角色 657 轮调度完好率 \textbf{99.54\%}，21 篇外部文献 100\% 严守开赛时间红线。报告同时坦诚披露并剖析了 7 项实测暴露的局限与工程待改项。
+\end{tcolorbox}
+
+\clearpage
+\tableofcontents
+\clearpage
+
+% ==============================================================================
+\section{GreatWall 架构原理与三层运行机制导读}
+% ==============================================================================
+
+在阅读实盘数据之前，本章先从工程结构与科研协同两个正交视角，说明 GreatWall \code{v0.4.4-alpha.1} 的核心设计思路，重点交代\textbf{微观、中观、宏观三层具体是如何运转的}。
+
+\subsection{四大正交核心工程布局（工程视角）}
+
+GreatWall 的出发点建立在一个清醒前提之上：当前基座大语言模型具备高带宽的符号推演与编程能力，但长程学术品味薄弱，放任单会话持续膨胀必然滑向思维钝化与局部内卷，而放任多智能体共享草稿或无序群聊又会迅速引发锚定级联与群体多样性坍塌。因此，系统不设无所不能的“大管家模型”，而是借鉴钱学森《工程控制论》的平衡原则，将并发写锁、防篡改状态机、沙箱边界与槽位守恒下沉为确定性代码，把科学假设、推演、辩论与算力押注完整归还给分工明确的 8 类物理隔离角色（配套 42 个内核窄 MCP 工具），在工程上收口为\textbf{四大正交核心工程}（图~\ref{fig:arch-four}）。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig01a_four_subsystems_architecture.png}
+  \caption{GreatWall Agent (\code{v0.4.4-alpha.1}) 四大正交核心工程系统架构总图。}
+  \label{fig:arch-four}
+\end{figure}
+
+\begin{enumerate}
+  \item \textbf{设施工程（Infrastructure \& Control Plane）}：负责单写者状态底座（Python 快慢双池内核 + SQLite WAL 34 表/2 视图/5 触发器 + 60 秒租约 Outbox 队列）、主线槽/总预备队槽/退修短槽三通道调度、多模型异构路由与双向路径规范化沙箱守卫。顶层人机协同仅保留极轻的常驻只读总控 \code{gw\_chief} 与只读指挥舱，负责立项对齐、必要时的方向热修订及收敛终审拍板，避免将人类首席科学家拖入日常微操。
+  \item \textbf{仪器科学工程（Instrument Science）}：由 \code{works\_engineer} 维护开放科研工具注册表与强制《工具使用手册》，原生支持四类执行适配器（\code{python\_eval}、\code{cli\_runner}、\code{mcp\_plugin}、\code{toolkit\_lib}），并将“工具功能”与“验收权威”正交解耦（默认一切工具均为 \code{RESEARCH\_TOOL}，仅显式登记项为 \code{BENCHMARK\_GATE}，允许纯理论或开放课题 0 门禁开局）。底层死守“判不了绝不判负”的四态故障隔离，并在每次客观观测（\code{[Obs-\#\#\#]}）瞬间冻结代码快照。
+  \item \textbf{后勤与谱系工程（Logistics \& Lineage）}：围绕只追加的学派谱系树（\code{method\_families} DAG）和类 GitHub 节点微仓库（\code{about / topics / README / packages}），支撑一线探索者（\code{explorer}）与伴随导师（\code{lineage\_companion}）1:1 高效短会话接力。
+  \item \textbf{图书馆与评审工程（Library \& Peer-Review）}：实行四角色物理分权——唯一可联网的外藏采编员（\code{external\_surveyor}）、断网测绘综述与会议双纪要的编年官（\code{library\_chronicler}）、异会话隔离执行颠倒双盲审的审稿官（\code{library\_verifier}），以及承载双场无主席海报会与三席独立旁观算力局的只读沙箱体系。
+\end{enumerate}
+
+\subsection{宏观、中观、微观三层具体如何运作（科研协同视角）}
+
+如果说图~\ref{fig:arch-four}回答了“代码模块如何解耦”，那么图~\ref{fig:arch-mmm}回答的是科研共同体内部\textbf{“信息、代码、直觉与算力如何在宏观、中观、微观三层之间闭环流转”}。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig01b_micro_meso_macro_architecture.png}
+  \caption{GreatWall Agent (\code{v0.4.4-alpha.1}) 宏观、中观、微观三层科研协同运行机制图（顶层人机总控以右上角轻量边界示意）。}
+  \label{fig:arch-mmm}
+\end{figure}
+
+\subsubsection{微观层具体怎么做：有界短会话接力与微仓库自治}
+微观层解决的是“单个会话跑久了失忆、跨代拷贝目录沉重、修审稿意见污染主线”三类问题，其标准流程分为五步加一条独立旁道：
+\begin{itemize}
+  \item \textbf{空白起步与 \code{PRE\_SPAWN} 按需克隆}：所有常规新节点一律从一个洁净空白工作台起步（仅挂载只读题面与输入数据）。开局前，一对一伴随导师（只读权限）先消化父代留下的科研遗嘱，并翻阅内核自动投影至本地工作台的前辈会议《结账手记》（\code{.greatwall\_donors/\_wave\_<W>\_checkout\_notes.md}），撰写简明开局医嘱，再通过 \code{pull\_lineage(checkout)} 仅将本代确需参考的祖先或跨树供体微仓库克隆为本地可写副本，做到“远端快照永久不可变、本地克隆完全可写”。
+  \item \textbf{0\%--37\% 独立净室深潜}：探索者在独占工作树中开展数学推演、编写代码并调用开放仪器产出 \code{[Obs-\#\#\#]} 收据。在此阶段，探索者拥有本学派私有血统的完整查阅权，但系统在图书馆视图中温和裁剪掉其他学派的未定型内藏，只开放题面、仪器手册与外部经典文献 \code{[R\#\#\#]}，迫使每条分支先沿着自身范式独立推演并真实撞墙，防止开局即跟风趋同。
+  \item \textbf{37\% 外部专家双镜头反思与全馆解锁}：当上下文水位抵达约 37\% 时，探索者动态切为只读。内核从 11 维通用外部专家反思题库（\code{S01}--\code{S11}，涵盖机理胜于刷分、范式忠实度、防过度声称、跳出局部吸引子等）中随机抽取 2 个正交视角，由伴随导师携 $<4$\,KB 工作树清单与探索者进行 1--2 轮苏格拉底式点对点问诊。反思结束后，系统正式解锁全院图书馆轻索引、在役典藏胶囊与多篇专题综述，引导探索者秉持“校准而非跟风”审视全局。
+  \item \textbf{62\% 双拍夜科学脱锚绿洲（Night Science）}：在 62\% 水位，探索者再次切入只读并按严格两拍运行——Turn 1 物理不挂载赌注提交工具，先借助 24 题中文跨界启发卡做无功利放空审视，打破埋头改参数的惯性；Turn 2 解锁提交工具，将真正可证伪的远距离直觉登记为夜科学赌注（\code{holiday\_bet}）汇入后续研讨会创意池。
+  \item \textbf{85\% 双拍传灯与伴随自主 \code{Push}}：在上下文真正腐化之前，探索者分两拍平稳收口（Turn 1 跳出一线视角做终生复盘，Turn 2 亲笔撰写四栏科研遗嘱并登记死胡同 \code{lineage\_dead\_ends}）。随后伴随导师对着类 \code{git status} 清单在锁外执行单次 \code{Push}，将源码与自然散文主页 \code{README.md} 铸造为不可变快照，自动运行 Post-Seal GC 清理本地垃圾，按需将成熟稿件打成自愈论文胶囊异步送审，并填报 0--2 个零凑数前沿线索（若本树阶段性挖空可直接填 0 触发自然休耕）。
+  \item \textbf{独立旁道：审稿退修纯叶子短槽}：被盲审要求修改的稿件不挤占主线名额，而是由本树按需借出 $+1$ 退修短槽启动纯叶子节点——直接还原送审冻结快照与 \code{REVISION\_TASK.md}，自动跳过 37\%/62\% 反思与夜科学循环，并从工具层封死派生主线前沿与代表学派参会的权限，轻快修完即重投复验。
+\end{itemize}
+
+\subsubsection{中观层具体怎么做：颠倒双盲审与双路径专题综述}
+中观层解决的是“错误结论毒害公共库、低价值水文耗尽算力、跨学派术语隔阂”三大问题：
+\begin{itemize}
+  \item \textbf{颠倒双盲审（Stage 1 价值横评 $\to$ Stage 2 红队验真）}：与先跑代码再评价值相反，GreatWall 先以零沙箱、零终端的 \textbf{Stage 1} 审稿官按 \code{Assume-True} 原则做编辑部层面的科学价值横评与查重，直接拦截换皮重复、边角微调或自我套娃水文，只把具备实质增量的稿件提炼出 1--3 条核心可证伪声明（\code{claims\_to\_verify}）送入下一关；\textbf{Stage 2} 则拉起一个彻底空白的独立异会话双区沙箱，物理隐去作者身份、学派血统与 Stage 1 评分分档，源码零篡改、文本数据安全脱敏，允许红队审稿官只读查阅脱敏公共馆藏并亲手写代码复算与构造反例。审结后由确定性内核收口为极简三出口：\textbf{通过}（改变全局格局入藏 \code{CORE L3}，常规扎实推进回写源节点 \code{Tree-Verified} 徽章不灌水中央馆）、\textbf{修 \code{FIX}}（派独立退修短槽）、\textbf{捞 \code{SALVAGE}}（先沉 \code{L2} 反例库，若有可独立抢救的局部引理则限 1 轮剥离重写并重走 Stage 1）。
+  \item \textbf{轻索引纯净三书架与双路径专题综述}：全院图书馆坚持 \code{View + Clone}——轻索引 \code{get\_library\_overview} 永不膨胀，纯净三书架严格区隔典藏突破 \code{[L3]}、跨树反例 \code{[L2]} 与唯一联网采编的经典外藏 \code{[R\#\#\#]}。断网的 \code{library\_chronicler} 通过\textbf{按需专题提单}与\textbf{会后跨树汇流}两条路径撰写多篇独立专题综述（\code{SURVEY-\#\#\#}），穿透不同学派的术语壁垒只画地图不下指令，旧版自动折叠为 \code{SUPERSEDED}。
+\end{itemize}
+
+\subsubsection{宏观层具体怎么做：多学派树 \texorpdfstring{$\times$}{×} 双场无主席海报会 \texorpdfstring{$\times$}{×} 三席算力制衡局}
+宏观层解决的是“群体趋同坍塌、学术交流滑向互相吹捧或争抢槽位、单场讨论陷入热点白熊效应”三项顽疾：
+\begin{itemize}
+  \item \textbf{学派树与算力槽位彻底解耦}：每棵学派树由不可变立树基因锚定，主线总槽位守恒（$\sum k_i \le M$），支持跨树双亲杂交新建合体树、开辟正交新树（均享 \textbf{2 波幼苗保护期}）以及将落后树配额归零进入\textbf{可逆休耕}（保留全部历史代码与谱系，满足复活条件随时唤醒）。
+  \item \textbf{彻底物理分离“学术讨论”与“算力裁决”}：每达波次节拍，在不打断后台慢分支的前提下，先召开\textbf{双场无主席海报学术会}——不设学术主席、不发算力账本，由各条独立前线最新封存的\textbf{一线探索者本体零污染只读 \code{Fork}}（保留全部一线直觉，卸载写与终端工具，开放跨树只读克隆）携手 \textbf{2 位不带门户私心的异构跨界客座理论学者}开展两场三拍交流：
+    (1) \textbf{R1 盲挂海报}：全员物理背靠背独立立论，阻断先发言锚定级联；
+    (2) \textbf{R2 微批次自然拥挤度逛摊}：参会超 8 席时自动拆分为多批错峰逛摊，后批学者只看到洗牌去光环的目录与纯事实访问计数（不透传前批评价全文），既引导注意力流向冷清展位又防从众盲从，且逛摊中可直接将对方代码克隆到本地核真；
+    (3) \textbf{R3 无上下文自包含《结账手记》}：全员写下带回本树的一手收获、撤回清单与分歧；
+    (4) \textbf{两场中间同会话两步《双纪要》}：\code{library\_chronicler} 先写完《第一场详尽备忘录》（\code{ACTIVE} 留馆交算力局作客观凭据），卸下信息保全焦虑后，紧接着在同一会话顺手凝练一份约 750--1000 字的纯路标《第二场轻导引》，只点出第一场已充分展开的大类与尚未触碰的冷门外藏和底层空白维度，喂给干净重 \code{Fork} 的第二场，从机制上破除“回头修旧账”的白熊效应。
+  \item \textbf{三席独立旁观算力制衡局}：两场学术会散会后，算力重配移交从未在学术场发过言的三位无状态旁观者——\textbf{2 位异构旁观算力顾问}背靠背审阅硬账本、详尽备忘录与两场全部《结账手记》，各自独立提交完整槽位方案与反共识押注建议；再由 \textbf{1 位无状态终裁官} 综合分歧签发《资助公报》，经 5 道数据库干跑守恒门禁校验后原子落地 10 类正交算力动作，并将前辈两场《结账手记》无损投影至下一代工作台本地只读文件（凡涉及宣布子题收敛，一律强制挂起待人类拍板）。
+\end{itemize}
+
+\FloatBarrier
+
+% ==============================================================================
+\section{宏观层实盘演化：六大探索树生长与三届双场海报学术会纪实}
+% ==============================================================================
+
+按照由宏观到微观的观察顺序，本章直接剖析本次 R1 实盘（2026 国赛 B 题 Q3，6 条主攻槽，11.56 有效并发小时）最具生命力的顶层演化全貌：6 棵探索树如何在多波次间分化、杂交与止损，以及三届双场无主席海报学术会与三席算力局上真实发生了怎样的学术交锋与路线重构。
+
+\subsection{演进轨迹与六大探索树全量 62 节点谱系拓扑}
+
+本轮实验面对的是一个典型的在线决策与空间几何复合优化问题：无人机需在未知数量（$n \in [10, 16]$）随机隐藏干扰源、侦测半径有限（1500\,m）且测向存在 $\pm 1^\circ$ 随机误差的环境中，在线完成 100\% 全部清除并确认退出，探索参考目标为压向约 200 秒/源。
+
+在 11.56 有效并发小时内，系统自 3 棵原生种子树（每树 2 槽）起步，衍生并更迭出 \textbf{6 棵学派探索树、62 个完整研究节点（53 常规节点 + 9 退修纯叶子节点）}，累计产出 371 条严格 100\% 全清独立观测，三大原生学派交替领跑刷新全院帕累托前沿 \textbf{20 次}，将标准 5 局平均耗时从初始全清基线 \textbf{360.69 秒/源} 逐步压低至 \textbf{235.59 秒/源（降幅 34.7\%）}（图~\ref{fig:evo}）；至实验暂停时，全部 6 棵探索树均凭不同核心机理独立突破 249 秒/源，其中 3 条独立学派突破 240 秒/源（表~\ref{tab:six-trees}）。为清晰展示全部 62 个节点的命题铭牌、父子继承与跨树杂交桥，图~\ref{fig:phylogeny} 专设横向全幅页呈现。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig01_evolution_trajectory.png}
+  \caption{R1 实盘 11.56 小时全量有效观测演进轨迹与帕累托前沿（371 条 100\% 全清记录，刷新前沿 20 次）。}
+  \label{fig:evo}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{R1 实盘六大学派探索树全量演化概况与末态配额}
+  \label{tab:six-trees}
+  \small
+  \renewcommand{\arraystretch}{1.22}
+  \begin{tabularx}{\textwidth}{@{} >{\bfseries}l l c c L @{}}
+    \toprule
+    学派探索树 & 建制来源 & 节点/观测/深度 & 成绩演进 (s/源) & 核心差异化机理与末态配额 \\
+    \midrule
+    ① 序贯探索派 & 原生种子树 & 15 / 101 / 6代 & 360.69 $\to$ \textbf{235.59} & 逐频道剩余盲区独立记账、1500\,m 距离预筛停扫；包揽最优与次优（235.59/237.19），5 次获盲审 8/10；末态 \textbf{1 槽}。 \\
+    ② 联合规划派 & 原生种子树 & 16 / 110 / 5代 & 309.12 $\to$ \textbf{237.98} & 边走边测联合巡游、单步测量后全局重规划、吸收红队精确交会角门控（$\ge 15^\circ$）；居第 3 并获 \code{L3-002}；末态 \textbf{1 槽}。 \\
+    ③ 几何覆盖派 & 原生种子树 & 12 / 130 / 6代 & 298.47 $\to$ \textbf{242.19} & 原点加外环七站开圆盘骨架、精确最小包围圆心先清后测（3\,s 换 6\,s）；首代获最高严谨度 9/10；末态 \textbf{1 槽}。 \\
+    ④ 延迟取证合体派 & 第 1 届杂交 (①+③) & 13 / 36 / 5代 & 268.49 $\to$ \textbf{246.33} & 源站共享伙伴复测、精确动作计时恒等式（\code{L3-003} 综合最高分 8/7/7）、空频道缺席税拆账；末态 \textbf{1 槽}。 \\
+    ⑤ 连续驻留派 & 第 2 届新建正交树 & 2 / 23 / 2代 & 250.56 $\to$ \textbf{248.94} & 路径腿连续驻留替代固定站点；40 局严格配对测试为 264.48\,s/源（全院最慢），第 3 届裁定 \textbf{0 槽可逆休耕}。 \\
+    ⑥ 多方案包络派 & 第 3 届新建正交树 & 4 / 15 / 2代 & 252.01 $\to$ \textbf{245.49} & 维护 $K=3$ 条完整结账后缀情景包络与五桶可加成本账本；最坏单局压至 276.68\,s/源居第 3；末态 \textbf{2 槽}。 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{landscape}
+  \thispagestyle{empty}
+  \begin{figure}[p]
+    \centering
+    \includegraphics[width=\linewidth, height=0.86\textheight, keepaspectratio]{fig02_six_schools_phylogeny.png}
+    \caption{GreatWall R1 六大学派探索树全量 62 节点演化谱系与跨树杂交拓扑（横向全幅页，无抽样省略全部 62 个节点命题铭牌、实测耗时、观测体量及盲审徽标）。}
+    \label{fig:phylogeny}
+  \end{figure}
+\end{landscape}
+
+\subsection{三届双场无主席海报学术会与三席算力局深度纪实}
+
+如果只看结果分数，很容易低估宏观研讨会的作用。本轮 R1 完整召开了 3 届双场无主席海报学术会与三席独立旁观算力局（共 178 篇正式发言、495 次跨帖定向引用与质询、81 项原子裁决，全程零缺席、零打断后台慢分支，且全部 3 届合计仅消耗全院总 Token 的 0.38\%）。调阅三届原始辩论记录可见，共同体并非在重复空泛赞同，而是围绕具体公式、反例、源码接口与大样本数据展开了多轮犀利的学术交锋。
+
+图~\ref{fig:conf-anatomy} 以第 3 届双场研讨会为横截面，还原了从第一场实证反常、两步《双纪要》驱散白熊效应、第二场公开修正立场与五学派接力共建新接口、到算力顾问分歧与终裁护栏落地的完整因果链；图~\ref{fig:conf-net} 则给出了跨学派有向质询网络、六槽配额流转与第 2 届 11 席微批次逛摊的量化结构。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig05_conference_logic_and_council.png}
+  \caption{双场无主席海报学术会真实辩论解剖、两步《双纪要》破除白熊效应实效与三席算力局博弈闭环。}
+  \label{fig:conf-anatomy}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig06_conference_network_and_slots.png}
+  \caption{学术研讨会跨学派有向质询网络（第 3 届 172 次跨帖交互，90.7\% 跨学派）、三届六槽配额流转与第 2 届 11 席微批次逛摊覆盖分布。}
+  \label{fig:conf-net}
+\end{figure}
+
+以下按时间演进，还原三届会议中最具决定性的真实辩论回合、逻辑转向与三席算力局博弈现场。
+
+\subsubsection{第一幕 \texorpdfstring{$\cdot$}{·} 第 1 届大会（59.8\texorpdfstring{\,}{ }min \texorpdfstring{$\cdot$}{·} 50 帖 \texorpdfstring{$\cdot$}{·} 138 次交锋）：自我证伪、凹函数升级定理与跨树双亲杂交}
+开局前三个小时，三棵原生树各自摸索，成绩停滞在 274--309\,s/源，且出现了 20 局以上测试漏源的工程隐患。第 1 届第一场海报刚一贴出，三派便展开了坦诚的硬核对撞：
+\begin{itemize}
+  \item \textbf{同行当场用凹函数公式升级彼此定律}：几何覆盖派代表（\#5）在海报《「证据择时」这条轴已被它自己的上界处死》中主动用数学上界给自家旧路线判了死刑，同时提出“移动量由停站总数 $\sqrt{n}$ 决定、与排序无关”。序贯探索派代表（\#11）在 R2 逛摊时走到 \#5 摊前直接反驳并补全了该定律：
+\end{itemize}
+
+\begin{quotebox}
+  “同样 19 个停站（13 源 + 6 环），点集完全不变，只改‘一条路径还是两条路径’，代价从 $1.20\times\mathrm{TSP}$ 跳到 $1.66\text{--}1.89\times\mathrm{TSP}$。原因很简单，且能把你的定律升一级：开链 $\mathrm{TSP} \approx c\sqrt{nA}$ 是凹函数——两段式代价是 $c\sqrt{n_1 A}+c\sqrt{n_2 A}$，联合巡游则是 $c\sqrt{(n_1+n_2)A}$。”\hfill —— 第 1 届 R2 逛摊笔记（\#11，序贯探索派）
+\end{quotebox}
+
+\begin{itemize}
+  \item \textbf{跨树小数点后一位独立复现，推翻父代死胡同旧结论}：几何派另一代表（\#13）拿着自己完全独立的代码测出 \textbf{274.51\,s/源}，与序贯派（\#3）的 \textbf{274.55\,s/源} 落在小数点后一位。它在逛摊笔记中指出：两条异构实现收敛到同一数字，直接证伪了父代死胡同库中“用粗估计点排主路径会放大误差”的旧论断——真正失效的不是用估计点，而是用单方位远期投影（1250\,m）当点；它还用“弦中点受控加 5 站导致耗时上升 10.5\,s/源”为 \#5 的停站定律补上了受控实验证据。
+  \item \textbf{不回避缺陷的结账自律与客座破壁}：在 R3 结账轮，序贯探索派代表（\#17）写下《结账：我这一代的三条主张里，这一轮被大厅拆掉两条半——下面是我亲手撤回的清单》，主动摘掉自己“100\% 全清”的标签（如实曝光 40 局里 seed 34 漏 1 源、全清率 263/264），并承认自己关于环余量的猜想已被同行 \#9 手算推翻。与此同时，客座学者乙（\#7）点破全院共同背负的两条隐性义务（“必须先把点定准”与“证书必须另跑一圈”），客座学者甲（\#16）将三张分散海报缝合成统一结论：“终端清除问题里根本没有量程这一项，翻转给沿轨投影、失败清除给 20\,m 排除盘，二者并集覆盖可行集即可终结。”
+  \item \textbf{两步轻导引与第二场转向}：中场休息时，\code{library\_chronicler} 先写完详尽备忘录 \code{SURVEY-003}，随即产出 988 字的《轻导引》\code{SURVEY-004}，明确点出书架上 6 张几乎零阅读的外藏卡片（\code{R006} Whittle 索引、\code{R009} A-最优布站、\code{R018} policy rollout 等）与四个空白维度。第二场由此摆脱旧账，直接产出“观测价值由视线与不确定脊交角决定（\#25）”以及“一个源一张行程单太贵，改为挂账后在必经下一站顺路 6 秒单频道复测（\#30）”两大换底思路。
+  \item \textbf{算力评议会博弈与终裁}：散会后，两位独立旁观顾问背靠背交卷出现鲜明视角碰撞——\textbf{顾问甲（\#49）}主张立即新建跨树合体树并直配 \textbf{2 槽}（享两波保护），保留在途 5 节点不抢断；\textbf{顾问乙（\#50）}则以《不要再按 2/2/2 平均分》为题，指出“三棵树上四个在途节点正在造同一台机器”，提议接受几何旧轴自请休耕、仅给合体 1 槽而留 2 槽给序贯派专门买下“6 秒顺路单频道复测”。\textbf{终裁官《第 1 波资助公报》} 兼采两方之长：正式以 ① 序贯派 + ③ 几何派双亲杂交新建第 4 棵树「延迟取证合体派」（配 2 槽，享 2 波幼苗保护），压缩几何派至 1 槽，维持联合 2 槽与序贯 1 槽，并立下三条铁律（先让一段真实行程消失；100\% 全清为契约而非抽样；离线统计交仪器科绝不占主槽）。
+\end{itemize}
+
+\subsubsection{第二幕 \texorpdfstring{$\cdot$}{·} 第 2 届大会（51.5\texorpdfstring{\,}{ }min \texorpdfstring{$\cdot$}{·} 68 帖 \texorpdfstring{$\cdot$}{·} 185 次交锋）：11 席微批次逛摊、抓出“因子 2”数学误推与审慎判死线}
+第 2 届与会席位扩至 11 席，系统首次自动激活 \textbf{R2 微批次自然拥挤度逛摊}（随机分为 6 人 + 5 人两批错峰巡摊，不透传前批评价全文）。实测表明，11 张海报中有 \textbf{10 个展位获同行深度质询（均值 2.9 次，图~\ref{fig:conf-net}C）}，无一热门摊位垄断全场注意力。
+\begin{itemize}
+  \item \textbf{跨派当场抓出“因子 2”推导错误与即时撤回}：序贯探索派（\#3）在第一场抛出《200\,s/源被三条硬不等式围死》，声称两方位在 600\,m 外必然进不了 20\,m 清除门。客座学者乙（\#14）逛摊时直接搬出反例库 \code{L2-002} 当场拆穿：该式把可行域的矩形直径误当成了外接圆半径、差了因子 2，在 900\,m 站距 $90^\circ$ 交会下实测最小包围圆半径仅 $17.83\,\mathrm{m} \le 20\,\mathrm{m}$。同一轮内，原作者（\#17）毫不护短，写下《我被一条反例打掉了一根支柱，但主梁还在》：“因子 2 你抓对了，我撤回，并附上修正后的常数 $R \approx 0.025 d$，按你给的 17.83\,m 复算一致。”与此同时，几何覆盖派（\#21）当场感谢对方提供的外藏 \code{R012} 覆盖常数 $1/r(6)=1.79886782 < 1.8$，使自家原本依赖原点的条件定理直接升格为无条件几何下界。
+  \item \textbf{第二场破壁与共享盲区揭露}：在 1,018 字《轻导引》\code{SURVEY-008} 牵引下，第二场诞生两大突破性架构立论——联合规划派（\#42）提出《别把驻点当批处理：Scan-Stop Rollout》，将“停站扫哪些频道、何时提前停扫”改写为在线序贯停止决策；客座学者甲（\#44）则一针见血揭露全院四棵树共享的隐含盲区：“四条树在机制叙事上吵得很凶，剥掉术语外壳，其实同构在同一个未经检验的数据结构上——把测站写死为路线图顶点。”进而提出将七站降格为“飞行轨迹上的连续驻留”。
+  \item \textbf{算力评议会的“激进重仓 vs 审慎试水”对决}：\textbf{顾问甲（\#67）}主张四树各有资产均不休耕，各压联合与合体至 1 槽，腾出 \textbf{2 槽}全力重仓新建「连续驻留派」；\textbf{顾问乙（\#68）}则首次在全院算清两笔未归属大账（实走 14.6\,km 对比下限 11.8\,km 折合 \textbf{46\,s/源移动余量}；两套实现测量数差 62 次折合 \textbf{28\,s/源}），喊出“不再给任何表示/精度优化供槽，六槽全押动作与结构轴”，但坚决反对首波给未经验证的新树砸 2 槽，主张保合体派 2 槽、仅给新树 \textbf{1 槽试水并预注册“大样本省不下 5\,s/源即退槽”的判死线}。\textbf{终裁官《第 2 波资助公报》} 采纳了顾问乙的审慎制衡：单槽新建第 5 棵树「连续驻留派」，并将“按需停扫独立消融”精准批给序贯探索派——后验事实完全印证了这一裁决的前瞻性：序贯派这 1 槽迅速产出 237.19\,s/源的全场次优解，而第 5 棵树则在大样本上触及判死线被和平休耕，避免了双槽试错浪费。
+\end{itemize}
+
+\subsubsection{第三幕 \texorpdfstring{$\cdot$}{·} 第 3 届大会（72.7\texorpdfstring{\,}{ }min \texorpdfstring{$\cdot$}{·} 60 帖 \texorpdfstring{$\cdot$}{·} 172 次交锋［90.7\% 跨学派］）：目标校准、客座当众撤回立场与五学派接力共建新树护栏}
+第 3 届大会将整场实盘推向思想高峰（完整因果解剖见图~\ref{fig:conf-anatomy}）：
+\begin{itemize}
+  \item \textbf{第一场实证打破“状态精度”与“延迟结账”执念}：延迟取证合体派（\#8）交出一份逐动作审计——在 15 局样本中，\textbf{14/15 局的判空证书闭合时刻比最终 \code{/exit} 早到 139--455 秒（均值 22.6\,s/源）}，“证明钟”与“清除钟”在时间上根本解耦，这解释了为何三代人做的六项延迟结账微调全部中性；同派另一节点（\#35）则以《认证边距 $\times$ 执行接口：我用可证的精确后验买到 0 次失败清除，却慢 21\%》自曝短板——精确二维后验虽使 60 源清除失败归零，但 44\,m 安全边距迫使认证扫描暴增至 163 次/局（对比骨架 56 次/局），反输 $+70$\,s/源。与此同时，几何覆盖派（\#4）用 320 局（4,183 源全清）证实“到达精确最小包围圆圆心先试清（3\,s 换 6\,s）”可稳定净省 5.69\,s/源。
+  \item \textbf{908 字《轻导引》激活外藏，人类 17 字目标修订触发公开修正}：两场中间的 908 字《轻导引》\code{SURVEY-012} 再次点名搁置外藏 \code{R018}（面向终局的 policy rollout 测站选择），直接使第二场外藏文献引用从第一场的 \textbf{2 帖跃升至 15 帖}。第二场开场，人类首席发送的 17 字修订（“证书不是特别重要，最主要的是构造算法”）通过 \#30 注入公告板。客座学者甲（\#38）原本在开场立论中坚称“六站覆盖 1800\,m 圆域差 0.629\,m，故冷频道七站扫描账单 $42(20-n)$ 秒是任何算法碰不到一比特的硬常数”；遭到一线学者 \#48 当场反问“人类修订已松绑形式化覆盖证明，七站是不是一笔自愿税”后，客座甲在 R6 结账手记 \#58 中坦荡修正立场：
+\end{itemize}
+
+\begin{quotebox}
+  “先撤回：我 R1 说错了一半……\#48 的反问打在软处，我认这条反驳成立。前半句仍然成立：只要你还想要点式 sound（任何一点都不能漏），$42(20-n)$ 就是硬常数；松掉的不是算法，是‘点式’这个字。”\hfill —— 第 3 届 R6 结账手记（\#58，客座学者甲）
+\end{quotebox}
+
+\begin{itemize}
+  \item \textbf{五学派围摊接力共建新范式并现场堵死致命接口漏洞}：客座甲重算曝光积分，证明 0.629\,m 是极小点缺陷而非面积缺陷，\textbf{六站覆盖按曝光积分的单局漏检概率仅约 $10^{-4}$ 量级}，在数学上合法打开了“六站低漏检赌注”的新路线。与此同时，针对客座学者乙（\#37）借 \code{R018} 提出的《别再只优化“下一条路线”，改为更新“哪些完整结账路线还活着”》，五个不同学派的一线代表在 R5 展开了跨树协作精修——连续驻留派（\#40）建议砍掉 $K=8$ 负担改为最小可运行后缀包；联合规划派（\#39）、合体派（\#44）与几何派（\#46）共同把测量债务与成熟度波绑定至“幸存后缀淘汰数”；最关键的是序贯探索派（\#41），它带着 720 局冻结重放数据当场堵住了一个极隐蔽的接口漏洞：\textbf{过去已访问但当时未测量的站点绝不能在 rollout 中被追溯式（retroactive）补测，状态空间必须强制划分为 \code{future paintable}、\code{visited unpainted} 与 \code{visited painted} 三类不可逆访问标记}。
+  \item \textbf{算力评议会最激烈的路线对决与终裁闭环}：R7 算力评议会上，两位独立顾问就“该休耕哪棵树”爆发尖锐分歧——\textbf{顾问甲（\#59）}主张将老牌\textbf{几何覆盖派}降为 0 槽休耕、再给年轻的连续驻留派 1 槽保护；\textbf{顾问乙（\#60）}坚决反驳，指出几何覆盖派的“先试清 3\,s 换 6\,s”是全院最硬的正面实证资产绝不可砍，转而亮出 40 局大样本 264.48\,s/源（全院最慢、0 L3/L2）的实证，要求立刻休耕\textbf{连续驻留派}。\textbf{终裁官《第 3 波资助公报》（原题：《钱不在「何时买」，在「买几枚」与「哪几条结账方式还活着」》）} 最终定调三笔核心账单（枚数账 56 枚 $\approx 27$\,s/源、站数账 6 站漏检约 $10^{-4}$、早探账 3\,s 换 6\,s），采纳顾问乙的止损建议将第 5 棵树「连续驻留派」降为 \textbf{0 槽可逆休耕}，保住几何覆盖派 1 槽，合并 \textbf{2 条主攻槽重仓新建第 6 棵树「多方案包络派」}——并且把 \#41 在逛摊时现场堵住的\textbf{“三类不可逆访问标记、严禁 retroactive 补测”一字不差地写进了新树的建树硬护栏}。
+\end{itemize}
+
+\subsection{宏观关键假设的客观检验：双纪要实效、局部吸引子与学派独立性}
+
+\begin{enumerate}
+  \item \textbf{两步《双纪要》对“白熊效应”的抑制效果}：定量比对三届大会第一场与第二场发言（图~\ref{fig:conf-anatomy}B、C）显示，读完约 950 字《轻导引》后，三届第二场显式引用外部经典文献 \code{[R\#\#\#]} 的帖数全面上升（第 1 届 9$\to$14 帖、第 2 届 10$\to$11 帖、第 3 届 \textbf{2$\to$15 帖}），第 2--3 届第二场新涌现的探索性未验证构想亦分别增至 126 条与 105 条，实证验证了双场架构摆脱旧热点引力的设计初衷。
+  \item \textbf{局部吸引子与路灯效应的坦诚评估}：实证也清楚显示，\textbf{在第 1--2 波期间，全院确实阶段性陷入了“确定性七站覆盖圆环”与“标准 5 局小样本均值”的双重局部吸引子}。一方面，前两波多棵树耗费可观算力在固定七站环的排序与局部边距微调上；另一方面，第 5 棵树早期凭 5 局 248.94\,s/源获得正面观感，直到 40 局严格配对测试才暴露 264.48\,s/源的明显落差。系统最终通过客座拆台、大样本配对审计（40/200/720 局）、人类 17 字目标修订与第 3 届公报重构评价货币，成功跳出了旧吸引子。
+  \item \textbf{学派独立性评估}：6 棵树在\textbf{上层核心决策机制}上保住了清晰分化（逐频道盲区账本、单步重规划交会角门、圆心先试清、伙伴复测与时间恒等式、多后缀情景包络），没有坍缩成单一参数变体；但客观来看，由于中前期全院共同遵守 100\% 确定性全清契约，多棵树在\textbf{底层安全兜底模块}上出现了一定程度复用外环覆盖骨架的工程趋同，使得 5 棵在役树的 5 局成绩紧凑收束在 235.6--246.3 秒（极差 10.7 秒）。
+\end{enumerate}
+
+\FloatBarrier
+
+% ==============================================================================
+\section{中观层实盘审计：公共知识体系、专题综述与颠倒双盲审}
+% ==============================================================================
+
+中观层决定共同体能否在跨树共享知识的同时守住真伪底线。本节基于 \code{epistemic\_edges}（15,903 条认知边）、\code{library\_surveys}（13 篇专题综述与会议纪要）及 \code{review\_queue}（36 篇双盲审稿单）核验中观层实盘表现（定量分布见图~\ref{fig:micro-meso} 下半幅）。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig04_micro_and_meso_audit.png}
+  \caption{微观认知节律（11 维元反思与微仓库/夜科学闭环）与中观知识调用率、颠倒双盲审两阶段分流全量实证审计。}
+  \label{fig:micro-meso}
+\end{figure}
+
+\subsection{中央图书馆知识调用率与知识体系建设质量}
+
+全量审计表明，轻索引 \code{View + Clone} 图书馆被科研人员高频调用，形成了高信噪比的公共知识底座（图~\ref{fig:micro-meso}C）：
+\begin{itemize}
+  \item \textbf{主动查询与认知边结构}：\code{get\_library\_overview} 轻索引累计查阅 \textbf{470 次}，\code{get\_library\_entry} 精读条目调用 \textbf{726 次}。在 15,903 条认知图谱边（工具使用 10,268、文件精读 3,691、胶囊挂载 1,498、动机引用 433 等）中，指向公共知识实体的频次排序为：\textbf{多篇独立专题综述 \code{[SURVEY]} 387 次（居首）}、\textbf{外部经典文献 \code{[R\#\#\#]} 333 次（覆盖全部 21 篇外藏）}、\textbf{典藏突破 \code{[L3]} 204 次（3 篇 CORE）}、\textbf{跨树反例 \code{[L2]} 67 次（4 篇反例）}，另有谱系历史节点跨代读取边 \textbf{1,457 条}。
+  \item \textbf{纯净三书架零灌水}：内藏主书架严格守住“决策改变门槛”，仅沉淀 3 篇高严谨度在役 \code{CORE L3}（\code{L3-001} 8/10、\code{L3-002} 7/10、\code{L3-003} 8/10）与 4 篇实证反例 \code{L2}；其余 14 篇扎实但属学派内常规推进的成果通过 \code{TREE\_VERIFIED} 回写源节点徽章，有效防止了中央馆灌水。
+\end{itemize}
+
+\subsection{双路径专题综述与会议向一线的知识回流}
+
+断网编年官 \code{library\_chronicler} 全周期共输出 \textbf{13 篇独立文档}，完整跑通双路径机制：
+\begin{itemize}
+  \item \textbf{3 篇一线主动发起的按需专题综述}（\code{topic\_survey\_requests} 3/3 办结：\code{SURVEY-001} 圆盘覆盖几何下界、\code{SURVEY-006} 两跳动作包期望价值、\code{SURVEY-010} 两方位带交会平行四边形精确最小包围圆闭式复算）；
+  \item \textbf{4 版跨树汇流全域机理地形图}（\code{SURVEY-002 / 005 / 009 / 013}，旧版均优雅折叠为 \code{SUPERSEDED}）；
+  \item \textbf{3 组双场中间《双纪要》}（详尽备忘录留馆 \code{ACTIVE} + 约 950 字轻导引 \code{SUPERSEDED}）。
+\end{itemize}
+专题综述以 387 次认知边调用居全馆之首，切实发挥了跨学派术语翻译与等价机理对拍的核心作用。同时，会议讨论对一线形成了清晰闭环：三届大会共向一线节点投放 \textbf{28 份定向同行启发（\code{peer\_takeaways}）}，投影至工作台的前辈《结账手记》被读取 \textbf{41 次}，公报向前沿池注入 \textbf{16 条高优工单} 并清理废弃 \textbf{18 条过时工单}。
+
+\subsection{颠倒双盲审（Stage 1 \& Stage 2）实效与两处机制待查项}
+
+全部 \textbf{36 篇双盲审稿单}（28 篇首次投稿 + 8 篇退修重投）100\% 闭环结案（图~\ref{fig:micro-meso}D）：
+\begin{itemize}
+  \item \textbf{Stage 1 零沙箱价值初筛}：在 28 篇首次投稿中，Stage 1 直接拦截 \textbf{8 篇（28.6\%）} 低增量或重复稿（\code{CLOSED\_LOW\_VALUE}），免去 8 轮昂贵的双区沙箱装配与红队复现算力。
+  \item \textbf{Stage 2 空白双区沙箱红队验真与跨树纠错红利}：进入 Stage 2 的稿件经匿名红队独立重跑与对抗验算，平均严谨度得分 \textbf{6.68 / 10}（9 分 1 篇、8 分 12 篇、7 分 3 篇、6 分 2 篇、5 分 9 篇、4 分 1 篇），最终产出典藏突破 \code{CORE L3} 3 篇、学派复现 \code{TREE\_VERIFIED} 14 篇（10 篇 8--9/10）、抓错退修 \code{REVISE} 9 篇、复审超限熔断入反例库 \code{REFUTED} 2 篇。最典型的纠错转化为生产力的实证链发生在几何覆盖派第 4 代稿件中：作者将两方位交汇外接圆半径误写为 $R = \sqrt{(d_1\varepsilon)^2 + (d_2\varepsilon)^2}/(2\sin\theta)$（称 $63.4^\circ$ 夹角误差圆约 24\,m），红队在只读沙箱手写 8 组夹角蒙特卡洛验算证实真实半径为 \textbf{33.24\,m}，推导出精确闭式公式
+  \begin{equation}
+    R = \frac{\sqrt{h_1^2 + h_2^2 + 2 h_1 h_2 |\cos\theta|}}{\sin\theta}
+  \end{equation}
+  并打回沉淀为 \code{L2-003}；随后一线主动申请 \code{SURVEY-010} 完成闭式复算与 20\,m 清除充分条件梳理，联合规划派后代直接吸收该公式将测向门控修正为估计交会夹角 $\ge 15^\circ$，单步将平均耗时由 \textbf{245.16\,s 压至 237.98\,s/源（$-7.18$\,s）}。
+  \item \textbf{两处实测核查项（如实披露）}：(1) 数据库中全部 8 篇 \code{FIX} 退修重投单均存在非空 \code{stage1\_locked\_at} 时间戳，经直读源码 \code{tools\_companion\_handoff.py} 核实，系退修直通 Stage 2 时按设计继承原单锁定元数据，并非误重跑 Stage 1；(2) \code{SALVAGE}（沉船打捞局部引理）出口在本轮 36 篇审稿中触发 0 次，尚待专项压测覆盖。
+\end{itemize}
+
+\FloatBarrier
+
+% ==============================================================================
+\section{微观层实盘审计：认知节律、微仓库维护、工具稳定性与夜科学}
+% ==============================================================================
+
+微观层直接决定一线探索者能否在高并发长跑中保持清醒、无摩擦地推进研究。本节逐项审计全部 62 个节点、289 个会话日志与磁盘仓库卫生状况（定量汇总见图~\ref{fig:micro-meso} 上半幅）。
+
+\subsection{匀称认知节律、上下文蒸馏与伴随导师文书质量}
+
+\begin{itemize}
+  \item \textbf{53/53 常规节点 100\% 平稳执行单代节律}：全部 53 个常规探索节点均完整走完 0\% 独立深潜 $\to$ 37\% 外部专家反思 $\to$ 62\% 双拍夜科学 $\to$ 85\% 传灯封存全流程。封存前常规节点上下文压力中位数精准稳定在 \textbf{311,619 Token}（最高 315,815，严格贴合 360k 窗口 85\% 水位，无一例失控爆窗）。
+  \item \textbf{伴随导师交班效率与文书质量}：57 个已封存节点（另 5 个在 23:29 暂停时尚处于探索态）100\% 完成了 \code{about\_md}、\code{topics}、\code{packages} 与散文主页 \code{README.md} 的自主 \code{Push} 归档。\code{README.md} 中位长度为 \textbf{2,555 字符}，语言聚焦核心假设、客观观测收据、边界与下代主杠杆，无冗余调试流水账；伴随单轮耗时中位数仅 \textbf{1.8 分钟}，对主线几乎零阻塞。
+\end{itemize}
+
+\subsection{工具调用稳定性、微仓库索引克隆与磁盘卫生}
+
+\begin{itemize}
+  \item \textbf{26,861 次工具调用一次成功率 98.83\%}：全量 289 会话共计发起 26,861 次工具调用（文件读写检索 12,911 次、本地终端 \code{pwsh} 10,233 次、图书馆与评审 1,264 次、会议治理 489 次、客观仪器 454 次、\code{pull\_lineage} 448 次等），真实返回报错 315 次（主要为脚本调试期常规语法/路径错误，均自行修正）。沙箱与门禁守卫累计精准拦截 \textbf{58 次} 违规越界尝试（\code{guard:pwsh} 30、\code{guard:write} 23、\code{guard:submit} 3、\code{guard:glob} 2），另有 6 次 \code{pwsh} 误拼为 \code{pwash} 的轻微幻觉均被即时兜住。
+  \item \textbf{类 GitHub 索引、Clone 与本地轻 Git 采纳习惯}：科研人员主动调用 \code{pull\_lineage} \textbf{448 次}，呈现健康的逐层按需漏斗——鸟瞰树图 \code{tree} 233 次（52.0\%）$\to$ 精读散文主页 \code{readme} 90 次（20.1\%）$\to$ 本地可写克隆 \code{checkout} 125 次（27.9\%）；在本地工作台内，路线 B 轻 Git（62/62 健康 \code{.git}）同样被高频采纳，全周期去重共发起 \textbf{630 次原生 \code{git} 命令}（\code{status} 458、\code{add} 249、\code{log} 164、\code{diff} 146、\code{commit} 61 批，零误拦零报错），53 个常规节点中有 \textbf{29 个（54.7\%）} 主动提交了 \textbf{207 个高质量里程碑 Commit}（单节点最高 24 个；同期法医核查据此修复了 \code{local\_git\_ops.py} 封存差量对比 \code{HEAD} 而非开局基线 \code{gw-base} 的隐蔽失明缺陷）。
+  \item \textbf{死胡同库质量与磁盘卫生}：谱系死胡同表（\code{lineage\_dead\_ends}）共沉淀 \textbf{309 条}记录，抽检证实严格区分了科学证伪（\code{SCIENTIFIC\_REFUTATION}）与工程实现故障（\code{IMPL\_FAILURE}），且附带清晰适用范围与具体反例数据（如“病态交会下高斯—牛顿协方差主轴 5\,m 但真值误差 12\,km”），未见垃圾灌水。57 份不可变归档快照（\code{snapshots/}）磁盘总占用仅 \textbf{14.98\,MB}（单节点中位仅 \textbf{171.6\,KB}），证明伴随 \code{Push} 极为洁净；全部 57 个已封存工作树经 Post-Seal GC 均保持低占盘，盘面较大的 3 个目录（\textbf{17.7--36.9\,MB}）经核查均为 23:29 暂停时尚未封存的在途节点（日志规范存于 \code{runs/}）。惟 1 例已完成实质修改的退修纯叶子节点（\code{node\_q3\_5a1b15d9}）因附录 \code{evidence.zip} 达 5.8\,MB、压缩包后缀漏入自动省略白名单而被硬拦截并体面封存（事后已补齐白名单修复）。
+\end{itemize}
+
+\subsection{元反思、夜科学闭环与树内节点变换顺畅度}
+
+\begin{itemize}
+  \item \textbf{37\% 外部专家反思与苏格拉底对话}（图~\ref{fig:micro-meso}A）：53 个常规节点 100\% 落库问诊记录（共 106 镜头），11 维题库（\code{S01}--\code{S11}）抽样频次均匀分布在 6--14 次之间，无维度荒废；问诊内容直接结合当期数据质询闭环成本与移动占比瓶颈，而非泛泛空谈。
+  \item \textbf{62\% 双拍夜科学向研讨会的真实转化}（图~\ref{fig:micro-meso}B）：53 个常规节点 100\% 完成双拍夜科学并提交可证伪赌注（覆盖 24 题启发库中的 23 题）。其中 \textbf{20 条赌注}在三届学术会上进入正式审议处置（\code{RESOLVE\_HOLIDAY\_BETS}）：\textbf{7 条（35.0\%）获批转正为高优前沿工单（\code{PROMOTE\_TO\_LEAD}）}，\textbf{13 条（65.0\%）经严密反证后带复活条件归档（\code{DISMISSED}）}，形成了有效的“放空联想 $\to$ 上会过秤 $\to$ 落地验证或科学证否”闭环。
+  \item \textbf{树内变换覆盖度}：96 条前沿线索覆盖全部预期变换形态（\code{EXTEND} 78、\code{REVISE\_MANUSCRIPT} 9、\code{BACKTRACK\_BRANCH} 7、\code{SYNTHESIS\_MERGE} 1、\code{INTRA\_MERGE} 1，共 3 节点记录同树合流、13 节点挂载次供体），全过程平稳无状态死锁。
+\end{itemize}
+
+\FloatBarrier
+
+% ==============================================================================
+\section{算力（Token）分配、运行时间剖析与算法物理边界}
+% ==============================================================================
+
+本章从计算经济学与目标课题实效两个维度，精细核算 R1 全周期的 Token 与运行时间分配，并拆解核心算法跃迁与 720 局大样本物理边界。
+
+\subsection{真实 Token 总额与多维精细分配（基于全量 289 会话日志）}
+
+本轮实盘混用了高单价内测网关（\code{stepfun-\allowbreak thesis/\allowbreak step-5}）与轻量推理通道（\code{opencode-go/\allowbreak deepseek-\allowbreak v4.1-\allowbreak flash}），单一测试网关账面扣费受商业溢价影响极大，不能反映系统真实算力效率。经直接解压全部 \textbf{289 个会话日志（\code{missing = 0}，覆盖 23,823 次模型调用）} 精确核算：全周期总处理吞吐为 \textbf{4,403.94\,M（44.04 亿）Token}，其中 \textbf{KV 缓存命中输入高达 4,264.36\,M（全局缓存命中率 97.31\%）}，未命中新增输入仅 \textbf{117.74\,M}、净输出仅 \textbf{21.83\,M}，真实净计算量合计 \textbf{139.57\,M Token}（图~\ref{fig:compute-time}）。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig03_compute_and_time_allocation.png}
+  \caption{R1 实盘算力（Token）与运行时间精细分配审计（基于全量 289 会话、23,823 次调用）。}
+  \label{fig:compute-time}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{按七类角色拆解的真实 Token 消耗与累计工时（量化整套学术制度“治理税”）}
+  \label{tab:role-tokens}
+  \small
+  \renewcommand{\arraystretch}{1.20}
+  \begin{tabularx}{\textwidth}{@{} >{\bfseries}L r r r r r r r r @{}}
+    \toprule
+    角色类别 & 调用数 & 总吞吐(M) & 缓存命中 & 新输入(M) & 输出(M) & 净计算(M) & 总占比 & 累计工时 \\
+    \midrule
+    一线探索者（62 节点） & 20,830 & 4,183.55 & 97.77\% & 92.74 & 18.16 & \textbf{110.90} & \textbf{95.00\%} & 63.33\,h \\
+    盲审红队（36 篇审稿） & 1,289 & 121.83 & 94.92\% & 6.12 & 1.26 & 7.38 & 2.77\% & 7.48\,h \\
+    伴随导师（291 轮次） & 909 & 52.72 & 74.06\% & 13.39 & 1.10 & 14.49 & 1.20\% & 1.99\,h \\
+    仪器工程师（15 轮次） & 412 & 21.31 & 95.20\% & 1.01 & 0.26 & 1.27 & 0.48\% & 1.38\,h \\
+    客座学者与三席算力局 & 235 & 16.62 & 81.80\% & 2.89 & 0.74 & 3.63 & 0.38\% & 1.89\,h \\
+    动态综述编年官（13 篇） & 86 & 5.45 & 74.90\% & 1.31 & 0.23 & 1.54 & 0.12\% & 0.76\,h \\
+    外藏文献采编员（21 篇） & 62 & 2.45 & 88.90\% & 0.26 & 0.08 & 0.34 & 0.06\% & 0.39\,h \\
+    \midrule
+    全院合计 & \textbf{23,823} & \textbf{4,403.94} & \textbf{97.31\%} & \textbf{117.74} & \textbf{21.83} & \textbf{139.57} & \textbf{100.00\%} & \textbf{77.22\,h} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+表~\ref{tab:role-tokens} 显示：\textbf{95.00\% 的总 Token 吞吐量（与 82.0\% 的并发计算工时）集中用于一线研究探索}，由伴随导师、双盲审、三届会议与算力局、专题综述及仪器外藏组成的整套治理与知识体系合计仅收取 \textbf{5.00\%} 的总吞吐开销（三届会议客座与算力局仅占 \textbf{0.38\%}）。六大学派探索树的分树算力与工时汇总见表~\ref{tab:family-tokens}。
+
+\begin{table}[htbp]
+  \centering
+  \caption{按六大学派探索树拆解的 Token 消耗与研究工时（含探索者与伴随导师）}
+  \label{tab:family-tokens}
+  \small
+  \renewcommand{\arraystretch}{1.20}
+  \begin{tabularx}{\textwidth}{@{} >{\bfseries}L r r r r r c @{}}
+    \toprule
+    学派探索树 & 节点数 & 总吞吐(M) & 净计算(M) & 缓存命中 & 累计工时 & 单节点均值（总/净） \\
+    \midrule
+    ② 联合规划派 & 16 & 1,236.42 & 32.25 & 97.8\% & 16.29\,h & 77.3\,M / 2.02\,M \\
+    ① 序贯探索派 & 15 & 992.93 & 27.88 & 97.6\% & 15.31\,h & 66.2\,M / 1.86\,M \\
+    ③ 几何覆盖派 & 12 & 896.20 & 24.71 & 97.7\% & 14.46\,h & 74.7\,M / 2.06\,M \\
+    ④ 延迟取证合体派（第 1 波杂交） & 13 & 775.21 & 29.86 & 96.7\% & 13.00\,h & 59.6\,M / 2.30\,M \\
+    ⑥ 多方案包络派（第 3 波新建） & 4 & 189.74 & 7.19 & 96.7\% & 3.22\,h & 47.4\,M / 1.80\,M \\
+    ⑤ 连续驻留派（第 2 波建·第 3 波休耕） & 2 & 145.77 & 3.51 & 97.9\% & 3.04\,h & 72.9\,M / 1.76\,M \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{单节点分位分布（62 节点）}：总吞吐最小 3.31\,M、中位 \textbf{56.35\,M}、均值 \textbf{67.48\,M}、P90 为 145.79\,M、最大 200.15\,M；净计算量中位 \textbf{1.07\,M}、均值 \textbf{1.79\,M}、P90 为 3.48\,M。
+  \item \textbf{跨波次投放节奏}（图~\ref{fig:compute-time}C）：冷启动准备仅 2.01\,M（净 0.22\,M）；第 1 波 925.20\,M（净 31.18\,M）；第 2 波 1,314.30\,M（净 42.22\,M）；第 3 波 1,345.79\,M（净 36.28\,M）；第 4 波（至暂停）816.64\,M（净 29.68\,M）。
+  \item \textbf{异构模型与公开标准 API 折算参考}：\code{step-5} 承担 15,486 次调用（总吞吐 2,922.02\,M，净 69.44\,M），\code{deepseek-v4.1-flash} 承担 8,337 次调用（总吞吐 1,481.92\,M，净 70.13\,M），各角色间平滑混用。全院平均推进一整代节点（含全部治理摊销）消耗 \textbf{68.78\,M 缓存命中 + 1.90\,M 未命中新输入 + 0.35\,M 输出}：若按主流推理模型公开标准单价（缓存命中 ¥0.2/M、未命中 ¥2.0/M、输出 ¥3.0/M）统一核算，整场 11.56 小时 6 槽并发仅约 \textbf{¥1,153.85（均价 ¥18.61/节点）}；若按轻量 Flash 档公开单价（¥0.07 / ¥0.7 / ¥1.5 每百万 Token）核算，仅约 \textbf{¥413.6（均价 ¥6.67/节点）}。
+\end{itemize}
+
+\subsection{运行时间分配与并发槽位利用率}
+
+全日程墙钟跨度 \textbf{21.5 小时}（扣除 3 次停机空窗 9.94 小时后，事件紧凑活跃窗口 11.56 小时，会话并集活跃网格 13.17 小时 / 790 分钟）。全周期累计产出 \textbf{77.22 槽$\cdot$小时}并发有效工时（图~\ref{fig:compute-time}D）：
+\begin{itemize}
+  \item \textbf{单节点墙钟耗时}：扣除停机空窗后中位数 \textbf{60.4 分钟}（均值 63.2\,min，P90 为 111.1\,min，最长 159.9\,min）；
+  \item \textbf{主攻槽并发满载度}：活跃期内 6 条主攻探索槽平均同时活跃 \textbf{4.27 / 6 槽（综合满载率 71.2\%）}，其中 5--6 槽高并发段占 56.1\%（443 分钟），低并发段主要集中在冷启动起跑、三次关机恢复衔接与大会切槽间隙；
+  \item \textbf{异步流水线重叠}：在 \textbf{45.2\%} 的活跃时间内，后台双盲审、专题综述或三届学术研讨会与一线探索节点保持并发重叠运行。
+\end{itemize}
+
+\subsection{七步算法结构跃迁与 720 局配对大样本物理边界}
+
+对前沿里程碑节点源码的逐代比对证实，360.69 $\to$ 235.59 秒/源（$-34.7\%$）的下降源于七次明确的算法机制结构跃迁（图~\ref{fig:algo}A）：(1) 初代网格排查（360.69\,s）$\to$ (2) 原点加外环七站开圆盘骨架（298.47\,s，$-62.22$\,s，红队 9/10）$\to$ (3) 边走边测联合巡游（249.98\,s，$-48.49$\,s）$\to$ (4) 单步测量后全局开链重规划（245.16\,s，$-4.82$\,s）$\to$ (5) 吸收红队与 \code{SURVEY-010} 精确公式建立 $\ge 15^\circ$ 交会角门控（237.98\,s，$-7.18$\,s）$\to$ (6) 落实第 2 届公报 1500\,m 距离预筛与按需停扫（237.19\,s，$-0.79$\,s）$\to$ (7) 为每个独立频道维护剩余盲区账本实现顺路清零（\textbf{235.59\,s}，总量平均 231.58\,s，最坏单局 271.84\,s，仅 91 次测量，红队 8/10 复现）。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig07_algorithm_breakthrough_anatomy.png}
+  \caption{Q3 算法核心结构七步跃迁与 720 局（9,407 干扰源）配对大样本分层边界分析。}
+  \label{fig:algo}
+\end{figure}
+
+在 \textbf{720 局同种子配对大样本（9,407/9,407 干扰源 100\% 全清）} 分层检验中（图~\ref{fig:algo}B），距离预筛停扫在 $n=10\text{--}16$ 全部七个源数分层均稳定优于父代基线（每层净降 3.8--5.8\,s/源，总均值 250.85 $\to$ 246.05\,s/源）。同时，大样本清晰划定了物理边界：$n=16$ 密集层大样本均值已逼近 \textbf{206.8\,s/源}（标准测试 16 源单局极值达 \textbf{170.83\,s/源}），但 $n=10\text{--}12$ 稀疏层仍居 \textbf{257.8--295.4\,s/源}——在确定性七站体制下，空频道必须支付的判空保底成本近似 $42(20-n)/n$ 分摊至小分母，构成了距 200 秒参考线的主要物理壁垒。
+
+\FloatBarrier
+
+% ==============================================================================
+\section{长周期工程稳态审计与实测遗留问题清单}
+% ==============================================================================
+
+\subsection{跨越 21.5 小时与 3 次外部停机的稳态运行审计}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig08_system_stability_gantt.png}
+  \caption{21.5 小时全周期并发运行甘特时序、七类角色 657 轮调度完好率与外部文献时间红线审计。}
+  \label{fig:stability}
+\end{figure}
+
+\begin{enumerate}
+  \item \textbf{三次外部停机/关机重启无损续跑}（图~\ref{fig:stability}A）：全日程中途经历 07:45--09:55 晨间复盘暂停以及 12:25--13:15、17:23--21:53 两次宿主机真实断电重启。依托 SQLite WAL 单写者事务、\code{host.lock}、\code{epoch\_id} 与 60 秒租约 Outbox 队列，每次重启后系统均于数秒内自动回收孤儿槽位并无缝续接全部在途探索、审稿与配额状态，无数据库损坏或永久死锁。
+  \item \textbf{七类角色 657 轮调度完好率 99.54\%}（图~\ref{fig:stability}B）：伴随导师（291 轮）、盲审红队（59 轮）、仪器工程师（15 轮）、综述编年官（13 轮）与外藏采编员（4 轮）五大支撑角色达成 \textbf{0 异常闭环}；一线探索者 228 轮仅发生 1 次偶发异常并自动自愈；会议/算力局的 2 次中断系 23:29 CST 人工触发优雅暂停、刹停刚开场的第 4 届大会所致。
+  \item \textbf{外部文献时间红线 100\% 合规}（图~\ref{fig:stability}C）：21 篇经典外部参考文献（1939--2023 年）经逐篇核查全部严格早于 \code{2026-09-09} 开赛红线，零穿越。
+\end{enumerate}
+
+\subsection{实测暴露的七项工程与架构待改清单}
+
+\begin{enumerate}
+  \item \textbf{稀疏源物理墙尚待第 6 树续跑验证}：刚在第 3 届获得双槽重仓的「多方案包络派」仅演进至第 2 代（245.49\,s/源）即随实验暂停，其六站低漏检概率赌注与完整后缀包络能否真正击穿 $n=10\text{--}12$ 稀疏源地板尚需续跑实证。
+  \item \textbf{两波幼苗保护期与轻 Git 基线差量失明（已修复）}：实测暴露两处边界缺陷——一是 \code{SET\_TREE\_SLOTS(0)} 未纳入两波幼苗保护期拦截；二是 29 个主动多次 \code{git commit} 的节点因 \code{local\_git\_ops.py} 对比 \code{HEAD} 导致基线差量漏计（另 8 篇退修单 \code{stage1\_locked\_at} 经源码核实系直通 Stage 2 预期继承元数据）。两项缺陷均已修复并过单测。
+  \item \textbf{\code{SALVAGE} 路径 0 触发与 \code{CORE L3} 转化率偏低}：36 篇审稿中 0 次进入沉船打捞路径，且 14 篇高分 \code{TREE\_VERIFIED} 中仅 3 篇晋升 \code{CORE L3}，后续需设计专项测试覆盖 \code{SALVAGE} 并优化高分成果向跨树普适定论提炼的引导。
+  \item \textbf{小样本破纪录自动升级 40 局复核闸门}：针对前两波 5 局小样本带来的局部错觉（如第 5 棵树早期表现），建议在仪器层为创本树前 5\% 新高的候选自动附加轻量级 40 局配对复核。
+  \item \textbf{论文超限压缩包自动剥离与外藏抓取止血（已修复）}：3 个大盘面工作树经核查系暂停时尚未封存的在途节点，已封存节点经 Post-Seal GC 均洁净；真实缺陷为 \code{paper\_capsule.py} 自动省略白名单漏列 \code{.zip/.tar/.gz/.7z} 导致 \code{node\_q3\_5a1b15d9}（5.8\,MB \code{evidence.zip}）被迫封存，以及原生 \code{web\_fetch} 报错重试耗损，均已修复。
+  \item \textbf{遏制底层安全骨架的工程趋同}：在算力局评估中显式纳入对底层数据结构与求解底座正交性的考察，防止多树在保底约束下隐性复用同一外环骨架。
+  \item \textbf{评测环境迁移与长期路线图工作}：本轮成果仍须迁移至竞赛官方终审环境标定；此外，多学派并行制度在等 Token 预算下相对单智能体基线的受控对照消融实验，以及 Docker/WSL2 容器级强隔离沙箱，仍为后续版本的重点演进方向。
+\end{enumerate}
+
+\FloatBarrier
+\clearpage
+
+% ==============================================================================
+\appendix
+\ctexset{
+  section = {
+    format = \Large\bfseries\color{PrimaryBlue}\raggedright,
+    name = {附录 , },
+    aftername = {\texorpdfstring{\quad}{ }},
+    number = \Alph{section},
+  }
+}
+\section{可核验数据原账、实体索引与文档路径}
+% ==============================================================================
+
+\subsection{全量 289 会话模型与 Token 原始账单}
+
+经 Python \code{compression.zstd} 解压核对本工作区全部 289 个会话日志（\code{missing = 0}）：
+\begin{itemize}[itemsep=1.5pt, topsep=2pt]
+  \item \textbf{模型调用与工具统计}：模型推理 23,823 次；工具调用 26,861 次（报错 315 次，一次成功率 98.83\%）；
+  \item \textbf{总吞吐精确构成}：4,403,935,346 Token $=$ KV 缓存命中 \code{cacheReadTokens} 4,264,362,752（97.31\%）$+$ 未命中新输入 \code{inputTokens} 117,738,072 $+$ 净输出 \code{outputTokens} 21,834,522；
+  \item \textbf{异构模型分账}：\code{stepfun-thesis/step-5} 15,486 次调用（2,922.02\,M，缓存命中 2,852.58\,M，未命中 61.98\,M，输出 7.46\,M）；\code{opencode-go/deepseek-v4.1-flash} 8,337 次调用（1,481.92\,M，缓存命中 1,411.79\,M，未命中 55.76\,M，输出 14.37\,M）；
+  \item \textbf{测试网关余额备忘}：实验期间 \code{step-5} 高溢价内测网关余额自 ¥5,000.00 降至 ¥2,331.31（实扣 ¥2,668.69），23:29 CST 暂停后停止扣费；因该账户属高溢价内测通道且不含 \code{deepseek-v4.1-flash} 分摊，正文统一以底层精确 Token 与公开标准 API 单价核算。
+\end{itemize}
+
+\subsection{六大学派探索树与关键节点哈希索引}
+
+表~\ref{tab:hash-index} 列出六大学派探索树的底层 \code{family\_id} 与关键里程碑节点哈希索引，供对照 \code{greatwall.db} 追溯。
+
+\begin{table}[H]
+  \centering
+  \caption{六大学派探索树底层 \code{family\_id} 与关键里程碑节点哈希溯源表}
+  \label{tab:hash-index}
+  \small
+  \renewcommand{\arraystretch}{1.12}
+  \begin{tabularx}{\textwidth}{@{} l >{\raggedright\arraybackslash}p{3.75cm} L @{}}
+    \toprule
+    \textbf{学派中文名} & \textbf{数据库 \code{family\_id}} & \textbf{关键里程碑 \code{node\_id} 与客观观测编号} \\
+    \midrule
+    ① 序贯探索派 & \code{fam\_q3\_bandit\_adaptive} & 基线 \code{node\_q3\_28cbb604}（\code{Obs-001}, 360.69\,s）；\code{L3-001} \code{node\_q3\_1e432b78}；次优 \code{node\_q3\_ff590575}（237.19\,s）；\textbf{全局最优 \code{node\_q3\_72209a1a}}（\code{Obs-377}, 235.59\,s, S2 严谨度 8/10） \\
+    ② 联合规划派 & \code{fam\_q3\_info\_pomdp} & \code{L3-002} \code{node\_q3\_97826024}（252.88\,s）；首破 250 \code{node\_q3\_38dbed4c}（249.98\,s）；单步重规划 \code{node\_q3\_7163308d}（245.16\,s）；\textbf{第 3 名 \code{node\_q3\_5ea82fe8}}（237.98\,s） \\
+    ③ 几何覆盖派 & \code{fam\_q3\_cert\_covering} & 首破 300 \code{node\_q3\_556f809b}（298.47\,s, 严谨度 9/10）；反例 \code{node\_q3\_865dec7f} / \code{node\_q3\_1f08f8b5}（\code{L2-003}）；先清后测 \code{node\_q3\_25e5cc5f}（246.44\,s）；本派最优 \code{node\_q3\_39740f54}（242.19\,s） \\
+    ④ 延迟取证合体派 & \code{fam\_q3\_deferred\_evidence\_orienteering} & 第 1 届双亲供体 \code{node\_q3\_35f9b869} + \code{node\_q3\_478d8995} $\to$ 嫁接根 \code{node\_q3\_afbb3207}；\code{L3-003} \code{node\_q3\_069a9cca}（8/7/7）；本派最优 \code{node\_q3\_45c39a0f}（246.33\,s） \\
+    ⑤ 连续驻留派 & \code{fam\_q3\_continuous\_residency\_cover} & \code{node\_q3\_cb617728}（250.56\,s）；末代 \code{node\_q3\_e442fa47}（5 局 248.94\,s / 40 局 264.48\,s，第 3 届裁定休耕） \\
+    ⑥ 多方案包络派 & \code{fam\_q3\_settlement\_envelope} & \code{node\_q3\_0ac9a566}（248.81\,s）；五桶拆账新锐 \code{node\_q3\_5cf037bd}（245.49\,s，最坏单局 276.68\,s） \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{原始一手资料与架构文档路径}
+
+\begin{itemize}[itemsep=1.5pt, topsep=2pt]
+  \item \textbf{顶层系统架构文档}：\code{ARCHITECTURE.md}、\code{README.md}、\code{ROADMAP.md} 及 \code{docs/\allowbreak agent\_kb\_v0\_3/\allowbreak README.md}；
+  \item \textbf{R1 全周期实时巡检与热修实录}：\code{docs/\allowbreak releases/\allowbreak v0.4.4\_alpha1\_cli\_test\_and\_r1\_overnight\_log.md}；
+  \item \textbf{Markdown 源码与 10 张 300 DPI 高清配图}：\code{docs/\allowbreak reports/\allowbreak GreatWall\_v044\_R1\_Architecture\_and\_Empirical\_Report.md} 及 \code{docs/\allowbreak reports/\allowbreak assets/}；
+  \item \textbf{实盘主库与遥测只读现场}：位于 \code{C:/\allowbreak Users/\allowbreak wangy/\allowbreak .dsh/\allowbreak greatwall-v6up/\allowbreak workspaces/\allowbreak fbcb81ff32727899/} 下的 \code{greatwall.db} 与 \code{epoch\_telemetry\_summary.json}。
+\end{itemize}
+
+\end{document}
