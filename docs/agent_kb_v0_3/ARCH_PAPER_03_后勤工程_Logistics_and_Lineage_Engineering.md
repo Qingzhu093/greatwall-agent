@@ -266,7 +266,7 @@ sequenceDiagram
 
 > [!NOTE]
 > **现行 `v0.5.0` 已对齐说明**：
-> 1. **跨平台无损轨迹投影与动态夜科学热挂载全数实机验真**：`core_python/runtime/trace_projection.py` 将 ACP 思考流与工具输出正文统一投影为与 DSH 同构的 `.greatwall_trace/{INDEX.md, trace.md}`；`62%` 双拍夜科学经 `session_mcp_gateway.py` 推送 `notifications/tools/list_changed` 实现 `HOLIDAY_BUFFER` 物理阻写 → `HOLIDAY_52` 零重启热挂载 `submit_holiday_bet`（OpenCode ACP 实测 100% 通过）；
-> 2. **会议成果无损反哺到树（回归 View + Clone）**：`PRE_SPAWN` 在伴随调用 `get_companion_context` 时按需懒投影本树（合体树为双亲）前辈的两场《结账手记》至工作台 `.greatwall_donors/_wave_<W>_checkout_notes.md`，接口仅返轻量目录与路径，彻底根绝 50 KB Spill；
-> 3. **高品味提示词与双拍认知节律**：维持 `lineage_companion.md`、`explorer.md` 与 4 份保 KV Cache 伴随任务书的朴素自然语言质感；24+3 全中文高密度夜科学题库、`62%` 双拍脱锚绿洲、`85%` 双拍传灯仪式以及 `37%` 反思第四态 `PIVOT_CONSTRUCTIVE_BET` 均已在 DSH 与 OpenCode ACP 异构双模型实盘跑穿；
+> 1. **跨平台无损轨迹投影与双模夜科学门禁全数实机验真**：`core_python/runtime/trace_projection.py` 将 ACP 思考流与工具输出正文统一投影为与 DSH 同构的 `.greatwall_trace/{INDEX.md, trace.md}`；`62%` 双拍夜科学同时支持 `notifications/tools/list_changed` 动态热挂载（OpenCode）与 `static_holiday_declaration` 静态双锁（Codex 25 秒 100% 验真，兼保 KV Cache 与非 `HOLIDAY_52` 物理 `LOCKED`）；
+> 2. **会议成果无损反哺到树（回归 View + Clone）**：`PRE_SPAWN` 在伴随调用 `get_companion_context` 时按需懒投影本树（合体树为双亲）前辈的两场《结账手记》至工作台 `.greatwall_donors/_wave_<W>_checkout_notes.md`（已在 Test C Wave 2 双新节点 2/2 实机验真落盘），接口仅返轻量目录与路径，彻底根绝 50 KB Spill；
+> 3. **高品味提示词与双拍认知节律**：维持 `lineage_companion.md`、`explorer.md` 与 4 份保 KV Cache 伴随任务书的朴素自然语言质感；24+3 全中文高密度夜科学题库、`62%` 双拍脱锚绿洲、`85%` 双拍传灯仪式以及 `37%` 反思第四态 `PIVOT_CONSTRUCTIVE_BET` 均已在 DSH、Codex ACP v2 与 OpenCode ACP v1 跨宿主实战中跑穿（含 62% 夜科学赌注经双场研讨会质疑并由三席算力制衡局 `DISMISSED` 精准结案的完整制度闭环）；
 > 4. **Git 路线 B+ 卫生、正线/退修双列解耦与幼苗保护期兑现**：`.gitignore` 屏蔽只读挂区与临时缓存，封存自动 Post-Seal GC；`pull_lineage(tree)` 在 `< 10 KB` 预算下硬保底不截断 `OPEN` 主线工单与待决夜科学假说；新开树与跨树合体树统一兑现 **2 波幼苗保护期**；夜科学内部阶段枚举名继续沿用 `'HOLIDAY_BUFFER'` 与 `'HOLIDAY_52'` 以保持向后兼容。

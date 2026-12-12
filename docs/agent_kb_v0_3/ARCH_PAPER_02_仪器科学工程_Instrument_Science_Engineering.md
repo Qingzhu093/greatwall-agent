@@ -234,6 +234,6 @@ flowchart LR
 
 > [!NOTE]
 > **现行 `v0.5.0` 完整对齐状态**：
-> 1. **Phase 0 极简开放生态全面落地**：零新增 SQLite 表，通过 `phase0_ecosystem.json` + `ExternalMcpClientManager` + `session_mcp_gateway.py` 实现标准外部科学 MCP 与 `agentskills.io` `SKILL.md` 即插即用，随仓提供只读 `SymPy` 符号代数 MCP 插件并在 OpenCode ACP 真机实测达成 15/15 零错调用，同时对 `library_verifier` / `library_chronicler` / `external_surveyor` 实施物理剔除；
+> 1. **Phase 0 极简开放生态全面落地**：零新增 SQLite 表，通过 `phase0_ecosystem.json` + `ExternalMcpClientManager` + `session_mcp_gateway.py` 实现标准外部科学 MCP 与 `agentskills.io` `SKILL.md` 即插即用，随仓提供只读 `SymPy` 符号代数 MCP 插件并在 0 判定器纯理论题（Motzkin 多项式）跨宿主实测中由 OpenCode 探索者达成 **21/21 连续零错调用**，同时在网关层对 `library_verifier`（Stage 1 & Stage 2）、`library_chronicler` 与 `external_surveyor` 实施物理剔除验真；
 > 2. **通用多文件命令行适配器真实落地**：`core_python/evaluators/cli_runner.py` 正式上线，与 `isolated_runner.py` 共同受 Windows Win32 `Job Object`（默认 3GB/4GB 内存护栏 + 退出 `TerminateJobObject` 清树）保护；
 > 3. **兼容与克制底线保持完好**：`instruments` 表原有兼容列、权威解耦（仅 `Parse 0` 显式指定为 `BENCHMARK_GATE`）、四态防错归因、停用历史仪器升版重激活与 Stage B 诚实重评全部无损保留，拒绝任何无谓的官僚分类门禁膨胀。

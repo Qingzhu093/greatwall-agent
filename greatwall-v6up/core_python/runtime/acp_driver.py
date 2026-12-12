@@ -36,6 +36,7 @@ from .hardening import (
     terminate_process_tree,
 )
 from .sanitizers import SanitizedLaunchSpec, build_sanitized_launch_spec, sync_refreshed_auth_back
+from .trace_projection import extract_acp_tool_output as _extract_acp_tool_output
 
 _AGY_FAKE_END_TURN_MARKER = "\n⚠ agent executor error:"
 _WRITE_OR_EXEC_TOOL_NAMES = frozenset({"shell", "bash", "code_execution", "exec_command", "write", "edit", "patch", "apply_patch"})
@@ -49,50 +50,6 @@ _DANGEROUS_MASS_KILL_RE = re.compile(
     r"|wmic\b[^\n]*process\b[^\n]*delete\b"
     r")"
 )
-
-
-def _extract_acp_tool_output(upd: dict[str, Any], *, max_chars: int = 4500) -> str:
-    """从 ACP tool_call_update 提取完整工具正文（合并 content 数组与 rawOutput，修复仅存 metadata 丢 stdout 的问题）。"""
-    parts: list[str] = []
-    content = upd.get("content")
-    if isinstance(content, str) and content.strip():
-        parts.append(content.strip())
-    elif isinstance(content, list):
-        for blk in content:
-            if isinstance(blk, str) and blk.strip():
-                parts.append(blk.strip())
-            elif isinstance(blk, dict):
-                btype = str(blk.get("type") or "")
-                inner = blk.get("content")
-                if isinstance(blk.get("text"), str) and blk["text"].strip():
-                    parts.append(blk["text"].strip())
-                elif isinstance(inner, dict) and isinstance(inner.get("text"), str) and inner["text"].strip():
-                    parts.append(inner["text"].strip())
-                elif isinstance(inner, str) and inner.strip():
-                    parts.append(inner.strip())
-                elif btype == "diff" or blk.get("newText") is not None:
-                    fp = str(blk.get("path") or "")
-                    nt = str(blk.get("newText") or "")[:1200]
-                    parts.append(f"[diff {fp}]\n{nt}")
-                elif blk.get("output") is not None:
-                    parts.append(str(blk.get("output")))
-    raw_out = upd.get("rawOutput")
-    if raw_out is not None:
-        if isinstance(raw_out, str) and raw_out.strip():
-            parts.append(raw_out.strip())
-        elif isinstance(raw_out, dict):
-            # 若已有正文 content 且 rawOutput 只是空 metadata 壳则跳过；否则补充序列化
-            meta_only = set(raw_out.keys()) <= {"metadata"} and isinstance(raw_out.get("metadata"), dict)
-            if (not parts) or (not meta_only):
-                parts.append(json.dumps(raw_out, ensure_ascii=False))
-        else:
-            parts.append(json.dumps(raw_out, ensure_ascii=False))
-    merged = redact_sensitive_text("\n".join(p for p in parts if p).strip())
-    if len(merged) <= max_chars:
-        return merged
-    head = int(max_chars * 0.45)
-    tail = int(max_chars * 0.50)
-    return f"{merged[:head]}\n…[工具输出省略 {len(merged) - head - tail} 字]…\n{merged[-tail:]}"
 
 
 class AcpSessionDriver(SessionRuntimeDriver):
@@ -543,6 +500,7 @@ class AcpSessionDriver(SessionRuntimeDriver):
         idle_timeout_sec: float = 240.0,
         on_usage_update: Any = None,
         trace_jsonl_path: str | Path | None = None,
+        max_readonly_reject_retries: int = 1,
     ) -> TurnOutcome:
         acp_sid = self._session_map.get(session_id, session_id)
         chunks: list[str] = []
@@ -831,6 +789,35 @@ class AcpSessionDriver(SessionRuntimeDriver):
             )
 
         sync_refreshed_auth_back(self._spec.auth_sync_pairs)
+        # ACP 协议语义桥接（核心工程稳健性）：
+        # Codex/OpenCode 对 exec/bash 的 reject_once 会直接中断整回合 (stop_reason='cancelled')，而非像 DSH 返回普通 tool_error 让模型续跑；
+        # 若中断明确由本方只读锁/安全守卫触发（denied_log 非空），同会话自动礼貌续推 1 次提醒模型切回只读 MCP 完成任务，绝不削弱防线也不炸毁整场任务。
+        if (
+            stop_reason == "cancelled"
+            and denied_log
+            and max_readonly_reject_retries > 0
+            and self._proc is not None
+            and self._proc.poll() is None
+        ):
+            nudge = (
+                f"【系统只读安全守卫提示】你刚才尝试执行的动作（{denied_log[-1][:140]}）被当前只读相位安全守卫拦截，"
+                "且本宿主拒绝权限会中止当次执行回合。当前处于严格只读模式，禁止运行代码/写文件/执行修改类命令；"
+                "请勿再次执行被拒命令，直接基于已有只读证据与 GreatWall MCP 工具完成本轮目标并提交结果。"
+            )
+            retry_out = self.run_turn(
+                session_id,
+                nudge,
+                timeout_sec=max(60.0, float(timeout_sec) - (time.time() - t_start)),
+                idle_timeout_sec=idle_timeout_sec,
+                on_usage_update=on_usage_update,
+                trace_jsonl_path=trace_jsonl_path,
+                max_readonly_reject_retries=max_readonly_reject_retries - 1,
+            )
+            retry_out.denied_tool_attempts = list(dict.fromkeys([*denied_log, *retry_out.denied_tool_attempts]))
+            if text.strip() and text.strip() not in (retry_out.assistant_text or ""):
+                retry_out.assistant_text = f"{text}\n{retry_out.assistant_text}".strip()
+            return retry_out
+
         return _build_outcome(
             ok=stop_reason in ("end_turn", "max_tokens", "stop_sequence"),
             assistant_text=text,

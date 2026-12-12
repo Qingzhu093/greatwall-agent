@@ -141,7 +141,7 @@
 ### 4.2 一次性双区空白沙箱与同树 5 代增量 Diff 快车道（`blind_sandbox.py`）
 
 进入 Stage 2 的每一单盲审，都会在工作区外现建一座零历史残留的独立沙箱 `$PLUGIN_DATA/.../blind_sandboxes/blind_sandbox_<review_id>/`：
-- **`submission/`（递归 `0o444 / 0o555` 物理只读 · 源码零篡改 + 结构化安全脱敏 + 完整交付物镜像）**：挂载待审手稿胶囊（可执行源码 `.py / .sha256` 等一律二进制 `shutil.copy2` 零触碰；`.md / .txt` 文档与结构化 `.json / .yaml / .yml / .csv` 及 `obs_snapshots/` 经 `blind_sanitize.py` 安全脱敏清洗身份字段而完整保留数值结构；自动镜像同级 `deliverables/{code,logs,dev}` 与 `.jsonl` 日志；`paper.md` 容限放宽至 `120 KB`，单文件/总正文熔断 `1 MB`）、`CLAIMS_TO_VERIFY.md`、已绑观测快照 `obs_snapshots/<obs_id>/`、公开工具手册 `instruments_readonly/`（彻底移除顶层冗余旧 `tools/` 硬链接），以及可能存在的 `OMITTED_LARGE_DATA.md`；
+- **`submission/`（递归 `0o444 / 0o555` 物理只读 · 源码零篡改 + 结构化安全脱敏 + 完整交付物镜像）**：挂载待审手稿胶囊（可执行源码 `.py / .sha256` 等一律二进制 `shutil.copy2` 零触碰；`.md / .txt` 文档与结构化 `.json / .yaml / .yml / .csv` 及 `obs_snapshots/` 经 `blind_sanitize.py` 安全脱敏清洗身份字段而完整保留数值结构；自动镜像同级 `deliverables/{code,logs,dev}` 与 `.jsonl` 日志；`paper.md` 容限放宽至 `120 KB`，单文件/总正文熔断 `1 MB`）、`CLAIMS_TO_VERIFY.md`（当审稿单为退修复审 `revises_review_id` 非空时，内核自动在文件顶部注入 4 行退修复审口径说明，提醒红队对照新修订稿核查修复进展而不被首审静态旧表述误导）、已绑观测快照 `obs_snapshots/<obs_id>/`、公开工具手册 `instruments_readonly/`（彻底移除顶层冗余旧 `tools/` 硬链接），以及可能存在的 `OMITTED_LARGE_DATA.md`；
   - **三级母本与增量 Diff 自动挂载**：无论是退修重投、显式修订单，还是同树 5 代内已审祖先的迭代演进稿（按 `origin_research_node_id` 精确命中包含退修转正在内的前序已审稿），内核仅挂载母稿论文目录/正文与附录至 `parent_baseline_readonly/`（**物理排除节点内部 `README.md` 防泄露学派身份与内部笔记**）并生成 `INCREMENTAL_DIFF.md`；
 - **`reviewer_scratch/`（唯一可写区）**：供红队在断网 Shell 中自由编写反例构造脚本、极端边界压力测试与独立复算代码（归档 `verification/` 时仅收精炼复验脚本，跳过 `runs_tmp / __pycache__ / *.jsonl`）；
 - **轻回执防 Spill + 幂等复用 + 强制清理**：`get_blind_verify_sandbox` 只返回沙箱路径、命题清单与紧凑观测摘要（`< 15 KB`，0 Spill）；沙箱带 `.sandbox_ready.json` 支持重试复用，审稿结束在 `try/finally` 中用 `_rmtree_force` 递归清除只读位并彻底销毁。
@@ -226,7 +226,7 @@ flowchart TD
 
 1. **学术双场席位编制（不向 `lineage_nodes` 插入任何假节点）**：
    - **一线封存前线代表（经递归 CTE 严格子树祖先去重）**：收集本波新封存各独立分支末端节点 + 在途慢铲子的紧邻已封存父节点（**物理排除 `is_revise_leaf = 1` 的退修纯叶子**），经 SQL 递归 CTE 剔除子树下方已有后代入席的祖先，将席位收束在独立活跃分支最前线，并显式标明主线攻关（`PURE`）、跨树合体（`SYNTHESIS`）、人类总预备队（`HUMAN_SEEDED`）或慢分支代父出征身份；
-   - **零污染只读会话分叉与跨 Harness 降级边界**：在 DSH 宿主（`dsh_plugin/lib/host/session_fork.js`）以及支持原生 ACP `session/fork` 的外部宿主（如 OpenCode、Claude、Codex 在同进程存活期内），宿主直接对每位封存一线探索者的原始会话执行物理只读 `Fork`（每场独立 Fork，散场即销毁归档），保留该节点完整的实验推理记忆，同时动态挂载 `conference_participant.md`、物理卸载全部写与终端工具，仅保留 `POSTER_PARTICIPANT_MCP_TOOLS`（查馆、跨树只读 `pull_lineage` / `get_library_entry` 本地 Clone、分批读帖 `read_conference_posts` 与发言 `submit_conference_statement`）；当运行在不支持原生 `session/fork` 的宿主（如 Antigravity `agy acp`）或跨进程断点续跑原进程已释放时，系统诚实降级为 **`SNAPSHOT_DEGRADED_READONLY`**（以初始 `readonly=True` 冷启短会话挂载该节点微仓库与遗嘱参会），不伪造原生分叉能力；
+   - **零污染只读会话分叉与跨 Harness 降级边界**：在 DSH 宿主（`dsh_plugin/lib/host/session_fork.js`）以及支持原生 ACP `session/fork` 的外部宿主（如 Codex `codex-acp` 经 `AcpSessionRegistry` 持久化 `native_session_id`，**已实机验证原探索进程彻底关杀重启后仍可精准拉起原生 `session/fork` 召回纯内存未落盘记忆**；以及 Claude `claude-agent-acp`），宿主直接对每位封存一线探索者的原始会话执行物理只读 `Fork`（每场独立 Fork，散场即销毁归档），保留该节点完整的实验推理记忆，同时动态挂载 `conference_participant.md`、物理卸载全部写与终端工具，仅保留 `POSTER_PARTICIPANT_MCP_TOOLS`（查馆、跨树只读 `pull_lineage` / `get_library_entry` 本地 Clone、分批读帖 `read_conference_posts` 与发言 `submit_conference_statement`）；当运行在不支持原生 `session/fork` 的宿主（如 OpenCode ACP v1）或缺失源会话 ID 时，系统诚实降级为 **`SNAPSHOT_DEGRADED_READONLY`**（以初始 `readonly=True` 冷启短会话挂载该节点微仓库与遗嘱参会），不伪造原生分叉能力；
    - **2 位跨界客座理论学者（`advisor_alpha / advisor_beta`）**：自动从模型池错开分配异构模型，挂载 `conference_advisor.md` 与 `POSTER_ADVISOR_MCP_TOOLS`，运行在专属只读工作区 `conference_sandboxes/<conf_id>/`（含只读 `inputs/`、`.greatwall_lineage/<fid>_tree.md` 完整演化树投影与原生 `read/glob/grep`），**在首轮 R1 即与一线学者异步并行发帖**；
    - **R1 单席宽裕超时与 $\ge 80\%$ 优雅推进**：因客座学者需要全院跨树摸底耗时可能较长，R1/R4 内置单席宽裕超时门禁（默认 `wave_conference_r1_advisor_timeout_sec = 900` 秒）；若个别席位超时且已交齐 $\ge 80\%$ 席位，内核通过 `advance_poster_round_or_timeout` 优雅推进至逛摊阶段，绝不因单席卡慢拖死整场会议。
 2. **后端三席独立旁观算力局席位编制（从未在学术场发过言）**：
@@ -353,7 +353,7 @@ stateDiagram-v2
 ### 7.2 现行 `v0.5.0` 已对齐说明与异构实机验真
 
 > [!NOTE]
-> **现行 `v0.5.0` 在图书馆与评审工程中已完整落地并通过异构真机全链路审计的核心机制**：
-> 1. **颠倒双盲审四路与真洗名片 100% 实机验真**：经跨厂商异构双模型实盘检验，Stage 1 24 秒精准秒拒灌水稿（`CLOSED_LOW_VALUE`），Stage 2 在隐去真实 `node_id` / `family_id`（全部 RPC 返回与审稿轨迹 0 泄露）且物理剔除外部科学插件的沙箱中，能独立编写反例脚本真实抓穿数学引理硬伤并精准分流至 `CORE L3`、`FIX` 退修直通 Stage 2 与 `SALVAGE` 驳回打捞；
-> 2. **双场无主席海报学术会 × 双纪要 × 三席独立算力制衡全链路跑穿**：支持 DSH 只读 Fork 与 OpenCode 原生 ACP `session/fork`（跨重启与无 Fork 宿主诚实降级为只读冷启）；同会话两步接力产出《第一场详尽备忘录》（`ACTIVE`）与 ~750–900 字前简后阔《第二场轻导引》（`SUPERSEDED`），有效引导 S2 开辟新维度；三席算力局 10 类动作含 `OPEN_NEW_TREE` 显式命名、2 波幼苗保护期与夜科学转正/证否均已实盘落槌；
+> **现行 `v0.5.0` 在图书馆与评审工程中已完整落地并通过跨宿主真机全链路审计的核心机制**：
+> 1. **颠倒双盲审四路、正交双轨退修与真洗名片 100% 跨宿主实机验真**：经 Codex ACP v2 × OpenCode ACP v1 双向角色反转实战检验，Stage 1 秒拒水稿（`CLOSED_LOW_VALUE`），Stage 2 在隐去真实 `node_id` / `family_id`（零泄露）且物理剔除外部科学插件的双区沙箱中独立编写复算代码抓穿数学硬伤（含 $\mathrm{tr}(A^4)=0$ 误判与 Motzkin 三平方公式多出 $\frac{9}{4}y^2$ 证伪）；精准验证正交双轨——Test B `FIX` 退修重投跳过 Stage 1 直通 Stage 2，Test D `REFUTED` 原子写入 `L2-001` 并派生 `SALVAGE` 纯叶子重投**强制重走 `STAGE1_TRIAGE`** 最终以 0 判定器纯理论入藏 `L3-001`（作者精准归属原始研究节点 `origin_research_node_id`）；
+> 2. **双场无主席海报学术会 × 双纪要 × 三席独立算力制衡全链路跑穿**：Test C 实机跑穿 7 阶段 26 篇跨宿主帖文（双正交学派零坍缩），验证 Codex 两次跨进程关杀重启后原生 `session/fork` 精准复述纯内存口令，OpenCode 优雅降级参会；同会话两步接力产出 `SURVEY-001`《第一场详尽备忘录》（`ACTIVE`, 14,356 字）与 `SURVEY-002`《第二场轻导引》（`SUPERSEDED`, 1,011 字）及会后专题综述 `SURVEY-003`（`ACTIVE`, 8,910 字），S2 实质唤醒冷门外藏 `[R002]`；三席算力局落槌结案失实夜科学赌注并派生 Wave 2 新节点，且与真实 Node DSH 插件同库 100% 零错互操作；
 > 3. **类 GitHub 本地懒投影反哺与零 50 KB Spill**：新一代伴随调用 `get_companion_context(PRE_SPAWN)` 时按需懒投影本树/双亲全部结账手记至 `.greatwall_donors/_wave_<W>_checkout_notes.md` 并仅返回轻量目录，同时 `get_library_overview` 动态呈现授权角色可见的 Phase 0 外部科学插件名录。

@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .hardening import atomic_write_text_retry
+from .hardening import atomic_write_text_retry, redact_sensitive_text
 
 
 def _trim_head_tail(text: str, max_len: int) -> str:
@@ -264,3 +264,46 @@ class AcpSessionRegistry:
     def list_all(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             return dict(self._load_unlocked())
+
+
+def extract_acp_tool_output(upd: dict[str, Any], *, max_chars: int = 4500) -> str:
+    """从 ACP tool_call_update 提取完整工具正文（合并 content 数组与 rawOutput，避免仅存 metadata 丢 stdout）。"""
+    parts: list[str] = []
+    content = upd.get("content")
+    if isinstance(content, str) and content.strip():
+        parts.append(content.strip())
+    elif isinstance(content, list):
+        for blk in content:
+            if isinstance(blk, str) and blk.strip():
+                parts.append(blk.strip())
+            elif isinstance(blk, dict):
+                btype = str(blk.get("type") or "")
+                inner = blk.get("content")
+                if isinstance(blk.get("text"), str) and blk["text"].strip():
+                    parts.append(blk["text"].strip())
+                elif isinstance(inner, dict) and isinstance(inner.get("text"), str) and inner["text"].strip():
+                    parts.append(inner["text"].strip())
+                elif isinstance(inner, str) and inner.strip():
+                    parts.append(inner.strip())
+                elif btype == "diff" or blk.get("newText") is not None:
+                    fp = str(blk.get("path") or "")
+                    nt = str(blk.get("newText") or "")[:1200]
+                    parts.append(f"[diff {fp}]\n{nt}")
+                elif blk.get("output") is not None:
+                    parts.append(str(blk.get("output")))
+    raw_out = upd.get("rawOutput")
+    if raw_out is not None:
+        if isinstance(raw_out, str) and raw_out.strip():
+            parts.append(raw_out.strip())
+        elif isinstance(raw_out, dict):
+            meta_only = set(raw_out.keys()) <= {"metadata"} and isinstance(raw_out.get("metadata"), dict)
+            if (not parts) or (not meta_only):
+                parts.append(json.dumps(raw_out, ensure_ascii=False))
+        else:
+            parts.append(json.dumps(raw_out, ensure_ascii=False))
+    merged = redact_sensitive_text("\n".join(p for p in parts if p).strip())
+    if len(merged) <= max_chars:
+        return merged
+    head = int(max_chars * 0.45)
+    tail = int(max_chars * 0.50)
+    return f"{merged[:head]}\n…[工具输出省略 {len(merged) - head - tail} 字]…\n{merged[-tail:]}"
