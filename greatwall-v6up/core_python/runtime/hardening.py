@@ -51,14 +51,27 @@ def quote_win_cmd_arg(arg: str) -> str:
     return f'"{escaped}"' if any(c in s for c in " \t") else escaped
 
 
+def _merge_no_proxy(existing: str) -> str:
+    """将本地回环地址无损并入 NO_PROXY，防止系统代理劫持 127.0.0.1 本地 MCP / serve 端口（M-01）。"""
+    required = ("127.0.0.1", "localhost", "::1")
+    parts = [p.strip() for p in str(existing or "").split(",") if p.strip()]
+    seen = {p.lower() for p in parts}
+    for item in required:
+        if item.lower() not in seen:
+            parts.append(item)
+            seen.add(item.lower())
+    return ",".join(parts)
+
+
 def build_hardened_env(
     *,
     base_env: dict[str, str] | None = None,
     strip_keys: tuple[str, ...] = (),
     strip_prefixes: tuple[str, ...] = (),
     overrides: dict[str, str] | None = None,
+    math_threads: int | None = None,
 ) -> dict[str, str]:
-    """构造防劫持、保原生登录的环境变量字典（绝对禁止覆盖 HOME / USERPROFILE）。"""
+    """构造防劫持、保原生登录、免代理劫持、防线程核爆的环境变量字典（绝对禁止覆盖 HOME / USERPROFILE）。"""
     env = dict(base_env if base_env is not None else os.environ)
     strip_upper = {k.upper() for k in strip_keys}
     prefix_upper = tuple(p.upper() for p in strip_prefixes)
@@ -71,6 +84,18 @@ def build_hardened_env(
         env["NoDefaultCurrentDirectoryInExePath"] = "1"
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTHONUTF8", "1")
+    # 防线 M-01：强制合并注入 NO_PROXY / no_proxy，防系统代理劫持本地 127.0.0.1 MCP 与 serve 通道
+    merged_no_proxy = _merge_no_proxy(env.get("NO_PROXY") or env.get("no_proxy") or "")
+    env["NO_PROXY"] = merged_no_proxy
+    env["no_proxy"] = merged_no_proxy
+    # 防线 M-02：默认限制科学计算库单槽线程数，避免多槽并发时 BLAS/OpenMP 线程核爆
+    eff_threads = str(
+        max(1, int(math_threads))
+        if math_threads is not None
+        else max(1, int(os.environ.get("GREATWALL_WORKER_MATH_THREADS") or "2"))
+    )
+    for tk in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        env.setdefault(tk, eff_threads)
     for k, v in (overrides or {}).items():
         if str(k).upper() in ("HOME", "USERPROFILE"):
             raise ValueError(f"严禁篡改子进程 {k} 环境变量，请使用宿主专用隔离配置变量")
@@ -248,9 +273,12 @@ class SleepAwareDeadline:
 
 
 class IncrementalJsonLineBuffer:
-    """防线 7：原始字节级增量 NDJSON 缓冲，防大包阻塞与 UTF-8 多字节汉字/Emoji 跨 chunk 劈裂。"""
+    """防线 7：原始字节级增量 NDJSON 缓冲，防大包阻塞与 UTF-8 多字节汉字/Emoji 跨 chunk 劈裂。
 
-    def __init__(self, *, max_line_bytes: int = 16 * 1024 * 1024) -> None:
+    默认 128 MiB 单行上限（M-20：吸收 Paseo 实测 Codex 长会话 resume 单行达 19.75 MB 的生产经验）。
+    """
+
+    def __init__(self, *, max_line_bytes: int = 128 * 1024 * 1024) -> None:
         self._buf = bytearray()
         self._max_line_bytes = max(4096, int(max_line_bytes))
 
@@ -317,43 +345,3 @@ class OrphanProcessLedger:
 
     def list_entries(self) -> list[dict[str, Any]]:
         return list(self._load().values())
-
-
-_RO_SHELL_WRAPPER_RE = re.compile(
-    r'^(?:["\']?[^"\'\s]*(?:pwsh|powershell)(?:\.exe)?["\']?\s+(?:-(?:noprofile|noninteractive|nologo)\s+)*-(?:command|c)\s+'
-    r'|["\']?[^"\'\s]*cmd(?:\.exe)?["\']?\s+/c\s+'
-    r'|["\']?[^"\'\s]*(?:bash|sh|zsh)["\']?\s+-(?:l?c)\s+)'
-    r'(?P<inner>.+)$',
-    re.IGNORECASE | re.DOTALL,
-)
-_RO_SHELL_META_FORBIDDEN_RE = re.compile(r"(?is)([>]|\$\(|`|&(?![&])|\bsed\s+-i\b|--pre\b|-exec\b|\bgit\s+-c\b)")
-_RO_SHELL_ALLOWED_HEAD_RE = re.compile(
-    r"(?i)^(?:get-content|gc|cat|type|head|tail|more|get-childitem|gci|ls|dir|select-string|sls|rg|grep|findstr|wc|pwd|get-location|sort|select-object|measure-object|format-table|git\s+(?:status|log|diff|show|branch|rev-parse)|read\s+file|list\s+(?:files|dir|directory)|search\s+files)\b"
-)
-
-
-def _unwrap_shell_launcher(command: str) -> str:
-    """剥离 Codex/ACP 包装的 pwsh.exe -Command / cmd /c / bash -lc 外层壳，还原内部真实命令串。"""
-    txt = str(command or "").strip()
-    m = _RO_SHELL_WRAPPER_RE.match(txt)
-    if not m:
-        return txt
-    inner = m.group("inner").strip()
-    if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ('"', "'"):
-        q = inner[0]
-        inner = inner[1:-1]
-        if q == '"':
-            inner = inner.replace('\\"', '"')
-    return inner.strip()
-
-
-def is_safe_readonly_shell_command(command: str) -> bool:
-    """判断命令是否为纯只读本地查阅（供无原生 read_file 工具的 Codex 在 OS 级 read-only 沙箱下安全放行）。"""
-    txt = _unwrap_shell_launcher(command)
-    if not txt or _RO_SHELL_META_FORBIDDEN_RE.search(txt):
-        return False
-    # 逐段校验：按分号/换行/管道/&& 拆分，每一段头部必须命中只读白名单命令，绝不放行任何写/执行命令或重定向
-    segments = [seg.strip() for seg in re.split(r"(?:[\r\n;]+|&&|\|)", txt) if seg.strip()]
-    if not segments:
-        return False
-    return all(bool(_RO_SHELL_ALLOWED_HEAD_RE.match(seg)) for seg in segments)

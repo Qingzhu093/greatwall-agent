@@ -31,7 +31,6 @@ from .hardening import (
     IncrementalJsonLineBuffer,
     OrphanProcessLedger,
     SleepAwareDeadline,
-    is_safe_readonly_shell_command,
     redact_sensitive_text,
     terminate_process_tree,
 )
@@ -68,8 +67,13 @@ class AcpSessionDriver(SessionRuntimeDriver):
         self._proc: subprocess.Popen[bytes] | None = None
         self._job_ctx: Any = None
         self._next_id = 0
+        self._id_lock = threading.Lock()
         self._send_lock = threading.Lock()
-        self._events: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        # M-13：单读泵多路复用，RPC 响应按 id 路由至专属等待队列，通知/反向请求独立走 _notif_queue，彻底消除 steer() 竞态死锁
+        self._pending_lock = threading.Lock()
+        self._pending_rpc: dict[int, queue.Queue[dict[str, Any] | None]] = {}
+        self._notif_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._stream_closed = threading.Event()
         self._stderr_tail: list[str] = []
         self._closed = False
         self._is_v2 = False
@@ -212,11 +216,23 @@ class AcpSessionDriver(SessionRuntimeDriver):
                 if not chunk:
                     break
                 for msg in buf.feed(chunk):
-                    self._events.put(msg)
+                    if "method" not in msg and msg.get("id") is not None:
+                        with self._pending_lock:
+                            waiter = self._pending_rpc.pop(msg["id"], None)
+                        if waiter is not None:
+                            waiter.put(msg)
+                            continue
+                    self._notif_queue.put(msg)
         except Exception as exc:
             self._stderr_tail.append(f"stdout_reader_error: {redact_sensitive_text(exc)}")
         finally:
-            self._events.put(None)
+            self._stream_closed.set()
+            with self._pending_lock:
+                waiters = list(self._pending_rpc.values())
+                self._pending_rpc.clear()
+            for w in waiters:
+                w.put(None)
+            self._notif_queue.put(None)
 
     def _stderr_reader(self) -> None:
         assert self._proc is not None and self._proc.stderr is not None
@@ -273,17 +289,28 @@ class AcpSessionDriver(SessionRuntimeDriver):
         # 因此只读相位仅拦截宿主原生写/Shell 工具，绝不误杀 MCP 审批流！
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
         is_opencode_mcp_exec = self._spec.harness == "opencode" and t_name_l == "execute" and isinstance(raw_in.get("code"), str)
-        is_mcp_approval = bool(meta.get("is_mcp_tool_approval")) or top_title.lower() == "run mcp tool?" or t_name_l.startswith("greatwall:") or is_opencode_mcp_exec
-        cmd_txt = str(raw_in.get("command") or tool_call.get("title") or top_title)
-        if acp_sid in self._readonly_acp_sids and (not is_mcp_approval) and (t_name_l in _WRITE_OR_EXEC_TOOL_NAMES or t_kind in _WRITE_OR_EXEC_KINDS):
-            # 允许非零文件角色在只读相位执行纯只读文件查询（Codex 无 read_file 必走 exec_command；同时避免 OpenCode 误敲 ls 触发 reject_once 整回合 cancelled）
-            is_safe_read = (
-                "read" not in self._spec.denied_permission_tools
-                and (t_name_l in ("shell", "bash", "exec_command") or t_kind == "execute")
-                and is_safe_readonly_shell_command(cmd_txt)
+        is_agy_gw_mcp = (
+            self._spec.harness == "antigravity"
+            and (
+                t_name_l.startswith("mcp_greatwall_")
+                or top_title.lower().startswith("run mcp_greatwall_")
+                or (
+                    t_name_l == "call_mcp_tool"
+                    and str(raw_in.get("ServerName") or raw_in.get("serverName") or "").strip().lower() == "greatwall"
+                )
             )
-            if not is_safe_read:
-                return True, f"readonly_phase:{t_name or t_kind}"
+        )
+        is_mcp_approval = (
+            bool(meta.get("is_mcp_tool_approval"))
+            or top_title.lower() == "run mcp tool?"
+            or t_name_l.startswith("greatwall:")
+            or is_opencode_mcp_exec
+            or is_agy_gw_mcp
+        )
+        cmd_txt = str(raw_in.get("command") or raw_in.get("CommandLine") or tool_call.get("title") or top_title)
+        if acp_sid in self._readonly_acp_sids and (not is_mcp_approval) and (t_name_l in _WRITE_OR_EXEC_TOOL_NAMES or t_kind in _WRITE_OR_EXEC_KINDS):
+            # BUG-08 清除：不再用脆弱正则白名单放行只读 Shell；只读态一律硬拒写/Shell，文件阅读走原生 read_file / MCP 工具
+            return True, f"readonly_phase:{t_name or t_kind}"
         if t_name_l in ("shell", "bash", "exec_command") or t_kind == "execute":
             if _DANGEROUS_MASS_KILL_RE.search(cmd_txt):
                 return True, f"mass_kill_blocked:{cmd_txt[:80]}"
@@ -356,57 +383,86 @@ class AcpSessionDriver(SessionRuntimeDriver):
         on_notification: Any = None,
         denied_log: list[str] | None = None,
         cancel_session_id: str | None = None,
+        pump_notifications: bool = False,
     ) -> Any:
-        self._next_id += 1
-        req_id = self._next_id
-        self._send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+        with self._id_lock:
+            self._next_id += 1
+            req_id = self._next_id
+        resp_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        with self._pending_lock:
+            if self._stream_closed.is_set():
+                raise RuntimeError(f"ACP 流已关闭 ({method!r}): {' | '.join(self._stderr_tail[-5:])}")
+            self._pending_rpc[req_id] = resp_q
+        try:
+            self._send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+        except Exception:
+            with self._pending_lock:
+                self._pending_rpc.pop(req_id, None)
+            raise
+
         hard_deadline = SleepAwareDeadline(timeout_sec)
         eff_idle = min(float(idle_timeout_sec), float(timeout_sec)) if idle_timeout_sec is not None else float(timeout_sec)
         idle_deadline = SleepAwareDeadline(eff_idle)
         cancel_sent = False
-        while True:
-            if idle_timeout_sec is not None and callable(has_in_flight_work) and has_in_flight_work():
-                # 与 DSH transient_retry.js 对齐：工具在途执行期间重置静止看门狗，仅受宽松硬上限约束
-                idle_deadline = SleepAwareDeadline(eff_idle)
-            rem = min(hard_deadline.remaining_sec(), idle_deadline.remaining_sec())
-            if rem <= 0:
-                if cancel_session_id and not cancel_sent:
-                    # ACP v1/v2 协议铁律：超时后必须先发 session/cancel 并等待旧 prompt 响应排空，
-                    # 否则服务端仍维持 active prompt，后续一切新 prompt 都会死锁报错 "Session already has an active ACP prompt"！
-                    cancel_sent = True
-                    self.cancel_session(cancel_session_id)
-                    hard_deadline = SleepAwareDeadline(15.0)
-                    idle_deadline = SleepAwareDeadline(15.0)
+        try:
+            while True:
+                if idle_timeout_sec is not None and callable(has_in_flight_work) and has_in_flight_work():
+                    idle_deadline = SleepAwareDeadline(eff_idle)
+                rem = min(hard_deadline.remaining_sec(), idle_deadline.remaining_sec())
+                if rem <= 0:
+                    if cancel_session_id and not cancel_sent:
+                        cancel_sent = True
+                        self.cancel_session(cancel_session_id)
+                        hard_deadline = SleepAwareDeadline(15.0)
+                        idle_deadline = SleepAwareDeadline(15.0)
+                        continue
+                    raise TimeoutError(f"ACP RPC {method!r} 超时 (hard={timeout_sec}s, idle={eff_idle}s)")
+
+                # 若由当前主回合泵通知，优先排空 _notif_queue 处理双向权限请求与流式更新
+                def _drain_notifs() -> None:
+                    nonlocal idle_deadline
+                    if not pump_notifications:
+                        return
+                    while True:
+                        try:
+                            nmsg = self._notif_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        if nmsg is None:
+                            raise RuntimeError(f"ACP 流提前关闭 ({method!r}): {' | '.join(self._stderr_tail[-5:])}")
+                        if not cancel_sent:
+                            idle_deadline = SleepAwareDeadline(eff_idle)
+                        if "id" in nmsg and nmsg["id"] is not None:
+                            self._handle_incoming_request(nmsg, denied_log=denied_log)
+                        elif on_notification is not None:
+                            on_notification(nmsg)
+
+                _drain_notifs()
+
+                try:
+                    resp = resp_q.get(timeout=min(rem, 0.05 if pump_notifications else 0.25))
+                except queue.Empty:
+                    if self._proc is not None and self._proc.poll() is not None:
+                        _drain_notifs()
+                        raise RuntimeError(f"ACP 子进程早退 ({method!r}, rc={self._proc.returncode}): {' | '.join(self._stderr_tail[-5:])}")
                     continue
-                raise TimeoutError(f"ACP RPC {method!r} 超时 (hard={timeout_sec}s, idle={eff_idle}s)")
-            try:
-                msg = self._events.get(timeout=min(rem, 0.5))
-            except queue.Empty:
-                if self._proc is not None and self._proc.poll() is not None:
-                    raise RuntimeError(f"ACP 子进程早退 ({method!r}, rc={self._proc.returncode}): {' | '.join(self._stderr_tail[-5:])}")
-                continue
-            if msg is None:
-                raise RuntimeError(f"ACP 流提前关闭 ({method!r}): {' | '.join(self._stderr_tail[-5:])}")
-            # 收到任何底层协议事件（思考块/文本块/工具更新/权限回调）即重置流式静止看门狗，绝不误杀深度推理
-            if not cancel_sent:
-                idle_deadline = SleepAwareDeadline(eff_idle)
-            # 区分双向请求（既有 id 又有 method）、通知（无 id 有 method）、响应（有 id 无 method）
-            if "method" in msg:
-                if "id" in msg and msg["id"] is not None:
-                    self._handle_incoming_request(msg, denied_log=denied_log)
-                elif on_notification is not None:
-                    on_notification(msg)
-                continue
-            if msg.get("id") != req_id:
-                continue
-            if "error" in msg and msg["error"] is not None:
-                raise RuntimeError(f"ACP 错误 ({method}): {redact_sensitive_text(msg['error'])}")
-            res = msg.get("result")
-            if cancel_sent:
-                if isinstance(res, dict):
-                    return {**res, "stopReason": "timeout_cancelled"}
-                return {"stopReason": "timeout_cancelled"}
-            return res
+
+                # 收到最终 RPC 响应前，必须排空同一时间已先入队的全部尾通知（防丢末尾 agent_message_chunk / 错误事件）
+                _drain_notifs()
+
+                if resp is None:
+                    raise RuntimeError(f"ACP 流提前关闭 ({method!r}): {' | '.join(self._stderr_tail[-5:])}")
+                if "error" in resp and resp["error"] is not None:
+                    raise RuntimeError(f"ACP 错误 ({method}): {redact_sensitive_text(resp['error'])}")
+                res = resp.get("result")
+                if cancel_sent:
+                    if isinstance(res, dict):
+                        return {**res, "stopReason": "timeout_cancelled"}
+                    return {"stopReason": "timeout_cancelled"}
+                return res
+        finally:
+            with self._pending_lock:
+                self._pending_rpc.pop(req_id, None)
 
     def open_session(self, req: SessionRequest) -> str:
         if self._proc is None:
@@ -491,16 +547,37 @@ class AcpSessionDriver(SessionRuntimeDriver):
         if str(mode_id or "").strip():
             self.set_config_option(session_id, "mode", str(mode_id).strip(), opt_type="id")
 
+    def steer(self, session_id: str, message_text: str) -> bool:
+        """在活跃会话中并发无阻塞注入热指令（支持 ACP v2 非阻塞 session/prompt 排队；v1 诚实返回 False）。"""
+        if not self._is_v2 or self._proc is None or self._proc.poll() is not None:
+            return False
+        acp_sid = self._session_map.get(session_id, "")
+        if not acp_sid:
+            return False
+        try:
+            self._call_rpc(
+                "session/prompt",
+                {
+                    "sessionId": acp_sid,
+                    "prompt": [{"type": "text", "text": str(message_text)}],
+                    "idempotencyKey": f"gw-steer-{uuid.uuid4().hex[:12]}",
+                },
+                timeout_sec=15.0,
+            )
+            return True
+        except Exception:
+            return False
+
     def run_turn(
         self,
         session_id: str,
         prompt_text: str,
         *,
         timeout_sec: float = 1200.0,
-        idle_timeout_sec: float = 240.0,
+        idle_timeout_sec: float = 420.0,
         on_usage_update: Any = None,
+        on_event: Any = None,
         trace_jsonl_path: str | Path | None = None,
-        max_readonly_reject_retries: int = 1,
     ) -> TurnOutcome:
         acp_sid = self._session_map.get(session_id, session_id)
         chunks: list[str] = []
@@ -511,15 +588,26 @@ class AcpSessionDriver(SessionRuntimeDriver):
         bg_tasks: list[dict[str, Any]] = []
         denied_log: list[str] = []
         tool_events: list[dict[str, Any]] = []
-        usage_tokens = 0
-        context_used_tokens = 0
-        input_tokens = 0
-        output_tokens = 0
-        cached_read_tokens = 0
-        context_window_size = 0
+        usage_state = {"total": 0, "ctx": 0, "in": 0, "out": 0, "cache": 0, "win": 0}
         v2_idle = threading.Event()
         v2_stop_reason = "end_turn"
         t_start = time.time()
+
+        def _merge_usage_dict(u: Any) -> None:
+            if not isinstance(u, dict):
+                return
+            tot = int(u.get("totalTokens") or u.get("inputTokens") or 0)
+            if usage_state["ctx"] == 0 and tot > usage_state["total"]:
+                usage_state["total"] = tot
+            usage_state["in"] = max(usage_state["in"], int(u.get("inputTokens") or 0))
+            usage_state["out"] = max(usage_state["out"], int(u.get("outputTokens") or 0))
+            usage_state["cache"] = max(usage_state["cache"], int(u.get("cachedReadTokens") or u.get("cacheReadTokens") or 0))
+
+        def _extract_text_chunk(upd: dict[str, Any]) -> str:
+            c = upd.get("content")
+            if isinstance(c, dict) and c.get("type") == "text":
+                return str(c.get("text") or "")
+            return c if isinstance(c, str) else ""
 
         def _append_trace(ev_type: str, data: dict[str, Any]) -> None:
             if not trace_jsonl_path:
@@ -544,112 +632,97 @@ class AcpSessionDriver(SessionRuntimeDriver):
         _append_trace("turn/start", {"prompt_chars": len(prompt_text), "prompt_preview": prompt_text[:2000]})
 
         def _on_notif(msg: dict[str, Any]) -> None:
-            nonlocal usage_tokens, context_used_tokens, input_tokens, output_tokens, cached_read_tokens, context_window_size, v2_stop_reason
+            nonlocal v2_stop_reason
             method = str(msg.get("method") or "")
             p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-            if method == "session/update":
-                upd = p.get("update") if isinstance(p.get("update"), dict) else p
-                kind = str(upd.get("sessionUpdate") or upd.get("type") or "")
-                if kind in ("agent_message_chunk", "message_chunk"):
-                    content = upd.get("content")
-                    if isinstance(content, dict) and content.get("type") == "text":
-                        chunks.append(str(content.get("text") or ""))
-                    elif isinstance(content, str):
-                        chunks.append(content)
-                elif kind in ("agent_thought_chunk", "thought_chunk"):
-                    content = upd.get("content")
-                    if isinstance(content, dict) and content.get("type") == "text":
-                        t_part = str(content.get("text") or "")
-                        thought_chunks.append(t_part)
-                        thought_seg_buf.append(t_part)
-                    elif isinstance(content, str):
-                        thought_chunks.append(content)
-                        thought_seg_buf.append(content)
-                elif kind in ("tool_call", "tool_call_update"):
-                    _flush_thought_segment()
-                    cid = str(upd.get("toolCallId") or upd.get("id") or "")
-                    status_s = str(upd.get("status") or "")
-                    if cid:
-                        if status_s.lower() in ("completed", "error", "failed", "cancelled"):
-                            in_flight_tools.discard(cid)
-                        else:
-                            in_flight_tools.add(cid)
-                    out_text = _extract_acp_tool_output(upd)
-                    if cid and cid in terminal_bufs and status_s.lower() in ("completed", "error", "failed", "cancelled"):
-                        term_joined = redact_sensitive_text("".join(terminal_bufs.pop(cid, []))).strip()
-                        if term_joined:
-                            out_text = f"{term_joined}\n{out_text}".strip() if out_text else term_joined
-                    t_rec = {
-                        "kind": kind,
-                        "toolCallId": cid,
-                        "title": str(upd.get("title") or upd.get("name") or ""),
-                        "status": status_s,
-                        "rawInput": redact_sensitive_text(json.dumps(upd.get("rawInput"), ensure_ascii=False))[:2400] if upd.get("rawInput") is not None else "",
-                        "rawOutput": redact_sensitive_text(json.dumps(upd.get("rawOutput"), ensure_ascii=False))[:1200] if upd.get("rawOutput") is not None else "",
-                        "outputText": out_text[:4500],
-                    }
-                    tool_events.append(t_rec)
-                    _append_trace(kind, t_rec)
-                elif kind in ("terminal_output_chunk", "terminal_update"):
-                    tid = str(upd.get("terminalId") or upd.get("toolCallId") or "")
-                    chunk_data = upd.get("data")
-                    if tid and isinstance(chunk_data, str) and chunk_data:
-                        # ACP v2 terminal_output_chunk.data 可为 base64 字节串或纯文本
-                        decoded = chunk_data
-                        if upd.get("encoding") == "base64" or (kind == "terminal_output_chunk" and len(chunk_data) % 4 == 0 and re.fullmatch(r"[A-Za-z0-9+/=]+", chunk_data)):
-                            try:
-                                raw_b = base64.b64decode(chunk_data, validate=True)
-                                decoded = raw_b.decode("utf-8", errors="replace")
-                            except Exception:
-                                decoded = chunk_data
-                        buf = terminal_bufs.setdefault(tid, [])
-                        if sum(len(x) for x in buf) < 12000:
-                            buf.append(decoded)
-                    if tid and upd.get("exitStatus") is not None:
-                        in_flight_tools.discard(tid)
-                        term_joined = redact_sensitive_text("".join(terminal_bufs.pop(tid, []))).strip()
-                        if term_joined:
-                            t_rec = {
-                                "kind": "tool_call_update",
-                                "toolCallId": tid,
-                                "title": str(upd.get("command") or upd.get("title") or "terminal"),
-                                "status": "completed",
-                                "rawInput": "",
-                                "rawOutput": json.dumps({"exitStatus": upd.get("exitStatus")}, ensure_ascii=False),
-                                "outputText": term_joined[:4500],
-                            }
-                            tool_events.append(t_rec)
-                            _append_trace("tool_call_update", t_rec)
-                elif kind == "usage_update":
-                    used = int(upd.get("used") or 0)
-                    sz = int(upd.get("size") or 0)
-                    if used > 0:
-                        context_used_tokens = used
-                        usage_tokens = used
-                    if sz > 0:
-                        context_window_size = sz
-                    _append_trace("usage_update", {"used": used, "size": sz})
-                    if callable(on_usage_update) and used > 0:
+            if method != "session/update":
+                return
+            upd = p.get("update") if isinstance(p.get("update"), dict) else p
+            kind = str(upd.get("sessionUpdate") or upd.get("type") or "")
+            if kind in ("agent_message_chunk", "message_chunk"):
+                part = _extract_text_chunk(upd)
+                if part:
+                    chunks.append(part)
+            elif kind in ("agent_thought_chunk", "thought_chunk"):
+                t_part = _extract_text_chunk(upd)
+                if t_part:
+                    thought_chunks.append(t_part)
+                    thought_seg_buf.append(t_part)
+            elif kind in ("tool_call", "tool_call_update"):
+                _flush_thought_segment()
+                cid = str(upd.get("toolCallId") or upd.get("id") or "")
+                status_s = str(upd.get("status") or "")
+                is_done = status_s.lower() in ("completed", "error", "failed", "cancelled")
+                if cid:
+                    (in_flight_tools.discard if is_done else in_flight_tools.add)(cid)
+                out_text = _extract_acp_tool_output(upd)
+                if cid and cid in terminal_bufs and is_done:
+                    term_joined = redact_sensitive_text("".join(terminal_bufs.pop(cid, []))).strip()
+                    if term_joined:
+                        out_text = f"{term_joined}\n{out_text}".strip() if out_text else term_joined
+                t_rec = {
+                    "kind": kind,
+                    "toolCallId": cid,
+                    "title": str(upd.get("title") or upd.get("name") or ""),
+                    "status": status_s,
+                    "rawInput": redact_sensitive_text(json.dumps(upd.get("rawInput"), ensure_ascii=False))[:2400] if upd.get("rawInput") is not None else "",
+                    "rawOutput": redact_sensitive_text(json.dumps(upd.get("rawOutput"), ensure_ascii=False))[:1200] if upd.get("rawOutput") is not None else "",
+                    "outputText": out_text[:4500],
+                }
+                tool_events.append(t_rec)
+                _append_trace(kind, t_rec)
+                if callable(on_event):
+                    try:
+                        on_event({"type": kind, "data": t_rec})
+                    except Exception:
+                        pass
+            elif kind in ("terminal_output_chunk", "terminal_update"):
+                tid = str(upd.get("terminalId") or upd.get("toolCallId") or "")
+                chunk_data = upd.get("data")
+                if tid and isinstance(chunk_data, str) and chunk_data:
+                    decoded = chunk_data
+                    if str(upd.get("encoding") or "").lower() == "base64":
                         try:
-                            on_usage_update(used, sz)
+                            decoded = base64.b64decode(chunk_data, validate=True).decode("utf-8", errors="replace")
                         except Exception:
-                            pass
-                elif kind == "state_update":
-                    state = str(upd.get("state") or "")
-                    if isinstance(upd.get("background"), list):
-                        bg_tasks.clear()
-                        bg_tasks.extend(x for x in upd["background"] if isinstance(x, dict))
-                    if state == "idle":
-                        v2_stop_reason = str(upd.get("stopReason") or "end_turn")
-                        v2_idle.set()
-                if isinstance(upd.get("usage"), dict):
-                    u = upd["usage"]
-                    tot = int(u.get("totalTokens") or u.get("inputTokens") or 0)
-                    if context_used_tokens == 0 and tot > usage_tokens:
-                        usage_tokens = tot
-                    input_tokens = max(input_tokens, int(u.get("inputTokens") or 0))
-                    output_tokens = max(output_tokens, int(u.get("outputTokens") or 0))
-                    cached_read_tokens = max(cached_read_tokens, int(u.get("cachedReadTokens") or u.get("cacheReadTokens") or 0))
+                            decoded = chunk_data
+                    buf = terminal_bufs.setdefault(tid, [])
+                    if sum(len(x) for x in buf) < 12000:
+                        buf.append(decoded)
+                if tid and upd.get("exitStatus") is not None:
+                    in_flight_tools.discard(tid)
+                    term_joined = redact_sensitive_text("".join(terminal_bufs.pop(tid, []))).strip()
+                    if term_joined:
+                        t_rec = {
+                            "kind": "tool_call_update",
+                            "toolCallId": tid,
+                            "title": str(upd.get("command") or upd.get("title") or "terminal"),
+                            "status": "completed",
+                            "rawInput": "",
+                            "rawOutput": json.dumps({"exitStatus": upd.get("exitStatus")}, ensure_ascii=False),
+                            "outputText": term_joined[:4500],
+                        }
+                        tool_events.append(t_rec)
+                        _append_trace("tool_call_update", t_rec)
+            elif kind == "usage_update":
+                used, sz = int(upd.get("used") or 0), int(upd.get("size") or 0)
+                if used > 0:
+                    usage_state["ctx"] = usage_state["total"] = used
+                if sz > 0:
+                    usage_state["win"] = sz
+                _append_trace("usage_update", {"used": used, "size": sz})
+                if callable(on_usage_update) and used > 0:
+                    try:
+                        on_usage_update(used, sz)
+                    except Exception:
+                        pass
+            elif kind == "state_update":
+                if isinstance(upd.get("background"), list):
+                    bg_tasks[:] = [x for x in upd["background"] if isinstance(x, dict)]
+                if str(upd.get("state") or "") == "idle":
+                    v2_stop_reason = str(upd.get("stopReason") or "end_turn")
+                    v2_idle.set()
+            _merge_usage_dict(upd.get("usage"))
 
         prompt_params: dict[str, Any] = {
             "sessionId": acp_sid,
@@ -672,12 +745,12 @@ class AcpSessionDriver(SessionRuntimeDriver):
                 assistant_text=assistant_text,
                 stop_reason=stop_reason,
                 error_message=error_message,
-                usage_tokens=usage_tokens,
-                context_used_tokens=context_used_tokens,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cached_read_tokens=cached_read_tokens,
-                context_window_size=context_window_size,
+                usage_tokens=usage_state["total"],
+                context_used_tokens=usage_state["ctx"],
+                input_tokens=usage_state["in"],
+                output_tokens=usage_state["out"],
+                cached_read_tokens=usage_state["cache"],
+                context_window_size=usage_state["win"],
                 background_tasks=bg_tasks,
                 denied_tool_attempts=denied_log,
                 tool_events=tool_events,
@@ -695,9 +768,9 @@ class AcpSessionDriver(SessionRuntimeDriver):
                 on_notification=_on_notif,
                 denied_log=denied_log,
                 cancel_session_id=session_id,
+                pump_notifications=True,
             )
             if self._is_v2 and isinstance(res, dict) and res.get("messageId") and "stopReason" not in res:
-                # ACP v2 非阻塞提交：与 DSH 一致的双层静止+硬上限看门狗，直到 state_update == idle
                 hard_deadline = SleepAwareDeadline(timeout_sec)
                 idle_deadline = SleepAwareDeadline(eff_idle)
                 while not v2_idle.is_set():
@@ -706,33 +779,15 @@ class AcpSessionDriver(SessionRuntimeDriver):
                     rem = min(hard_deadline.remaining_sec(), idle_deadline.remaining_sec())
                     if rem <= 0:
                         self.cancel_session(session_id)
-                        return _build_outcome(
-                            ok=False,
-                            assistant_text="".join(chunks),
-                            stop_reason="timeout_cancelled",
-                            error_message=f"ACP v2 回合超时 (hard={timeout_sec}s, idle={eff_idle}s)",
-                            protocol_version="v2",
-                        )
+                        return _build_outcome(ok=False, assistant_text="".join(chunks), stop_reason="timeout_cancelled", error_message=f"ACP v2 回合超时 (hard={timeout_sec}s, idle={eff_idle}s)", protocol_version="v2")
                     try:
-                        evt = self._events.get(timeout=min(rem, 0.5))
+                        evt = self._notif_queue.get(timeout=min(rem, 0.25))
                     except queue.Empty:
                         if self._proc is not None and self._proc.poll() is not None:
-                            return _build_outcome(
-                                ok=False,
-                                assistant_text="".join(chunks),
-                                stop_reason="cancelled_process_crash",
-                                error_message=f"ACP 子进程崩溃 (rc={self._proc.returncode})",
-                                protocol_version="v2",
-                            )
+                            return _build_outcome(ok=False, assistant_text="".join(chunks), stop_reason="cancelled_process_crash", error_message=f"ACP 子进程崩溃 (rc={self._proc.returncode})", protocol_version="v2")
                         continue
                     if evt is None:
-                        return _build_outcome(
-                            ok=False,
-                            assistant_text="".join(chunks),
-                            stop_reason="cancelled_eof",
-                            error_message="ACP 进程通道意外断开（合成取消态）",
-                            protocol_version="v2",
-                        )
+                        return _build_outcome(ok=False, assistant_text="".join(chunks), stop_reason="cancelled_eof", error_message="ACP 进程通道意外断开（合成取消态）", protocol_version="v2")
                     idle_deadline = SleepAwareDeadline(eff_idle)
                     if "method" in evt:
                         if "id" in evt and evt["id"] is not None:
@@ -742,87 +797,29 @@ class AcpSessionDriver(SessionRuntimeDriver):
                 stop_reason = v2_stop_reason
             else:
                 stop_reason = str((res or {}).get("stopReason") or "end_turn") if isinstance(res, dict) else "end_turn"
-                if isinstance(res, dict) and isinstance(res.get("usage"), dict):
-                    u = res["usage"]
-                    tot = int(u.get("totalTokens") or u.get("inputTokens") or 0)
-                    if context_used_tokens == 0 and tot > usage_tokens:
-                        usage_tokens = tot
-                    input_tokens = max(input_tokens, int(u.get("inputTokens") or 0))
-                    output_tokens = max(output_tokens, int(u.get("outputTokens") or 0))
-                    cached_read_tokens = max(cached_read_tokens, int(u.get("cachedReadTokens") or u.get("cacheReadTokens") or 0))
+                if isinstance(res, dict):
+                    _merge_usage_dict(res.get("usage"))
         except Exception as exc:
             _flush_thought_segment()
             _append_trace("turn/end", {"ok": False, "stop_reason": "cancelled_error", "error": redact_sensitive_text(exc), "duration_ms": int((time.time() - t_start) * 1000)})
-            return _build_outcome(
-                ok=False,
-                assistant_text="".join(chunks),
-                stop_reason="cancelled_error",
-                error_message=redact_sensitive_text(exc),
-            )
+            return _build_outcome(ok=False, assistant_text="".join(chunks), stop_reason="cancelled_error", error_message=redact_sensitive_text(exc))
 
         _flush_thought_segment()
         text = "".join(chunks)
         full_thought = redact_sensitive_text("".join(thought_chunks)).strip()
-        _append_trace(
-            "turn/end",
-            {
-                "ok": stop_reason in ("end_turn", "max_tokens", "stop_sequence") and _AGY_FAKE_END_TURN_MARKER not in text,
-                "stop_reason": stop_reason,
-                "usage_tokens": usage_tokens,
-                "context_used_tokens": context_used_tokens,
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "cached_read_tokens": cached_read_tokens,
-                "assistant_text": text[:16000],
-                "thought_preview": full_thought[:4000],
-                "denied_tool_attempts": list(denied_log),
-                "duration_ms": int((time.time() - t_start) * 1000),
-            },
-        )
-        # 捕获 Antigravity 特有的文本末尾假 end_turn 执行器错误
+        _append_trace("turn/end", {
+            "ok": stop_reason in ("end_turn", "max_tokens", "stop_sequence") and _AGY_FAKE_END_TURN_MARKER not in text,
+            "stop_reason": stop_reason, "usage_tokens": usage_state["total"],
+            "context_used_tokens": usage_state["ctx"], "input_tokens": usage_state["in"],
+            "output_tokens": usage_state["out"], "cached_read_tokens": usage_state["cache"],
+            "assistant_text": text[:16000], "thought_preview": full_thought[:4000],
+            "denied_tool_attempts": list(denied_log), "duration_ms": int((time.time() - t_start) * 1000),
+        })
         if _AGY_FAKE_END_TURN_MARKER in text:
-            return _build_outcome(
-                ok=False,
-                assistant_text=text,
-                stop_reason="agy_executor_error",
-                error_message="检测到 Antigravity 执行器异常尾标（假 end_turn）",
-            )
+            return _build_outcome(ok=False, assistant_text=text, stop_reason="agy_executor_error", error_message="检测到 Antigravity 执行器异常尾标（假 end_turn）")
 
         sync_refreshed_auth_back(self._spec.auth_sync_pairs)
-        # ACP 协议语义桥接（核心工程稳健性）：
-        # Codex/OpenCode 对 exec/bash 的 reject_once 会直接中断整回合 (stop_reason='cancelled')，而非像 DSH 返回普通 tool_error 让模型续跑；
-        # 若中断明确由本方只读锁/安全守卫触发（denied_log 非空），同会话自动礼貌续推 1 次提醒模型切回只读 MCP 完成任务，绝不削弱防线也不炸毁整场任务。
-        if (
-            stop_reason == "cancelled"
-            and denied_log
-            and max_readonly_reject_retries > 0
-            and self._proc is not None
-            and self._proc.poll() is None
-        ):
-            nudge = (
-                f"【系统只读安全守卫提示】你刚才尝试执行的动作（{denied_log[-1][:140]}）被当前只读相位安全守卫拦截，"
-                "且本宿主拒绝权限会中止当次执行回合。当前处于严格只读模式，禁止运行代码/写文件/执行修改类命令；"
-                "请勿再次执行被拒命令，直接基于已有只读证据与 GreatWall MCP 工具完成本轮目标并提交结果。"
-            )
-            retry_out = self.run_turn(
-                session_id,
-                nudge,
-                timeout_sec=max(60.0, float(timeout_sec) - (time.time() - t_start)),
-                idle_timeout_sec=idle_timeout_sec,
-                on_usage_update=on_usage_update,
-                trace_jsonl_path=trace_jsonl_path,
-                max_readonly_reject_retries=max_readonly_reject_retries - 1,
-            )
-            retry_out.denied_tool_attempts = list(dict.fromkeys([*denied_log, *retry_out.denied_tool_attempts]))
-            if text.strip() and text.strip() not in (retry_out.assistant_text or ""):
-                retry_out.assistant_text = f"{text}\n{retry_out.assistant_text}".strip()
-            return retry_out
-
-        return _build_outcome(
-            ok=stop_reason in ("end_turn", "max_tokens", "stop_sequence"),
-            assistant_text=text,
-            stop_reason=stop_reason,
-        )
+        return _build_outcome(ok=stop_reason in ("end_turn", "max_tokens", "stop_sequence"), assistant_text=text, stop_reason=stop_reason)
 
     def cancel_session(self, session_id: str) -> None:
         acp_sid = self._session_map.get(session_id, session_id)

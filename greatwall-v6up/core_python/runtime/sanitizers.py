@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import subprocess
+import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -120,6 +123,161 @@ def _find_executable(candidates: list[str], extra_dirs: list[Path] | None = None
     return None
 
 
+def _parse_semver(text: str) -> tuple[int, int, int]:
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", str(text or ""))
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _decode_win_bytes(raw: bytes | None) -> str:
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gbk", errors="replace")
+
+
+def _probe_cli_version(binary_path: str | None, *, timeout_sec: float = 5.0) -> str:
+    if not binary_path:
+        return ""
+    try:
+        kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "timeout": timeout_sec,
+            "check": False,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        res = subprocess.run([binary_path, "--version"], **kwargs)
+        out = (_decode_win_bytes(res.stdout) or _decode_win_bytes(res.stderr)).strip()
+        return out.splitlines()[0].strip() if out else ""
+    except Exception:
+        return ""
+
+
+def _probe_windows_cmdkey_target(target: str) -> bool:
+    """只读检查 Windows Credential Manager 目标是否存在（不解密、不弹窗，兼容简体中文 Windows GBK 输出）。"""
+    if os.name != "nt":
+        return False
+    sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    cmdkey = Path(sys_root) / "System32" / "cmdkey.exe"
+    if not cmdkey.is_file():
+        return False
+    try:
+        res = subprocess.run(
+            [str(cmdkey), f"/list:{target}"],
+            capture_output=True,
+            timeout=3.0,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if res.returncode != 0:
+            return False
+        lines = [ln.strip() for ln in _decode_win_bytes(res.stdout).splitlines() if ln.strip()]
+        # 跳过首行标题，匹配末字段等于 target 或以 target=<target> 结尾
+        for ln in lines[1:]:
+            last_tok = ln.split()[-1]
+            low = last_tok.lower()
+            if "target=" in low:
+                low = low.rsplit("target=", 1)[-1]
+            if low == target.lower():
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def resolve_windows_native_codex(binary_path: str | None) -> str | None:
+    """M-21：解包 Windows npm `codex.CMD` shim，定位底层原生 `codex.exe`，避免杀 .cmd 遗留孤儿进程。"""
+    if not binary_path:
+        return None
+    p = Path(binary_path)
+    if os.name != "nt" or p.suffix.lower() not in (".cmd", ".bat"):
+        return str(p)
+    # 沿 npm shim 所在目录的 node_modules/@openai 向下搜索真正的原生 codex.exe
+    parent = p.parent
+    search_roots = [
+        parent / "node_modules" / "@openai",
+        parent / "node_modules",
+    ]
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        for candidate in root.rglob("codex.exe"):
+            if candidate.is_file():
+                return str(candidate)
+    return str(p)
+
+
+def write_antigravity_hooks_config(
+    clean_dir: str | Path,
+    *,
+    phase_file: str | Path,
+    worktree_root: str | Path,
+    role: str,
+    readonly: bool = False,
+    zero_local_tools: bool = False,
+    allow_web_search: bool = False,
+    python_exe: str | None = None,
+) -> tuple[Path, Path]:
+    """按 Google 官方 hooks.md 命名组契约写入 `<clean_dir>/config/hooks.json` 与初始 `phase.json`（M-19）。"""
+    cdir = Path(clean_dir)
+    cfg_dir = cdir / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    phase_p = Path(phase_file)
+    phase_payload = {
+        "schema_version": "1",
+        "role": str(role or ""),
+        "worktree_root": str(Path(os.path.realpath(str(worktree_root)))),
+        "readonly": bool(readonly),
+        "zero_local_tools": bool(zero_local_tools),
+        "allow_web_search": bool(allow_web_search),
+        "stop_before_next_invocation": False,
+        "stop_reason": "",
+    }
+    atomic_write_text_retry(phase_p, json.dumps(phase_payload, ensure_ascii=False, indent=2))
+    hook_script = Path(__file__).resolve().with_name("gw_agy_hook.py")
+    py_bin = python_exe or sys.executable
+    # Windows 下 agy 通过 cmd /c 执行 command，必须用双引号包裹绝对路径避免中文/空格断参
+    base_cmd = f'"{py_bin}" "{hook_script}" --phase-file "{phase_p}"'
+    hooks_doc = {
+        "greatwall": {
+            "enabled": True,
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{base_cmd} pretool",
+                            "timeout": 10,
+                        }
+                    ],
+                }
+            ],
+            "PreInvocation": [
+                {
+                    "type": "command",
+                    "command": f"{base_cmd} preinvoke",
+                    "timeout": 10,
+                }
+            ],
+            "Stop": [
+                {
+                    "type": "command",
+                    "command": f"{base_cmd} stop",
+                    "timeout": 10,
+                }
+            ],
+        }
+    }
+    hooks_path = cfg_dir / "hooks.json"
+    atomic_write_text_retry(hooks_path, json.dumps(hooks_doc, ensure_ascii=False, indent=2) + "\n")
+    return hooks_path, phase_p
+
+
 def _has_claude_managed_mcp() -> bool:
     candidates: list[Path] = []
     if os.name == "nt":
@@ -147,48 +305,89 @@ def probe_harness_installation(harness: str) -> dict[str, Any]:
         acp_bin = _find_executable(["claude-agent-acp"], common_node_dirs)
         cli_bin = _find_executable(["claude"], [*common_node_dirs, home / ".claude" / "local"])
         auth_dir = home / ".claude"
+        api_key_present = bool(str(os.environ.get("ANTHROPIC_API_KEY") or "").strip())
         return {
             "harness": h,
             "acp_binary": acp_bin,
             "cli_binary": cli_bin,
             "auth_dir": str(auth_dir),
-            "auth_present": auth_dir.is_dir(),
-            "ready_for_acp": bool(acp_bin),
+            "auth_present": api_key_present,
+            "api_key_present": api_key_present,
+            "subscription_dir_present": auth_dir.is_dir(),
+            "ready_for_acp": bool(acp_bin and api_key_present),
+            "ready_for_native": bool(cli_bin and api_key_present),
             "managed_mcp_present": _has_claude_managed_mcp(),
-            "install_hint": "npm i -g @zed-industries/claude-agent-acp && claude login",
+            "install_hint": "设置显式 ANTHROPIC_API_KEY（M-18：严禁通过第三方编排器蹭个人 Claude Pro/Max 订阅 OAuth 防封号）",
         }
 
     if h == "codex":
         acp_bin = _find_executable(["codex-acp"], common_node_dirs)
         cli_bin = _find_executable(["codex"], common_node_dirs)
+        native_cli_bin = resolve_windows_native_codex(cli_bin)
+        cli_ver = _probe_cli_version(native_cli_bin or cli_bin)
         codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
         auth_file = codex_home / "auth.json"
         return {
             "harness": h,
             "acp_binary": acp_bin,
             "cli_binary": cli_bin,
+            "native_cli_binary": native_cli_bin,
+            "cli_version": cli_ver,
             "auth_dir": str(codex_home),
             "auth_present": auth_file.is_file() or codex_home.is_dir(),
             "auth_json_present": auth_file.is_file(),
             "ready_for_acp": bool(acp_bin),
-            "install_hint": "npm i -g @agentclientprotocol/codex-acp && codex login",
+            "ready_for_native": bool(native_cli_bin or cli_bin),
+            "install_hint": "npm i -g @openai/codex && codex login（原生 app-server 无需额外安装 codex-acp 桥）",
         }
 
     if h == "antigravity":
-        # 严格匹配 headless CLI `agy`，绝不误匹配桌面 Electron GUI `Antigravity.exe`
-        agy_dirs = [local_app / "Antigravity" / "bin", *common_node_dirs]
+        # 严格匹配官方 headless CLI `agy`（第一优先 %LOCALAPPDATA%\agy\bin），绝不误匹配桌面 GUI `Antigravity.exe`
+        agy_dirs = [local_app / "agy" / "bin", local_app / "Antigravity" / "bin", *common_node_dirs]
         acp_bin = _find_executable(["agy"], agy_dirs)
         desktop_gui = _find_executable(["Antigravity"], [local_app / "Programs" / "Antigravity"])
+        cli_ver = _probe_cli_version(acp_bin)
+        ver_ok = _parse_semver(cli_ver) >= (1, 5, 1)
         gemini_dir = home / ".gemini"
+        adc_ok = bool(
+            str(os.environ.get("AGY_ADC_AUTH") or "").strip()
+            and (
+                not str(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
+                or Path(str(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "")).is_file()
+            )
+        )
+        keyring_ok = _probe_windows_cmdkey_target("gemini:antigravity") if os.name == "nt" else gemini_dir.is_dir()
+        auth_present = bool(adc_ok or keyring_ok or (gemini_dir / "acp_token.json").is_file())
+        if not auth_present and acp_bin and ver_ok:
+            # agy >= 1.5.x 登录态直接存 OS Keyring，target 名可能随版本变更，用官方只读 `agy login --status` 核实
+            try:
+                _st = subprocess.run(
+                    [acp_bin, "login", "--status"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5.0,
+                    env=build_hardened_env(strip_keys=("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                _out = f"{_st.stdout or ''} {_st.stderr or ''}".lower()
+                if "signed in" in _out and "not signed in" not in _out:
+                    auth_present = True
+            except Exception:
+                pass
         return {
             "harness": h,
             "acp_binary": acp_bin,
             "cli_binary": acp_bin,
+            "cli_version": cli_ver,
+            "version_ok": ver_ok,
             "desktop_gui_detected": bool(desktop_gui),
             "auth_dir": str(gemini_dir),
-            "auth_present": gemini_dir.is_dir(),
-            "ready_for_acp": bool(acp_bin),
-            "install_hint": "安装 Antigravity headless CLI (`agy`) 并使用本机已登录 Google 账号（仅装桌面端 GUI 时尚无 `agy acp` 子命令）",
+            "auth_present": auth_present,
+            "ready_for_acp": bool(acp_bin and ver_ok and auth_present),
+            "ready_for_native": bool(acp_bin and ver_ok and auth_present),
+            "install_hint": "Windows PowerShell 运行: irm https://antigravity.google/cli/install.ps1 | iex && agy login（需 >= 1.5.1）",
         }
 
     # opencode（优先 PATH，其次自动探测 Windows OpenCode Desktop 内嵌的无头 opencode-cli.exe）
@@ -199,17 +398,21 @@ def probe_harness_installation(harness: str) -> dict[str, Any]:
         *common_node_dirs,
     ]
     acp_bin = _find_executable(["opencode", "opencode-cli"], oc_dirs)
+    cli_ver = _probe_cli_version(acp_bin)
     xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share"))
     oc_data = xdg_data / "opencode"
+    auth_ok = oc_data.is_dir() and (
+        (oc_data / "opencode.db").is_file() or (oc_data / "auth.json").is_file()
+    )
     return {
         "harness": h,
         "acp_binary": acp_bin,
         "cli_binary": acp_bin,
+        "cli_version": cli_ver,
         "auth_dir": str(oc_data),
-        "auth_present": oc_data.is_dir() and (
-            (oc_data / "opencode.db").is_file() or (oc_data / "auth.json").is_file()
-        ),
+        "auth_present": auth_ok,
         "ready_for_acp": bool(acp_bin),
+        "ready_for_native": bool(acp_bin and auth_ok),
         "install_hint": "安装 opencode CLI（或 OpenCode Desktop）并执行 `opencode auth login`",
     }
 
@@ -413,6 +616,18 @@ def build_sanitized_launch_spec(
         # 原生 OS Keyring 与 --gemini-dir 天然解耦；绝不软链 ~/.gemini，写空 config/mcp_config.json
         mcp_cfg_path = clean_dir / "config" / "mcp_config.json"
         atomic_write_text_retry(mcp_cfg_path, json.dumps({"mcpServers": {}}, indent=2))
+        is_zero_local = bool(stage1_blind_zero_tools or role in ("library_chronicler", "external_surveyor"))
+        is_ro = bool(readonly or is_zero_local or role in ("lineage_companion", "gw_chief", "conference_chair"))
+        phase_file = clean_dir / "phase.json"
+        write_antigravity_hooks_config(
+            clean_dir,
+            phase_file=phase_file,
+            worktree_root=eff_cwd,
+            role=role,
+            readonly=is_ro,
+            zero_local_tools=is_zero_local,
+            allow_web_search=allow_web_search,
+        )
         real_gemini = Path.home() / ".gemini"
         if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
             # SSH 无 Keyring 场景仅挂 acp_token.json，绝不挂整个 ~/.gemini
@@ -427,23 +642,40 @@ def build_sanitized_launch_spec(
         denied = set(ANTIGRAVITY_DENIED_PERMISSION_TOOLS)
         if allow_web_search:
             denied.discard("search_web")
-        if stage1_blind_zero_tools or role in ("library_chronicler", "external_surveyor"):
+        if is_zero_local:
             denied.update({"read_file", "write_file", "edit_file", "run_command", "shell", "bash"})
-        elif readonly or role in ("lineage_companion", "gw_chief", "conference_chair"):
+        elif is_ro:
             denied.update({"write_file", "edit_file", "run_command", "shell", "bash"})
-        meta = {"antigravity": {"mode": "default"}}
+        meta: dict[str, Any] = {"antigravity": {"mode": "default"}}
         if system_prompt_md:
             meta["antigravity"]["systemPrompt"] = {"append": system_prompt_md}
+        agy_model = str(model_override or "").strip()
+        agy_cmd: list[str] = [bin_path]
+        if agy_model:
+            # 实测官方 agy >= 1.5.1：--model 须置于根命令（acp 子命令之前）方可合法指定官方模型
+            agy_cmd.extend(["--model", agy_model])
+        agy_cmd.extend(
+            [
+                "acp",
+                "--gemini-dir",
+                str(clean_dir),
+                "--app-data-dir",
+                "antigravity-acp",
+                "--include-default-customizations=false",
+                "--disable-telemetry",
+            ]
+        )
         return SanitizedLaunchSpec(
             harness=h,
-            command=[bin_path, "acp", "--gemini-dir", str(clean_dir), "--app-data-dir", "antigravity-acp"],
+            command=agy_cmd,
             env=env,
             cwd=eff_cwd,
             clean_dir=str(clean_dir),
             session_meta=meta,
-            initial_model_id=str(model_override or "").strip(),
+            system_prompt_md=system_prompt_md,
+            initial_model_id=agy_model,
             denied_permission_tools=frozenset(denied),
-            supports_fork=False,
+            supports_fork=True,
             supports_http_mcp=True,
             warnings=warnings,
         )

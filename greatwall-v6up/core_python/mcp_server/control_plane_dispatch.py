@@ -430,6 +430,19 @@ def dispatch_control_call(
                 ),
             }
 
+        if method == "control_plane/record_session1_memo":
+            from .control_plane.wave_poster_state import record_session1_memo_only
+
+            return {
+                "ok": True,
+                "data": record_session1_memo_only(
+                    conn,
+                    conference_id=str(p["conference_id"]),
+                    memo_md=str(p.get("memo_md") or p.get("minutes_md") or ""),
+                    survey_id=p.get("survey_id"),
+                ),
+            }
+
         if method == "control_plane/record_session1_minutes":
             from .control_plane.wave_poster_state import record_session1_minutes_and_advance
 
@@ -440,6 +453,7 @@ def dispatch_control_call(
                     conference_id=str(p["conference_id"]),
                     minutes_md=str(p.get("minutes_md") or ""),
                     survey_id=p.get("survey_id"),
+                    is_session2_brief=bool(p.get("is_session2_brief", False)),
                 ),
             }
 

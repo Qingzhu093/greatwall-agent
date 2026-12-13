@@ -201,9 +201,9 @@ def tool_publish_external_literature_card(
     if not pre_clean or not form_clean:
         raise FailClosedError(ERR_INVALID_INPUT, "exact_preconditions_md 与 formulas_or_operators_md 不能为空")
     if read_depth not in ALLOWED_READ_DEPTHS:
-        raise FailClosedError(ERR_INVALID_INPUT, f"非法 read_depth={read_depth!r}")
+        raise FailClosedError(ERR_INVALID_INPUT, f"非法 read_depth={read_depth!r}，合法枚举：{sorted(ALLOWED_READ_DEPTHS)}")
     if support_scope not in ALLOWED_SUPPORT_SCOPES:
-        raise FailClosedError(ERR_INVALID_INPUT, f"非法 support_scope={support_scope!r}")
+        raise FailClosedError(ERR_INVALID_INPUT, f"非法 support_scope={support_scope!r}，合法枚举：{sorted(ALLOWED_SUPPORT_SCOPES)}")
     if not cit_clean:
         raise FailClosedError(ERR_INVALID_INPUT, "source_citation 不能为空")
     if _SELF_INVENTED_FORMULA_RE.search(f"{abs_clean}\n{form_clean}"):

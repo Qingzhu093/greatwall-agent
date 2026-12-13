@@ -307,3 +307,186 @@ def extract_acp_tool_output(upd: dict[str, Any], *, max_chars: int = 4500) -> st
     head = int(max_chars * 0.45)
     tail = int(max_chars * 0.50)
     return f"{merged[:head]}\n…[工具输出省略 {len(merged) - head - tail} 字]…\n{merged[-tail:]}"
+
+
+_FACT_READ_TOOLS = frozenset({
+    "read", "read_file", "view_file", "read_image", "list_dir", "list",
+    "glob", "grep", "grep_search", "find_by_name", "view_file_outline",
+})
+_FACT_WEB_TOOLS = frozenset({"web_search", "web_fetch", "search_web", "webfetch", "websearch"})
+_FACT_PATH_KEYS = ("path", "Path", "file_path", "filePath", "TargetFile", "AbsolutePath", "dir", "directory", "cwd")
+
+
+def _extract_tool_paths(args: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    if not isinstance(args, dict):
+        return out
+    for k in _FACT_PATH_KEYS:
+        v = args.get(k)
+        if isinstance(v, str) and v.strip():
+            out.append(v.strip())
+    return out
+
+
+class FactLogEdgeRecorder:
+    """M-03：1:1 对齐 DSH `fact_log_middleware.js`，将四家原生工具成功调用写入 `FACT_LOG` 认知边（保住 88.6% 认知边）。"""
+
+    def __init__(
+        self,
+        *,
+        workspace_root: str,
+        role: str,
+        session_id: str,
+        node_id: str = "",
+        control_fn: Any = None,
+    ) -> None:
+        self._workspace_root = str(workspace_root or "")
+        self._role = str(role or "")
+        self._session_id = str(session_id or "")
+        self._node_id = str(node_id or "")
+        if control_fn is None:
+            from ..mcp_server.control_plane_dispatch import dispatch_control_call
+
+            self._control_fn = dispatch_control_call
+        else:
+            self._control_fn = control_fn
+        self._core_tool_names: frozenset[str] = self._load_core_tool_names()
+
+    @staticmethod
+    def _load_core_tool_names() -> frozenset[str]:
+        try:
+            from ..mcp_server.greatwall_core_mcp import TOOL_DEFINITIONS
+
+            return frozenset(str(d.get("name") or "") for d in TOOL_DEFINITIONS if isinstance(d, dict))
+        except Exception:
+            return frozenset()
+
+    def record_native_tool_completion(
+        self,
+        *,
+        tool_name: str,
+        tool_input: dict[str, Any] | None = None,
+        is_error: bool = False,
+    ) -> bool:
+        """过滤掉已在 SQLite 事务内记账的长城 MCP 工具，对非错原生工具确定性写 `control_plane/fact_edge`。"""
+        if is_error or not self._workspace_root:
+            return False
+        name = str(tool_name or "").strip()
+        if not name:
+            return False
+        nl = name.lower()
+        # 过滤全部长城核心 MCP 工具（含各家命名空间前缀及 agy 标题式 "MCP Tool <name>"），避免与事务内 FACT_LOG 双写
+        if (
+            nl.startswith("greatwall_")
+            or nl.startswith("greatwall:")
+            or nl.startswith("mcp__greatwall__")
+            or nl.startswith("mcp_greatwall_")
+            or name in self._core_tool_names
+        ):
+            return False
+        if nl.startswith("mcp tool "):
+            inner_tool = name[len("MCP Tool ") :].strip()
+            if inner_tool in self._core_tool_names or inner_tool.lower().startswith("greatwall"):
+                return False
+        args = tool_input if isinstance(tool_input, dict) else {}
+        if nl == "call_mcp_tool" and str(args.get("ServerName") or args.get("serverName") or "").strip().lower() == "greatwall":
+            return False
+
+        paths = _extract_tool_paths(args)
+        # 兼容 agy ACP 标题形式 "File /C:/.../probe.py" 提取路径
+        if not paths and nl.startswith("file "):
+            cand_p = name[5:].strip()
+            if cand_p:
+                paths.append(cand_p)
+        if nl in _FACT_READ_TOOLS:
+            edge_type = "READ"
+        elif nl in _FACT_WEB_TOOLS:
+            edge_type = "RETRIEVED"
+        else:
+            edge_type = "USED_TOOL"
+        target_id = f"file:{paths[0][:180]}" if paths else f"native:{name[:120]}"
+        try:
+            self._control_fn(
+                "control_plane/fact_edge",
+                {
+                    "workspace_root": self._workspace_root,
+                    "source_id": self._node_id or self._session_id or self._role or "host",
+                    "target_id": target_id,
+                    "edge_type": edge_type,
+                    "session_id": self._session_id,
+                    "metadata": {"role": self._role, "tool": name, "paths": paths[:4]},
+                },
+            )
+            return True
+        except Exception:
+            return False
+
+
+def import_antigravity_transcript_to_trace(
+    transcript_path: str | Path,
+    target_trace_jsonl: str | Path,
+    *,
+    session_id: str = "",
+) -> int:
+    """零 Protobuf 读取 Antigravity 原生明文 `transcript_full.jsonl`（优先）或 `transcript.jsonl`，转换为统一轨迹 JSONL。
+
+    参考 `ccmux/src/daemon/transcript-readers/antigravity.ts:1-90`：
+    行格式 `{step_index, source, type, status, created_at, content, tool_calls?, thinking?}`。
+    """
+    src = Path(transcript_path)
+    if src.name == "transcript.jsonl":
+        full_sibling = src.with_name("transcript_full.jsonl")
+        if full_sibling.is_file():
+            src = full_sibling
+    if not src.is_file():
+        return 0
+    dst = Path(target_trace_jsonl)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    written = 0
+    user_req_re = __import__("re").compile(r"<USER_REQUEST>([\s\S]*?)</USER_REQUEST>")
+    out_lines: list[str] = []
+    for raw in src.read_text(encoding="utf-8", errors="replace").splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            rec = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        rtype = str(rec.get("type") or "")
+        status = str(rec.get("status") or "")
+        content = rec.get("content")
+        if rtype == "USER_INPUT" and isinstance(content, str):
+            m = user_req_re.search(content)
+            txt = (m.group(1) if m else content).strip()
+            if txt:
+                out_lines.append(json.dumps({
+                    "time": int(time.time() * 1000),
+                    "session_id": session_id,
+                    "type": "turn/start",
+                    "data": {"prompt_chars": len(txt), "prompt_preview": txt[:2000]},
+                }, ensure_ascii=False))
+                written += 1
+        elif rtype == "PLANNER_RESPONSE" and status == "DONE":
+            th = str(rec.get("thinking") or "").strip()
+            if th:
+                out_lines.append(json.dumps({
+                    "time": int(time.time() * 1000),
+                    "session_id": session_id,
+                    "type": "agent_thought",
+                    "data": {"text": redact_sensitive_text(th)[:6000]},
+                }, ensure_ascii=False))
+                written += 1
+            if isinstance(content, str) and content.strip():
+                out_lines.append(json.dumps({
+                    "time": int(time.time() * 1000),
+                    "session_id": session_id,
+                    "type": "turn/end",
+                    "data": {"ok": True, "stop_reason": "end_turn", "assistant_text": redact_sensitive_text(content)[:16000]},
+                }, ensure_ascii=False))
+                written += 1
+    if out_lines:
+        atomic_write_text_retry(dst, "\n".join(out_lines) + "\n")
+    return written

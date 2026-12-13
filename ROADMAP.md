@@ -51,13 +51,13 @@
 | **单场会议天然被单一热点吸干、而单份纪要引发“白熊效应”把第二场拉回旧坑** | 引入**同会话两步接力「双纪要」机制**：`library_chronicler` 先将第一场全部细节、源码证据、夜科学/开放线索与未触碰外藏完整落盘为《第一场详尽备忘录》（`ACTIVE` 留书架并供算力局裁决），再轻装产出约 750 字纯路标《第二场轻导引》（`SUPERSEDED` 折叠不占书架）专喂第二场，迫使第二场自然转向被忽略的空白角落、外藏文献与激进新原型 | ✅ 已落地 |
 | **跨代会议收尾手记直塞 MCP JSON 触发 DSH 50 KB Spill 溢写** | 严格回归类 GitHub **View + Clone**：后端在 `PRE_SPAWN` 时自动将本树（合体树为双亲）完整无损的两场《结账手记》投影为工作台本地只读文件 `.greatwall_donors/_wave_<W>_checkout_notes.md`，MCP 接口仅返回轻量目录与文件路径，兼得正文零截断与零 Spill | ✅ 已落地 |
 
-### 0.4 `v0.4.4 → v0.5.0`：宿主解耦、ACP 多 Harness 底座与极简开放科学工具生态
+### 0.4 `v0.4.4 → v0.5.0`：宿主解耦、独立 Python 无头编排器、高保真原生四家驱动与开放科学工具生态
 
 | 本轮攻克的跨平台与开放生态痛点 | `v0.5.0` 正式落地解法 | 状态 |
 | :--- | :--- | :---: |
-| **执行层紧绑单一 DSH 宿主，无法原生接入主流编程 Agent Harness** | 在 `core_python/` 内建 **Per-Session 动态 HTTP/SSE MCP 网关**（随机会话 Bearer Token、绑定字段 Schema 自动剥离、`notifications/tools/list_changed` 热挂载与面向静态 MCP 宿主的 `static_holiday_declaration` 双锁、逐次 RPC 审计）与 **`core_python/runtime/` 四家去污无头 ACP v2/v1 驱动栈**（0 行自写认证、Codex OAuth 单调防漂移回写、流式静止看门狗、OS 只读沙箱 + 剥壳纯读白名单与拒权单次礼貌续推、Win32 Job Object 零孤儿、统一 `.greatwall_trace/` 投影与跨进程原生 `session/fork` 注册表）；DSH 侧经 `runtime_port.js` 完成端口解耦并实机验证同库 100% 互操作 | ✅ 已落地（DSH / Codex ACP v2 / OpenCode ACP v1 三家 Tier-1 跨宿主实战认证） |
-| **开源科学 MCP / Skill / CLI 难以零摩擦接入，且重型分类门禁易令仪器科复杂度失控** | 放弃繁琐四维官僚分类门禁，落地零新表轻量 **`phase0_ecosystem.json`** 声明体系：立项阶段统一登记外部标准科学 MCP、标准 `agentskills.io` `SKILL.md` 与 `cli_runner` 命令行适配器，随仓提供只读 **`SymPy` 符号代数 MCP 插件**；网关按角色白名单分发并对盲审/测绘角色物理剔除（真机 21/21 零错调用且盲审隐藏实证） | ✅ 已落地 |
-| **跨 Harness 深水实战暴露的 9 类真实协议/OS 断层（静态 MCP 缓存、Windows OAuth 轮换漂移、Shell 外壳包裹只读、`reject_once` 取消回合、复审旧口径误导等）** | 经 6 场真实跨宿主实战（Codex ACP v2 × OpenCode ACP v1 × Node DSH）逐一显微镜排障并根治：落地 `static_holiday_declaration` 双锁、`sync_refreshed_auth_back()` 单调回写、`_adapt_tool_schema_for_binding()`、`is_safe_readonly_shell_command()` 剥壳白名单、`max_readonly_reject_retries=1` 礼貌续推、退修复审 4 行口径注入，全部沉淀进单测回归套件 | ✅ 已落地并经 6 场跨宿主深水实战验真 |
+| **执行层紧绑单一 DSH 宿主，无法独立运行或原生接入主流编程 Agent Harness** | 在 `core_python/daemon/` 建成零 DSH 依赖的纯 Python 独立无头编排守护进程（`GreatWallDaemon` + `127.0.0.1` Bearer Token 控制面 + Outbox 双泳道 + Win32 Job Object/PID 三元组防误杀收割 + 4GB 内存护栏 + 三家 429/403 冷却器），并配合 Per-Session 动态 HTTP/SSE MCP 网关与 7 方法统一原生四家驱动栈：**Antigravity G3**（官方 `agy acp` + 官方 6 钩子 0ms 读写锁/零毒化水位刹停/同 `cwd` 深拷贝 `.db` 本体 Fork）、**OpenCode V2**（专属 `opencode serve --port 0` + PATCH 热切只读 + 跨进程原生 Fork）、**Codex**（Windows 原生 `codex.exe` 解包 + 全院单常驻 `codex app-server` 彻底消灭 387MB/会话复制 + OS 级单 Turn `readOnly` + 跨重启原生 `thread/fork`）、**Claude**（`stream-json` + M-18 强制显式 `ANTHROPIC_API_KEY` 防封强阻断） | ✅ 已落地（DSH / Antigravity G3 / OpenCode V2 / Codex 四家 Tier-1 实机跨宿主认证；Claude Tier-2 就绪） |
+| **开源科学 MCP / Skill / CLI 难以零摩擦接入，且重型分类门禁易令仪器科复杂度失控** | 放弃繁琐四维官僚分类门禁，落地零新表轻量 **`phase0_ecosystem.json`** 声明体系：立项阶段统一登记外部标准科学 MCP、标准 `agentskills.io` `SKILL.md` 与 `cli_runner` 命令行适配器，随仓提供只读 **`SymPy` 符号代数 MCP 插件**，并经外部标准 AI4Math stdio MCP 实机验证：授权探索者经单网关自动调用并写入 `FACT_LOG` `USED_TOOL` 认知边，同时对 `library_chronicler` / `external_surveyor` / 盲审 Stage 1 物理隔离 | ✅ 已落地并经端到端真机验真 |
+| **跨 Harness 深水实战暴露的协议/状态机/权限断层（本地只读与 MCP 写库混淆、`pending_reviews` S1/S2 队列分流、单读泵尾通知竞态、双场海报会 7 幕状态机等）** | 经御三家小杯全链路实测、零 DSH 跨平台异构中杯实战与 Codex S1→S2 盲审复测逐一显微镜排障并根治：解耦 `readonly` 与 `mcp_readonly`、补齐逻辑子角色至 8 规范 MCP 角色映射、按 `review_status` 分流 Stage 1/2 盲审、补全 `dual_poster_council` 7 幕状态机与真实席位 ID（`advisor_alpha/beta`, `council_alpha/beta`）、修复 ACP 单读泵尾通知排空竞态，全部沉淀进回归套件 | ✅ 已落地并经跨宿主中杯与全量回归验真 |
 
 ---
 
@@ -67,7 +67,7 @@
 
 | 优先级 | 阶段定位 | 核心目标（先立后破，绝不贪大求全） |
 | :---: | :--- | :--- |
-| **P0** | **独立 Python 常驻守护进程 + Claude/Antigravity 认证补全 + 可选容器强隔离与磁盘 GC** | 将无头多波调度循环抽离为独立轻量的 `greatwall-daemon`（零 DSH 依赖）；在保持 DSH / Codex ACP v2 / OpenCode ACP v1 三家 Tier-1 认证的基础上，由持有效订阅者补齐 Claude Code (`claude-agent-acp`) 真机长跑、待官方开放正式 ACP 服务端后升级 Antigravity 南向接入，并补齐 Windows Codex `.sandbox-bin/`（~387 MB/会话）会话后自动 GC；同时提供可选的 Docker / WSL2 / OpenSandbox 容器级隔离后端。 |
+| **P0** | **超长程跨学科无人值守大杯压测 + Claude API-Key 真机认证 + 可选容器强隔离** | 在已落地的零 DSH 纯 Python `GreatWallDaemon` 与四家 Tier-1 驱动（DSH / Antigravity G3 / OpenCode V2 / Codex）基础上，开展 10+ 小时跨学科多波次无人值守大杯实战检验长期稳健性；由持有效 `ANTHROPIC_API_KEY` 的协作者补齐 `claude_sdk_driver.py` 真机长跑认证；面向不可信代码场景提供可选的 Docker / WSL2 / OpenSandbox 容器级强隔离后端。 |
 | **P1** | **等预算受控对照实验 + 4 处提示词克制打磨 + 四大机制之问** | 在零工程事故基线下、相同时间与 Token 预算内，跨学科定量验证多学派科研共同体相对单智能体裸跑的净收益并勇于做减法；吸收 `v0.5.0` 显微镜审计暴露的 4 处提示词细节（抑制审稿官越界代搜、口头海报会思考收口提示、工具参数微注）；系统审计 37%/62%/双场海报会与超大规模扩展机理。 |
 | **P2** | **仪器科学演进（*Harness²*）× 双轨知识库 + 上下文减负** | 在守住“Phase 0 极简开放接入 + 四态隔离 + 不可变实验记录本”的前提下，审慎评估“中央科学图书馆 × 跨课题工程演化经验库”双轨分离与轻量局部轨迹对比（Mini-Probe），以及 `ObservationPack` 大输出延迟折叠。 |
 | **P3** | **跨学科科学插件库扩充、异构模型群深配比与后置科研工作台 UI** | 围绕 AI4Math（Lean 4、定理库、符号/数值求解器）与 AI4Science（化学/生物/物理仿真 MCP 与 `SKILL.md`）扩充即插即用插件生态；深化跨模型家族分工配比；待内核与独立 Daemon 完全定型后，再围绕真实 PI 科研决策流重建优雅的独立科研工作台界面。 |
@@ -76,12 +76,12 @@
 
 ## 2. P0 头号任务：多宿主长程真机认证、独立 Python Daemon 与可选强隔离
 
-### 2.1 从“脚本验证级无头编排”走向独立轻量 `greatwall-daemon` 与多宿主 Tier-1 认证
+### 2.1 从“中杯跨平台实证”走向超长程多波次大杯压测与全栈认证
 
-`v0.5.0` 已经用 **Codex (`codex-acp` ACP v2) × OpenCode (`opencode-cli acp` ACP v1) × 真实 Node DSH** 完成 6 场递进式跨宿主深水实战（覆盖跨进程重启原生 `session/fork` 内存召回、双正交学派 26 帖双场无主席海报会、双纪要与专题综述、角色反转红队盲审 `FIX`/`SALVAGE` 正交双轨、0 判定器纯理论 SymPy 21 连调与盲审物理隐藏，以及 DSH 同库零错互操作）。下一步的工程实干重点清晰收口为三件事：
-1. **常驻无头守护进程（`greatwall-daemon`）与临时沙箱磁盘 GC**：将跨波调度主循环、多树并发派发与断点无损续跑从验证脚本提炼为正式的宿主无关 Python 守护进程，与 DSH 插件共用同一套 SQLite WAL 内核与只读快照视图；同时针对 Windows 环境下 Codex 每独立 `CODEX_HOME` 物化约 387 MB `.sandbox-bin/codex.exe` 的实测开销，落地会话关闭后的轻量二进制目录自动回收机制；
-2. **补齐 Claude Code 真机认证与跟进 Antigravity 官方 ACP 服务端**：当前 `claude-agent-acp` 已完成协议去污与离线回归（Tier-2），待持有有效订阅的协作者补齐跨宿主真机实战认证；Antigravity（Tier-3）恪守合规红线零逆向，目前仅作北向 `gw_chief` 宿主适配，待官方开放正式 ACP 服务端接口后再行南向接入；
-3. **跨学科高难长程题实盘烤验与 ACP 精确上下文水位校准**：覆盖带外部仿真器/求解器的复杂建模题与 0 判定器/Lean 4 纯数学证明题，并对接 ACP `usage` 扩展统计，缓解无精确 Context Window 占比上报宿主的代理时钟漂移。
+`v0.5.0` 已建成零 DSH 依赖的纯 Python 独立无头守护进程 `core_python/daemon/`（含 `gw mcp-chief` 标准 stdio 入口与完整运维 CLI），并以 **Antigravity G3 (`agy 1.5.30`) × OpenCode V2 (`opencode 2.5.1`) × Codex (`codex-cli 0.177.4`) × Node DSH** 完成全脱手 `GreatWallDaemon.run_forever()` 端到端闭环实战验收（覆盖 Stage 1 外藏采编、Stage 2 三强并发/热插便签/人工接管/硬杀冷重启槽位自愈、Antigravity `gemini-4-hydrogen` 双线一线探索主力 37%→62% 夜科学→85% 传灯封存与伴随全程单会话原生 `resume`、颠倒双盲审 L3 入库、跨重启断点续跑双场海报会与两步双纪要物理分离、三席制衡 `PENDING_HUMAN_APPROVAL`、Stage 3 冻结五件套导出与盲审一步终签 `CLOSED_VERIFIED` 及 Phase 0 外部 AI4Math MCP），同时经由全院单常驻 `codex app-server` 彻底根除了 Windows 下每会话复制 387 MB `.sandbox-bin/` 的历史磁盘开销。下一步的工程实干重点收口为三件事：
+1. **10+ 小时跨学科大杯长跑压测**：在带外部仿真器/求解器的复杂建模题与 0 判定器/Lean 4 纯数学证明题上，对 `GreatWallDaemon` 开展连续多波次跨宿主机休眠、配额 429/403 冷却避让与崩溃重启无损续跑的长程烤验；
+2. **补齐 Claude API-Key 真机长跑认证**：当前 `claude_sdk_driver.py` 已落地并经 M-18 强制显式 `ANTHROPIC_API_KEY` 防封阻断测试（Tier-2），待持有有效 API Key 的协作者补齐真机多波次跨宿主实测；
+3. **跨平台 7 幕双场海报会全自动长跑与遥测闭环打磨**：对两场各 3 拍 + 两步双纪要 + 三席制衡局在多树并发下的长尾容错与上下文成本做持续量化校准。
 
 ### 2.2 轻沙箱与可选容器级强隔离的分层路线
 

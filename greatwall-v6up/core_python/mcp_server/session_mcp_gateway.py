@@ -45,8 +45,17 @@ from .greatwall_core_mcp import (
 from .tool_registry import ALLOWED_TOOLS_BY_ROLE, READONLY_BLOCKED_MCP_TOOLS
 
 _TOOL_DEF_BY_NAME: dict[str, dict[str, Any]] = {d["name"]: d for d in TOOL_DEFINITIONS}
-_CONFERENCE_FORK_TOOLS: tuple[str, ...] = ("read_conference_posts", "submit_conference_statement")
+# M-04 修正：严格与 dsh_plugin/lib/prompts.js 对齐，海报会只读席位暴露全部 5 个协作与调阅工具
+_CONFERENCE_FORK_TOOLS: tuple[str, ...] = (
+    "pull_lineage",
+    "get_library_overview",
+    "get_library_entry",
+    "read_conference_posts",
+    "submit_conference_statement",
+)
 _HOLIDAY_TOOL = "submit_holiday_bet"
+_MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024
+_KEEPALIVE_SOCKET_TIMEOUT_SEC = 60.0
 
 
 @dataclass
@@ -67,6 +76,8 @@ class SessionMcpBinding:
     include_phase0_external_tools: bool = True
     tools_revision: int = 1
     notification_queues: list[queue.Queue[dict[str, Any]]] = field(default_factory=list)
+    # 真实工具调用信号台账：供编排器零幻觉验收（如确认已调用 submit_holiday_bet / handoff_to_next_generation / publish_topic_survey）
+    turn_signals: list[dict[str, Any]] = field(default_factory=list)
 
 
 class SessionMcpGateway:
@@ -100,8 +111,64 @@ class SessionMcpGateway:
         class _Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
+            def setup(self) -> None:
+                super().setup()
+                # M-05：给 Keep-Alive 连接设 60s 读超时，防止异常断线连接永久占住工作线程泄漏
+                try:
+                    self.connection.settimeout(_KEEPALIVE_SOCKET_TIMEOUT_SEC)
+                except OSError:
+                    pass
+
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
+
+            def _read_request_body(self) -> tuple[bytes | None, str]:
+                """同时支持 Content-Length 与 Transfer-Encoding: chunked 的安全请求体读取（M-05）。"""
+                te = str(self.headers.get("Transfer-Encoding") or "").lower()
+                if "chunked" in te:
+                    chunks: list[bytes] = []
+                    total = 0
+                    while True:
+                        size_line = self.rfile.readline(1024)
+                        if not size_line:
+                            return None, "Unexpected EOF in chunked body"
+                        size_token = size_line.split(b";", 1)[0].strip()
+                        try:
+                            chunk_len = int(size_token, 16)
+                        except ValueError:
+                            return None, "Invalid chunk size"
+                        if chunk_len < 0:
+                            return None, "Negative chunk size"
+                        if chunk_len == 0:
+                            # 读完 trailer 直到空行
+                            while True:
+                                trailer = self.rfile.readline(4096)
+                                if not trailer or trailer in (b"\r\n", b"\n"):
+                                    break
+                            return b"".join(chunks), ""
+                        if total + chunk_len > _MAX_HTTP_BODY_BYTES:
+                            return None, "Chunked body exceeds 8 MiB limit"
+                        data = self.rfile.read(chunk_len)
+                        if len(data) != chunk_len:
+                            return None, "Truncated chunk data"
+                        chunks.append(data)
+                        total += chunk_len
+                        crlf = self.rfile.read(2)
+                        if crlf not in (b"\r\n", b"\n"):
+                            # 兼容单 \n 行尾
+                            if not crlf.startswith(b"\n"):
+                                return None, "Malformed chunk terminator"
+                raw_len = str(self.headers.get("Content-Length") or "").strip()
+                try:
+                    length = int(raw_len or "0")
+                except ValueError:
+                    return None, "Invalid Content-Length"
+                if length <= 0 or length > _MAX_HTTP_BODY_BYTES:
+                    return None, "Invalid Content-Length"
+                data = self.rfile.read(length)
+                if len(data) != length:
+                    return None, "Incomplete request body"
+                return data, ""
 
             def _resolve_session(self) -> tuple[SessionMcpBinding | None, str]:
                 parsed = urllib.parse.urlsplit(self.path)
@@ -139,6 +206,10 @@ class SessionMcpGateway:
                     self._send_json(401 if err == "unauthorized" else 404, {"ok": False, "error": err})
                     return
                 # 支持标准 MCP SSE 通知订阅（接收 notifications/tools/list_changed）
+                try:
+                    self.connection.settimeout(None)
+                except OSError:
+                    pass
                 q: queue.Queue[dict[str, Any]] = queue.Queue()
                 with gw._lock:
                     binding.notification_queues.append(q)
@@ -175,22 +246,22 @@ class SessionMcpGateway:
                             binding.notification_queues.remove(q)
 
             def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length") or "0")
                 binding, err = self._resolve_session()
                 if binding is None:
                     # Windows TCP/IP 防 RST：返回 401/404 前先排空小体积 POST body，避免客户端收到 WinError 10053
-                    if 0 < length <= 65536:
-                        try:
-                            self.rfile.read(length)
-                        except OSError:
-                            pass
+                    try:
+                        raw_len = int(self.headers.get("Content-Length") or "0")
+                        if 0 < raw_len <= 65536:
+                            self.rfile.read(raw_len)
+                    except Exception:
+                        pass
                     self.close_connection = True
                     self._send_json(401 if err == "unauthorized" else 404, {"ok": False, "error": err})
                     return
-                if length <= 0 or length > 8 * 1024 * 1024:
-                    self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid Content-Length"}})
+                raw, body_err = self._read_request_body()
+                if raw is None:
+                    self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": body_err}})
                     return
-                raw = self.rfile.read(length)
                 try:
                     msg = json.loads(raw.decode("utf-8"))
                 except Exception as exc:
@@ -289,6 +360,22 @@ class SessionMcpGateway:
         url = f"{self.base_url}/mcp/s/{urllib.parse.quote(sid, safe='')}?tok={tok}"
         return {"session_id": sid, "token": tok, "url": url, "stdio_bridge_argv": [sys.executable, "-m", "core_python.mcp_server.session_mcp_gateway", "--bridge-url", url]}
 
+    def drain_turn_signals(self, session_id: str) -> list[dict[str, Any]]:
+        """取出并清空该会话自上次排空以来的全部真实 MCP 工具调用信号（供编排器零幻觉验收）。"""
+        with self._lock:
+            b = self._sessions.get(str(session_id or ""))
+            if b is None:
+                return []
+            out = list(b.turn_signals)
+            b.turn_signals.clear()
+            return out
+
+    def peek_turn_signals(self, session_id: str) -> list[dict[str, Any]]:
+        """只读查看当前会话已记录的 MCP 工具调用信号。"""
+        with self._lock:
+            b = self._sessions.get(str(session_id or ""))
+            return list(b.turn_signals) if b is not None else []
+
     def unregister_session(self, session_id: str) -> None:
         with self._lock:
             b = self._sessions.pop(str(session_id or ""), None)
@@ -382,6 +469,10 @@ class SessionMcpGateway:
         callable_core: list[str] = []
         for tname in core_names:
             if tname not in _TOOL_DEF_BY_NAME:
+                continue
+            if binding.role == "lineage_companion" and binding.phase == "REFLECT_37_ASK" and tname == "record_reflection_and_unlock_pull":
+                # 37% Round 1 物理禁调解锁工具（保留 Schema 声明守护伴随 KV Cache），杜绝未问探索者即自问自答解锁
+                declared_core.append(tname)
                 continue
             if binding.role == "explorer" and tname == _HOLIDAY_TOOL:
                 if not binding.holiday_bet_mounted or binding.phase != "HOLIDAY_52":
@@ -556,12 +647,22 @@ class SessionMcpGateway:
                 host_meta=host_meta,
             )
             clean_res = _sanitize_lossless_json(res)
+            ok_flag = bool(clean_res.get("ok", False))
+            with self._lock:
+                binding.turn_signals.append({
+                    "tool": t_name,
+                    "ok": ok_flag,
+                    "phase": binding.phase,
+                    "error_code": str(clean_res.get("error_code") or "") if not ok_flag else "",
+                })
+                if len(binding.turn_signals) > 200:
+                    del binding.turn_signals[:-200]
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,
                 "result": {
                     "content": [{"type": "text", "text": json.dumps(clean_res, ensure_ascii=False, allow_nan=False)}],
-                    "isError": not bool(clean_res.get("ok", False)),
+                    "isError": not ok_flag,
                 },
             }
         return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}

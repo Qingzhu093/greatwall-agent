@@ -190,12 +190,18 @@ class TestV05P3AcpPortability(unittest.TestCase):
                 gw.set_session_phase("gw-exp-p3", phase="CONFERENCE_FORK", readonly=True)
                 _, list_conf = _post_json(url, {"jsonrpc": "2.0", "id": 8, "method": "tools/list"})
                 names_conf = {t["name"] for t in list_conf["result"]["tools"]}
-                self.assertEqual(names_conf, {"read_conference_posts", "submit_conference_statement"})
+                self.assertEqual(
+                    names_conf,
+                    {"pull_lineage", "get_library_overview", "get_library_entry", "read_conference_posts", "submit_conference_statement"},
+                )
 
                 # 9. 自动降级轻量 stdio 代理桥 (--bridge-url) 直连同一 Per-Session 端点
                 with StdioMcpClient(reg["stdio_bridge_argv"], cwd=str(ROOT_DIR), timeout_sec=15.0) as bridge_client:
                     b_tools = {t["name"] for t in bridge_client.list_tools()}
-                    self.assertEqual(b_tools, {"read_conference_posts", "submit_conference_statement"})
+                    self.assertEqual(
+                    b_tools,
+                    {"pull_lineage", "get_library_overview", "get_library_entry", "read_conference_posts", "submit_conference_statement"},
+                )
 
                 # 10. 静态 MCP 宿主兼容模式 (static_holiday_declaration=True，如 Codex):
                 #     NORMAL 与 HOLIDAY_BUFFER 在 tools/list 静态可见(护 KV Cache)但 tools/call 物理 LOCKED 拦截，
@@ -686,22 +692,28 @@ for line in sys.stdin:
             self.assertEqual(sync_refreshed_auth_back([(str(sh), str(src))]), 0)
             self.assertEqual(json.loads(src.read_text(encoding="utf-8"))["tokens"]["access_token"], "new_tok")
 
-    def test_7_readonly_shell_allowlist_and_gateway_bound_schema_strip(self) -> None:
-        """验证 Codex 只读纯读白名单与 SessionMcpGateway tools/list 按绑定上下文剔除 required。"""
+    def test_7_hardening_guards_claude_api_key_and_gateway_bound_schema_strip(self) -> None:
+        """验证 M-01/M-02 环境加固、M-18 Claude 显式 API-Key 防封阻断与 SessionMcpGateway 绑定字段 Schema 剥离。"""
         from core_python.mcp_server.session_mcp_gateway import SessionMcpGateway, _TOOL_DEF_BY_NAME
-        from core_python.runtime.hardening import is_safe_readonly_shell_command
+        from core_python.runtime.claude_sdk_driver import ClaudeApiKeyRequiredError, ClaudeSdkDriver
+        from core_python.runtime.hardening import build_hardened_env
+        from core_python.runtime.session_interface import SessionSpec
 
-        self.assertTrue(is_safe_readonly_shell_command(r"Get-Content .greatwall_library\R002\README.md; Get-Content .greatwall_library\R003\README.md"))
-        self.assertTrue(is_safe_readonly_shell_command(r'"C:\Users\wangy\AppData\Local\Microsoft\WindowsApps\pwsh.exe" -Command "Get-Content -LiteralPath ''.greatwall_library/R002/README.md'' -TotalCount 1"'))
-        self.assertTrue(is_safe_readonly_shell_command(r'/bin/bash -lc "cat README.md | head -n 20"'))
-        self.assertFalse(is_safe_readonly_shell_command(r'"pwsh.exe" -Command "Set-Content a.txt 123"'))
-        self.assertTrue(is_safe_readonly_shell_command(r"Read file 'D:\temp\ws\.greatwall_library\R002\README.md'"))
-        self.assertTrue(is_safe_readonly_shell_command("git status; git log --oneline -5"))
-        self.assertTrue(is_safe_readonly_shell_command("rg -n 'PG\\(2,4\\)' .greatwall_library"))
-        self.assertFalse(is_safe_readonly_shell_command("Get-Content a.txt > b.txt"))
-        self.assertFalse(is_safe_readonly_shell_command("python -c 'open(\"x\",\"w\").write(\"1\")'"))
-        self.assertFalse(is_safe_readonly_shell_command("rm -rf src"))
-        self.assertFalse(is_safe_readonly_shell_command("git commit -m hack"))
+        env = build_hardened_env(base_env={"HTTP_PROXY": "http://127.0.0.1:7890"})
+        self.assertIn("127.0.0.1", env["NO_PROXY"])
+        self.assertIn("localhost", env["no_proxy"])
+        self.assertEqual(env["OMP_NUM_THREADS"], "2")
+        self.assertEqual(env["OPENBLAS_NUM_THREADS"], "2")
+
+        old_key = os.environ.pop("ANTHROPIC_API_KEY", None)
+        try:
+            with self.assertRaises(ClaudeApiKeyRequiredError):
+                ClaudeSdkDriver().open_session(
+                    SessionSpec(logical_sid="t_block", role="explorer", cwd=".", workspace_root=".", mcp_url="http://127.0.0.1:1/mcp")
+                )
+        finally:
+            if old_key is not None:
+                os.environ["ANTHROPIC_API_KEY"] = old_key
 
         with tempfile.TemporaryDirectory(prefix="gw_p3_schema_") as td:
             gw = SessionMcpGateway()

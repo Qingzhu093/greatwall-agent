@@ -3,14 +3,14 @@
 [English](./README_EN.md) | **简体中文**
 
 > **面向长周期、多学派并发自主科学发现的开源多智能体实验基座**  
-> **当前版本**：`v0.5.0`（宿主无关 Python 单写者内核 · 8 类物理隔离标准角色 × 42 个内核窄 MCP 工具 · 双模运行底座：DSH Cordis 插件 × Per-Session 动态 HTTP/SSE MCP 网关与四家去污无头 ACP v2/v1 多 Harness 驱动 · Phase 0 极简开放科学工具生态与内置 SymPy MCP · 双拍认知节律与 24 题夜科学 · 颠倒双盲审 · 双场无主席海报学术会 × 双纪要 × 三席独立旁观算力制衡局 · 类 GitHub 节点微仓库；持续演进的开放实验基座，非开箱即用的生产工具）  
-> **开源协议**：[Apache License 2.0](./LICENSE) + [DCO 1.1](./CONTRIBUTING.md#三许可证与-dcodeveloper-certificate-of-origin签署要求) ｜ **运行底座**：[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `>= 0.2.2-rc.3` 或外部 ACP Harness（OpenCode / Codex / Claude Code / Antigravity）× Python `3.11+` × [MCP](https://modelcontextprotocol.io) / [ACP](https://agentclientprotocol.com)
+> **当前版本**：`v0.5.0-alpha.1`（宿主无关 Python 单写者内核 · 8 类物理隔离标准角色 × 42 个内核窄 MCP 工具 · 双模运行底座：DSH Cordis 插件 × 零 DSH 依赖纯 Python 无头编排守护进程 `core_python/daemon/`、Per-Session 动态 HTTP/SSE MCP 网关与高保真四家原生协议驱动栈 · Phase 0 极简开放科学工具生态与内置 SymPy MCP · 双拍认知节律与 24 题夜科学 · 颠倒双盲审 · 双场无主席海报学术会 × 双纪要 × 三席独立旁观算力制衡局 · 类 GitHub 节点微仓库；持续演进的开放实验基座，非开箱即用的生产工具）  
+> **开源协议**：[Apache License 2.0](./LICENSE) + [DCO 1.1](./CONTRIBUTING.md#三许可证与-dcodeveloper-certificate-of-origin签署要求) ｜ **运行底座**：独立纯 Python 无头守护进程（`core_python/daemon/` 驱动 Antigravity G3 / OpenCode V2 / Codex / Claude）或 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `>= 0.2.2-rc.3` × Python `3.11+` × [MCP](https://modelcontextprotocol.io) / [ACP](https://agentclientprotocol.com)
 
 ---
 
 > ⚠️ **坦诚的前置说明**  
-> GreatWall Agent 仍处于持续长程实战与快速演进阶段。历经多轮真实压测与净室重构，当前 `v0.5.0` 已具备宿主无关的单写者状态内核、Per-Session 动态 HTTP/SSE MCP 网关（支持绑定字段 Schema 自动剥离与 `static_holiday_declaration` 双锁）与多 Harness 无头 ACP v2/v1 驱动栈、Phase 0 开放科学工具生态（内置只读 `SymPy` MCP 插件示例）、双场无主席海报研讨与三席算力制衡、无损热迁移与跨层自动化回归护航（全仓单文件 `< 900` 行红线、Python/Node 全套单测、`doctor` 自检，并已完成 **6 场真实跨 Harness 深水实战**：Codex ACP v2 × OpenCode ACP v1 双向角色反转微/中/宏观全闭环、跨进程关杀重启原生 `session/fork` 记忆验真、0 判定器纯理论 SymPy 21 连调与盲审隔离、以及真实 Node DSH 同库互操作验证）。  
-> 同时我们保持清醒克制：跨平台实机全链路认证严格按三档诚实标定——**Tier-1（已真机跨宿主深水全链路认证）**为 DeepSeek Harness (`DSH`)、Codex (`@agentclientprotocol/codex-acp` ACP v2) 与 OpenCode (`opencode-cli acp` ACP v1)；**Tier-2（协议去污与离线驱动单测就绪，待持有效订阅者实机长跑认证）**为 Claude Code (`claude-agent-acp`)；**Tier-3（仅北向 `gw_chief` 宿主技能适配，暂不作南向 ACP 工作节点）**为 Antigravity（恪守官方合规红线，零逆向，待官方开放正式 ACP 服务端接口后再升级）。整套多智能体科研制度在等算力预算下相对单智能体基线的净收益仍需更多跨学科对照实验；隔离执行目前仍属面向个人开源控制台的应用层/OS 只读与权限回调轻沙箱；而无客观标量分数的开放科学探索本身，依然存在尚未解决的梯度缺失难题。  
+> GreatWall Agent 仍处于持续长程实战与快速演进阶段。历经多轮真实压测与净室重构，当前 `v0.5.0` 已具备宿主无关的单写者状态内核、零 DSH 依赖的纯 Python 无头编排守护进程（`core_python/daemon/` + `LocalControlApiServer` + `gw mcp-chief` 标准 stdio MCP 入口）、Per-Session 动态 HTTP/SSE MCP 网关与四家高保真原生协议驱动栈（统一 7 方法契约 `HarnessSessionDriver`）、Phase 0 开放科学工具生态（支持标准外部 stdio/HTTP AI4Science MCP 自动落库 `FACT_LOG` 认知边，内置只读 `SymPy` MCP 样板）、双场无主席海报研讨与三席算力制衡、无损热迁移与跨层自动化回归护航（全仓单文件 `< 900` 行红线、Python 84 项 + Node 95 项全套回归、`gw doctor` 自检），并已完成 **脱离 DSH 的御三家（Antigravity G3 × OpenCode V2 × Codex）全脱手 `GreatWallDaemon.run_forever()` 端到端闭环实证**（覆盖 Stage 1 外藏采编 → Stage 2 三强并发、在线便签核销、人工接管归还、`TerminateProcess` 硬杀冷重启回收槽位、Antigravity `gemini-4-hydrogen` 一线探索主力 37% 反思/62% 夜科学/85% 传灯封存与伴随全程单会话原生 `resume` 复用、Codex/Antigravity 颠倒双盲审 L3 入库、跨重启断点幂等续跑双场无主席海报会与三席算力制衡挂起 `PENDING_HUMAN_APPROVAL` → `POST /human_stop` 驱动 Antigravity 导出 Stage 3 外部不可变冻结五件套并一步盲审终签 `CLOSED_VERIFIED`，以及 Phase 0 外部 AI4Math MCP 与真实 Node DSH 同库互操作）。  
+> 同时我们保持清醒克制：跨平台实机全链路认证严格按两档诚实标定——**Tier-1（已真机跨宿主深水全链路认证）**为 **DeepSeek Harness (`DSH`)**、**Antigravity G3 (`agy 1.5.30` 官方 `agy acp` + 官方 6 钩子)**、**OpenCode V2 (`opencode 2.5.1` 专属 `opencode serve` REST/SSE + 跨进程原生 Fork)** 与 **Codex (`codex-cli 0.177.4` 全院单常驻 `codex app-server` + OS 级只读沙箱 + 跨重启原生 `thread/fork`)**；**Tier-2（协议落地与 M-18 显式 `ANTHROPIC_API_KEY` 防封强阻断就绪，待持有效 API Key 协作者实机长跑认证）**为 **Claude (`claude_sdk_driver.py`)**。整套多智能体科研制度在等算力预算下相对单智能体基线的净收益仍需更多跨学科长程对照实验；隔离执行目前仍属面向个人开源控制台的轻沙箱与 OS 级只读隔离；而无客观标量分数的开放科学探索本身，依然存在尚未解决的梯度缺失难题。  
 > 我们以 **Apache 2.0 + DCO** 完全开源，希望把前沿自主科研方向的核心思路整合成一座透明、稳健、可拆改的开放实验基座。
 
 ---
@@ -49,7 +49,7 @@ flowchart LR
 
 | 四大核心工程 | 核心使命 | `v0.5.0` 关键运转机制 |
 | :--- | :--- | :--- |
-| **1. 设施工程**<br>（双模运行底座与人机协同） | **确定性单写者内核 + 多 Harness ACP 协议层 + 低噪音实验室主任总控** | 宿主无关 Python 快慢双池单写者 SQLite WAL 内核（34 纯净业务表 + 2 只读视图 + 5 防篡改触发器）提供**双模运行**：① DSH Cordis 薄插件（`runtime_port.js` × `stdio JSON-RPC` × `realpathSync` 沙箱与右侧指挥舱）；② **Per-Session 动态 HTTP/SSE MCP 网关**（随机会话 Bearer Token、按会话绑定自动剥离 `tools/list` 必填参数、`notifications/tools/list_changed` 动态热挂载与面向静态 MCP 宿主的 `static_holiday_declaration` 双锁、RPC 审计）+ **`core_python/runtime/` 四家去污 ACP v2/v1 驱动栈**（0 行自写 OAuth 认证、Codex OAuth 单调防漂移回写、流式静止看门狗、OS 只读沙箱 + 剥壳纯读白名单与拒权单次礼貌续推、Win32 Job Object 零孤儿、统一 `.greatwall_trace/` 轨迹投影与支撑跨进程原生 `session/fork` 的 `acp_sessions.json` 注册表）。配套三通道槽位与常驻只读总控 `gw_chief`。 |
+| **1. 设施工程**<br>（双模运行底座与独立守护进程） | **确定性单写者内核 + 独立 Python 无头守护进程 + 四家原生协议驱动栈** | 宿主无关 Python 快慢双池单写者 SQLite WAL 内核（34 纯净业务表 + 2 只读视图 + 5 防篡改触发器）提供**双模同库运行**：① DSH Cordis 薄插件（`runtime_port.js` × `stdio JSON-RPC` × `realpathSync` 沙箱与右侧指挥舱）；② **零 DSH 依赖纯 Python 无头编排守护进程（`core_python/daemon/`）**（含 `GreatWallDaemon`、127.0.0.1 Bearer Token 轻量控制面、Outbox 双泳道、Win32 Job Object + PID 三元组零误杀收割、4GB 内存护栏、三家 429/403 冷却器）+ **Per-Session 动态 HTTP/SSE MCP 网关**（`chunked` 支持、绑定字段剥离、`static_holiday_declaration` 双锁与 `turn_signals` 验收）+ **7 方法统一原生四家驱动栈**（Antigravity G3 官方 6 钩子、OpenCode V2 专属 `serve`、Codex 全院单常驻 `app-server` 零 387MB 膨胀、Claude 强制 `ANTHROPIC_API_KEY` 防封校验）。配套三通道槽位与常驻只读总控 `gw_chief`。 |
 | **2. 仪器科学工程**<br>（极简开放科研工具生态） | **Phase 0 开放科学插件一键挂入 + 客观实验记录本** | 拒绝复杂官僚分类门禁与新库表，采用轻量 `phase0_ecosystem.json` 在立项阶段统一登记外部标准科学 **MCP 服务器**（随仓内置只读 `SymPy` 符号代数插件 `core_python/plugins/sympy_mcp_server.py` 作为样板）、标准 **`agentskills.io` `SKILL.md` 技能卡** 与通用命令行适配器 **`cli_runner`**（承接 Lean 4、C++/Rust/Julia、仿真器与虚拟环境）；开放角色按白名单即插即用，封闭审稿/测绘角色物理剔除；保留权威解耦（纯理论题支持 0 判定器开局）、“判不了绝不判负”四态隔离、Win32 3GB/4GB 防蓝屏护栏与 `[Obs-###]` 不可变观测记录本。 |
 | **3. 后勤与谱系工程**<br>（并发探索与微仓库） | **只追加学派演化树 × 类 GitHub 节点微仓库** | 学派树（DAG）与并发配额彻底解耦（支持 `slot_quota=0` 可逆休耕）；每代节点抽象为带 `about / topics / README / packages` 的类 GitHub 微仓库，全院统一轻索引 View + 本地可写 Clone；所有新节点从洁净空白工作台起步，由伴随导师按需 `Clone` 祖先代码并精读懒投影至工作台的前辈会议结账手记（`.greatwall_donors/_wave_<W>_checkout_notes.md`）与完整研究轨迹（`.greatwall_trace/{INDEX.md, trace.md}`），交班时自主 `Push` 快照；遵循 **`0% 独立深潜 → 37% 11 维外部专家双镜头反思 → 62% 双拍夜科学动态热挂载 → 85% 双拍清醒交班与零凑数前沿`**；审稿退修任务限定为纯叶子短槽隔离。 |
 | **4. 图书馆与评审工程**<br>（馆藏、双盲审与宏观研讨） | **轻索引多专题综述 × 颠倒双盲审 × 双场无主席海报会与三席算力制衡** | 物理分权协作：`external_surveyor`（全院唯一联网、单卡单源采编经典外藏 `[R###]`）、`library_chronicler`（断网按需与会后双路径撰写多篇独立专题综述 `SURVEY-###`、双场中间同会话两步接力产出《第一场详尽备忘录》与《第二场轻导引》，以及 Stage 3 冻结五件套）、`library_verifier`（**颠倒双盲审**：Stage 1 零沙箱 Assume-True 价值横评过滤水文 → Stage 2 全新空白双区沙箱隐去身份与初评分、物理剔除外部科学插件、对照脱敏已发表馆藏与工具手册做对抗红队验真，极简三出口收口为通过 `CORE L3 / Tree-Verified`、修 `FIX`、捞 `SALVAGE`）、以及**双场无主席海报学术会 × 三席独立旁观算力制衡局**（封存一线只读 `Fork` 本体携手 2 位首轮异步客座学者完成两场 R1 海报 → R2 微批次逛摊 → R3 结账手记；散会后由 2 位独立算力顾问背靠背出谋、第 3 位终裁官落槌 10 类正交动作，凡涉及子题收敛一律强制挂起待人类拍板）。 |
@@ -107,10 +107,20 @@ git clone https://github.com/Qingzhu093/greatwall-agent.git
 # 1. Python 核心与全量回归（含开放生态、ACP 多 Harness 去污与网关、双场海报会、颠倒双盲审、900 行红线与旧库无损热迁移）
 pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m unittest discover -s tests -p 'test_*.py'"
 
-# 2. 多 Harness 本机安装与去污健康体检（只读零弹登录，输出四家就绪与能力分档）
-pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m core_python.runtime.cli_doctor"
+# 2. 多 Harness 官方合规登录态与实时线上可用模型体检（0 Token 元数据查询，零抽提 Token）
+pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m core_python.daemon.cli auth status --models"
 
-# 3. DSH 跨层契约构建、前端打包、全量 Node 单测与 Doctor 健康体检
+# （如需登录/重登，前台直通原厂官方交互登录，完成后自动复验）
+pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m core_python.daemon.cli auth login antigravity"
+
+# 3. 脱离 DSH 初始化并启动独立纯 Python 无头编排守护进程（支持 status / pause / resume / stop / approve / reject / takeover / handback / pin-note / inject-agenda / early-handoff / human-stop / advance-epoch）
+pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m core_python.daemon.cli init --workspace /path/to/research_ws --contract /path/to/parse0_contract.json"
+pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m core_python.daemon.cli start --workspace /path/to/research_ws"
+
+# （可选）在任意支持标准 stdio MCP 的 IDE/CLI 中挂载常驻只读总控 gw_chief
+pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m core_python.daemon.cli mcp-chief --workspace /path/to/research_ws"
+
+# 4. DSH 跨层契约构建、前端打包、全量 Node 单测与 Doctor 健康体检
 pwsh -NoProfile -Command "Set-Location greatwall-v6up/dsh_plugin; node tools/build_contracts.mjs; npm run build:client; npm test; npm run doctor"
 ```
 
