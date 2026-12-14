@@ -30,6 +30,7 @@
 2. `chief_trace_entity(entity_type, entity_id)`：沿外键下钻查账（`question | family | node | review | entry | conference | proposal | gap | obs`）。
 3. `chief_read(resource, offset=0, limit=4000)`：分页精读权威全文——`contract`、`question/<Q>/dashboard`、`survey/<SURVEY-###>`、`instrument/<id>`、`node/<nid>/(readme|summary|guidance|manuscript|transcript)`、`entry/<L3-ID>`、`entry/<L3-ID>/capsule/<rel>`、`review/<rid>/ledger`、`conference/<cid>/(communique|board|minutes)`、`receipt/<op_id>`、`archive/<epoch_id>/...`。
 4. `chief_preview_impact(preview_kind, arrangement=None, question_id="ALL", query_text="", target_id=None)`：零副作用预演（`run_arrangement | ruling_amendment | avoidance_check | wave_verdict | subproblem_budget`）。
+   - 若通过独立 `gw mcp-chief` 接入，还可使用 `get_chief_live_anchor_card` 与 `chief_get_node_recent_activity(node_id, limit=8)` 实时感知活跃节点尾部脉搏。
 
 ### 治理执行类（须获人类明确确认）
 5. `chief_operate(operation, arrangement=None, arrangements=None, node_action=None, handback_id=None, details=None)`：执行立项、调槽/休耕/归档、剪枝、插前沿、合体、开会、改议程、批公报等治理操作。

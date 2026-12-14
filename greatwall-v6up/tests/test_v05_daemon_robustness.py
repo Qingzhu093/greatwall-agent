@@ -275,6 +275,96 @@ class TestV05DaemonRobustness(unittest.TestCase):
             self.assertTrue(res.get("skipped"))
             self.assertEqual(res.get("status"), "PENDING_HUMAN_APPROVAL")
 
+    def test_model_pool_preserves_provider_variant_and_excludes_zero_weight(self) -> None:
+        from core_python.mcp_server.control_plane.shared_policies import parse_model_candidates, pick_deterministic_model
+        pool = parse_model_candidates(["codex:gpt-6-luna#low", {"harness": "opencode", "model": "demo/m#high", "weight": 0}])
+        self.assertEqual((pool[0].model, pool[0].reasoning_effort), ("gpt-6-luna", "low"))
+        self.assertEqual((pool[1].model, pool[1].weight), ("demo/m#high", 0))
+        self.assertEqual(pick_deterministic_model(pool, seed_key="a", avoid_models={("codex", "gpt-6-luna")}), pool[0])
+
+    def test_public_input_mount_preserves_original_and_freezes_read_view(self) -> None:
+        from core_python.mcp_server.control_plane.workspace_sync import sync_approved_public_inputs
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "question.md"
+            dst = Path(td) / "worktrees" / "child"
+            dst.mkdir(parents=True)
+            src.write_text("A", encoding="utf8")
+            initial = src.stat().st_mode
+            sync_approved_public_inputs(td, dst)
+            view = dst / "inputs/question.md"
+            self.assertFalse(src.samefile(view))
+            self.assertEqual(src.stat().st_mode, initial)
+            self.assertFalse(view.stat().st_mode & 0o222)
+            src.write_text("B", encoding="utf8")
+            self.assertEqual(view.read_text("utf8"), "A")
+            sync_approved_public_inputs(td, dst)
+            self.assertEqual(view.read_text("utf8"), "B")
+
+    def test_acp_v2_ack_does_not_renew_turn_budget(self) -> None:
+        from unittest.mock import patch
+        from core_python.runtime.acp_driver import AcpSessionDriver
+        from core_python.runtime.sanitizers import SanitizedLaunchSpec
+        driver = AcpSessionDriver(SanitizedLaunchSpec("antigravity", [], {}, ".", "."))
+        driver._is_v2 = True
+
+        def ack(*args, **kwargs):
+            # 模拟显式 soft_deadline 早已耗尽，验证 v2 收到 messageId ack 绝不重置启动时钟
+            kwargs["tracker"]._started_at -= 10.0
+            return {"messageId": "received"}
+
+        with patch.object(driver, "_call_rpc", side_effect=ack), patch.object(driver, "cancel_session") as cancel:
+            result = driver.run_turn("unit", "hello", timeout_sec=0.4)
+            self.assertEqual(result.stop_reason, "timeout_cancelled")
+            cancel.assert_called_once_with("unit")
+
+    def test_opencode_permission_callback_respects_role(self) -> None:
+        from unittest.mock import Mock
+        from core_python.runtime.liveness import TurnLivenessPolicy, TurnLivenessTracker
+        from core_python.runtime.opencode_serve_driver import OpenCodeServeDriver, _build_config_permission_map
+        client = Mock()
+        state = {
+            "denied": [],
+            "ctx": {"permission_map": _build_config_permission_map(readonly=True, zero_local=True, allow_web=False)},
+        }
+        handle = Mock(native_session_id="sid", readonly=True)
+        for event_type in ("server.heartbeat", "session.status", "session.reasoning.delta"):
+            tracker = TurnLivenessTracker(TurnLivenessPolicy(idle_timeout_sec=420.0))
+            tracker._last_activity_at = -1.0
+            event = {"type": event_type, "data": {"sessionID": "sid", "status": {"type": "busy"}}}
+            OpenCodeServeDriver._handle_sse_event(
+                Mock(), event, handle, client, Mock(), state, tracker, Mock(), None, None, Mock()
+            )
+            self.assertEqual(tracker._last_activity_at != -1.0, event_type == "session.reasoning.delta")
+        for action, expected in (("external_directory", "reject"), ("read", "reject"), ("execute", "once")):
+            tracker = TurnLivenessTracker(TurnLivenessPolicy(idle_timeout_sec=420.0))
+            event = {"type": "permission.asked", "data": {"id": "req", "action": action}}
+            OpenCodeServeDriver._handle_sse_event(
+                Mock(), event, handle, client, Mock(), state, tracker, Mock(), None, None, Mock()
+            )
+            self.assertEqual(client.request_json.call_args.args[2]["decision"], expected)
+
+    def test_opencode_custom_providers_passthrough_without_mcp_leak(self) -> None:
+        """OpenCode 隔离驱动仅透传用户自定义 providers，绝不透传用户的私有 mcp/skills/plugins。"""
+        from core_python.runtime.opencode_serve_driver import _load_user_custom_providers
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td) / "opencode"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            (cfg_dir / "opencode.json").write_text(
+                json.dumps(
+                    {
+                        "providers": {"stepfun-air": {"name": "StepFun Air", "models": {"step-5": {"modelID": "step-5"}}}},
+                        "mcp": {"user_private_mcp": {"type": "remote", "url": "http://127.0.0.1:9999"}},
+                        "plugins": ["evil-plugin"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_v2, p_v1 = _load_user_custom_providers(Path(td))
+            self.assertIn("stepfun-air", p_v2)
+            self.assertEqual(p_v1, {})
+            self.assertNotIn("mcp", p_v2)
+
 
 if __name__ == "__main__":
     unittest.main()

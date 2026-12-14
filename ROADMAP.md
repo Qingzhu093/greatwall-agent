@@ -78,6 +78,11 @@
 
 ### 2.1 从“中杯跨平台实证”走向超长程多波次大杯压测与全栈认证
 
+长跑之前先分开验证三件事。小杯固定材料和答案边界，按席位统计漏判、误判与缺席。中杯让不同角色通过真实工具交接，再查数据库和下游使用记录。跨波次才评估研究方向是否趋同。每组保留失败与重试，区分建会失败、静止超时、持续工作触及总上限和已提交后断线。判断要不要放宽时限，需同时记录额外等待带来的有效交付、占槽时间与费用。
+
+最值得追踪的两个断点是有价值的错误命题是否在初筛被提前埋掉，以及缺少正式观测时，伴随是否连可以手算的反例也丢掉。固定同一材料，分别改变措辞、审稿组合和工具可见性，再比较误收与漏失。按需综述则从请求、派单、精读、发布追到下一代引用，区分被动派发和主动查阅。方法和观测边界见[专项分析](./docs/reports/cups1213.md)。
+
+
 `v0.5.0` 已建成零 DSH 依赖的纯 Python 独立无头守护进程 `core_python/daemon/`（含 `gw mcp-chief` 标准 stdio 入口与完整运维 CLI），并以 **Antigravity G3 (`agy 1.5.30`) × OpenCode V2 (`opencode 2.5.1`) × Codex (`codex-cli 0.177.4`) × Node DSH** 完成全脱手 `GreatWallDaemon.run_forever()` 端到端闭环实战验收（覆盖 Stage 1 外藏采编、Stage 2 三强并发/热插便签/人工接管/硬杀冷重启槽位自愈、Antigravity `gemini-4-hydrogen` 双线一线探索主力 37%→62% 夜科学→85% 传灯封存与伴随全程单会话原生 `resume`、颠倒双盲审 L3 入库、跨重启断点续跑双场海报会与两步双纪要物理分离、三席制衡 `PENDING_HUMAN_APPROVAL`、Stage 3 冻结五件套导出与盲审一步终签 `CLOSED_VERIFIED` 及 Phase 0 外部 AI4Math MCP），同时经由全院单常驻 `codex app-server` 彻底根除了 Windows 下每会话复制 387 MB `.sandbox-bin/` 的历史磁盘开销。下一步的工程实干重点收口为三件事：
 1. **10+ 小时跨学科大杯长跑压测**：在带外部仿真器/求解器的复杂建模题与 0 判定器/Lean 4 纯数学证明题上，对 `GreatWallDaemon` 开展连续多波次跨宿主机休眠、配额 429/403 冷却避让与崩溃重启无损续跑的长程烤验；
 2. **补齐 Claude API-Key 真机长跑认证**：当前 `claude_sdk_driver.py` 已落地并经 M-18 强制显式 `ANTHROPIC_API_KEY` 防封阻断测试（Tier-2），待持有有效 API Key 的协作者补齐真机多波次跨宿主实测；
@@ -199,7 +204,7 @@ flowchart LR
 
 正如 [`ARCHITECTURE.md §1.5`](./ARCHITECTURE.md#15-开源初心apache-20--dco) 所言，我个人背景偏数学、工程精力也有限，这份 `ROADMAP.md` 中列出的大部分探索方向靠我一个人短期内都很难全部啃完。如果你对“用多智能体做长周期自主科学发现”这件事本身抱有好奇，无论你想直接拆走某块机制魔改自用，还是愿意一起把下面任意一个方向往前推一步，都非常欢迎通过 Issue、Discussion 或 PR 交流（提交规范见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)）：
 
-- **独立 Python Daemon、Claude/Antigravity 认证与可选容器隔离（P0）**：推进 `greatwall-daemon` 常驻调度剥离、Codex Windows `.sandbox-bin/` 磁盘 GC、补齐 Claude Code (`claude-agent-acp`) 真机跑测、跟进 Antigravity 官方 ACP 服务端，以及提供可选的 Docker / WSL2 / OpenSandbox 强隔离执行后端；
+- **独立 Python Daemon、Claude/Antigravity 认证与可选容器隔离（P0）**：复核独立守护进程的跨重启续跑、Codex 共享目录的长期占用、补齐 Claude 原生驱动真机跑测、验证 Antigravity 官方 ACP 升版兼容性，以及提供可选的 Docker / WSL2 / OpenSandbox 强隔离执行后端；
 - **跨领域受控消融与轨迹审计（P1）**：在纯数学/Lean 4、算法优化、物理/科学建模等课题上开展等预算对照实验，验证夜科学、外部专家反思、颠倒双盲审与双场无主席海报会的真实边际收益；
 - **开放科学插件与 AI4Math 工具生态（P3）**：基于 Phase 0 极简生态与内置 `SymPy` MCP 样板，贡献 Lean 4、定理检索、生物/化学/物理仿真或开源科学 MCP / `SKILL.md` 插件包；
 - **仪器科学 RSI 与双轨经验库（P2）**：落地 *Harness²* 风格的轻量 Mini-Probe 效用检验、跨课题工程演化库以及 `ObservationPack` 长输出延迟折叠；

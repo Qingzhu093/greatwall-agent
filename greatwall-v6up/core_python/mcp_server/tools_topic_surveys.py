@@ -358,9 +358,16 @@ def tool_publish_topic_survey(
                 (now, now, f"%:{req_id}"),
             )
         else:
-            # 会后路径同事务幂等关闭该子题在途会后综述 Outbox，杜绝重启重编
+            # 会后路径同事务幂等关闭该子题在途会后/批触发综述 Outbox，杜绝重启重编（不误关按需专题综述单）
             conn.execute(
-                "UPDATE runtime_effects SET status = 'DONE', completed_at = COALESCE(completed_at, ?), updated_at = ? WHERE kind IN ('REFRESH_ARCHIVE_MAP', 'RUN_TOPIC_SURVEY') AND target_id = ? AND status IN ('PENDING', 'RUNNING') AND effect_key NOT LIKE 'topic_survey:%'",
+                """
+                UPDATE runtime_effects
+                SET status = 'DONE', completed_at = COALESCE(completed_at, ?), updated_at = ?
+                WHERE kind IN ('REFRESH_ARCHIVE_MAP', 'RUN_TOPIC_SURVEY')
+                  AND target_id = ?
+                  AND status IN ('PENDING', 'RUNNING')
+                  AND (effect_key LIKE 'topic_survey:%:wave:%' OR effect_key NOT LIKE 'topic_survey:%')
+                """,
                 (now, now, qid),
             )
 

@@ -80,6 +80,32 @@ def build_chief_anchor_card(
     if chief_inbox:
         lines.append("### 最近首席收件箱通报")
         for item in chief_inbox[-5:]:
-            lines.append(f"- {str(item.get('title') or item.get('kind') or 'NOTIFY')}: {str(item.get('message') or item.get('summary_md') or '')[:120]}")
+            head = str(
+                item.get("title")
+                or item.get("event_category")
+                or item.get("event_type")
+                or item.get("kind")
+                or "NOTIFY"
+            )
+            body = str(
+                item.get("message")
+                or item.get("summary_md")
+                or item.get("alert_md")
+                or item.get("notes")
+                or item.get("human_review_notes_md")
+                or item.get("summary")
+                or item.get("description")
+                or item.get("reason")
+                or ""
+            ).strip()
+            if not body:
+                meta_parts = [
+                    f"{k}={item[k]}"
+                    for k in ("question_id", "conference_id", "review_id", "node_id", "executed_count")
+                    if item.get(k) not in (None, "")
+                ]
+                body = " ".join(meta_parts)
+            body = " ".join(body.split())[:120]
+            lines.append(f"- {head}: {body}" if body else f"- {head}")
     text = "\n".join(lines)
     return text[:max_chars]

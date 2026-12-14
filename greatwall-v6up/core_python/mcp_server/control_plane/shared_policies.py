@@ -102,6 +102,13 @@ class ModelCandidate:
     model: str = ""
     weight: float = 1.0
     label: str = ""
+    reasoning_effort: str = ""
+    physical_window: int = 0
+    tags: tuple[str, ...] = ()
+    effective_context_window: int = 0
+    safe_handoff_pct: float = 0.0
+    routing_strategy: str = ""
+    routing_reason: str = ""
 
 
 DEFAULT_SLOT_QUOTAS = SlotQuotas()
@@ -156,7 +163,8 @@ def parse_model_candidates(raw_list: Any) -> list[ModelCandidate]:
                 ModelCandidate(
                     harness=h,
                     model=str(item.get("model") or "").strip(),
-                    weight=float(item.get("weight") or 1.0),
+                    weight=float(item["weight"] if item.get("weight") not in (None, "") else 1.0),
+                    reasoning_effort=str(item.get("reasoning_effort") or "").strip() if h == "codex" else "",
                     label=str(item.get("label") or ""),
                 )
             )
@@ -164,7 +172,12 @@ def parse_model_candidates(raw_list: Any) -> list[ModelCandidate]:
             s = item.strip()
             if ":" in s:
                 h, m = s.split(":", 1)
-                out.append(ModelCandidate(harness=h.strip().lower(), model=m.strip()))
+                h, m = h.strip().lower(), m.strip()
+                if h == "codex" and "#" in m:
+                    model, effort = m.rsplit("#", 1)
+                    out.append(ModelCandidate(harness=h, model=model, reasoning_effort=effort))
+                else:
+                    out.append(ModelCandidate(harness=h, model=m))
             else:
                 out.append(ModelCandidate(harness=s.lower(), model=""))
     return out

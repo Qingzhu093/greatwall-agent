@@ -178,8 +178,8 @@ def _resolve_pull_sandbox_dir(
 ) -> tuple[str | None, bool]:
     """按角色物理沙箱形态解析 Pull 检出目标目录及只读标志 `(sandbox_dir, force_readonly)`。
 
-    - explorer / 配对期 lineage_companion: 原工作树（可写副本）
-    - 参会态 lineage_companion (TIER_CONF): 原工作树（只读核真副本）
+    - explorer（探索期可写 / 参会只读 Fork TIER_CONF 为只读核真副本）
+    - 配对期 lineage_companion: 原工作树（可写副本）
     - conference_chair: `conference_sandboxes/<conf_id>`（只读核真副本）
     - library_verifier (Stage 2 盲审): `blind_sandboxes/blind_sandbox_<rev>`（双盲脱敏只读副本）
     - 无沙箱角色（如 Stage 1 初筛）: `(None, False)`（回退无损分页纯文本视图）
@@ -187,12 +187,10 @@ def _resolve_pull_sandbox_dir(
     role = str(caller_role or "").strip()
     if role == "explorer" and node is not None:
         wt = str(node["worktree_abs_path"] or "").strip()
-        return (wt, False) if (wt and Path(wt).is_dir()) else (None, False)
+        return (wt, access_tier == "TIER_CONF") if (wt and Path(wt).is_dir()) else (None, False)
     if role == "lineage_companion" and node is not None:
         wt = str(node["worktree_abs_path"] or "").strip()
-        if wt and Path(wt).is_dir():
-            return (wt, access_tier == "TIER_CONF")
-        return (None, False)
+        return (wt, False) if (wt and Path(wt).is_dir()) else (None, False)
     if role == "conference_chair" and conference_id and workspace_root:
         if conn is not None:
             try:
@@ -353,7 +351,7 @@ def tool_get_library_entry(
                 question_id=str(inst["question_id"]),
                 node_id=node_id or None,
                 next_step_guidance=(
-                    f"已将仪器 INST:{inst_id} v{inst['version']} 手册独立拷贝至 `{cloned['mounted_rel_dir']}/README.md`"
+                    f"已将仪器 INST:{inst_id} v{inst['version']} 手册独立拷贝至 `{cloned['mounted_rel_dir']}/README.md`（绝对路径：`{cloned.get('readme_abs_path') or cloned.get('mounted_abs_dir', '')}`）"
                     + mode_note
                     + "；请使用原生 read / grep 查阅所需章节。"
                 ),
@@ -461,7 +459,7 @@ def tool_get_library_entry(
                 question_id=str(sv["question_id"]),
                 node_id=node_id or None,
                 next_step_guidance=(
-                    f"已将专题综述 {sv['survey_id']} 独立拷贝至 `{cloned['mounted_rel_dir']}/README.md`"
+                    f"已将专题综述 {sv['survey_id']} 独立拷贝至 `{cloned['mounted_rel_dir']}/README.md`（绝对路径：`{cloned.get('readme_abs_path') or cloned.get('mounted_abs_dir', '')}`）"
                     f"（共 {len(str(sv.get('body_md') or ''))} 字"
                     + sv_mode_note
                     + "）；请按下方章节大纲用原生 read / grep 精读。"
@@ -527,7 +525,7 @@ def tool_get_library_entry(
                 question_id=str(ext["question_id"]),
                 node_id=node_id or None,
                 next_step_guidance=(
-                    f"已将外藏参考卡 {eid_clean} 独立拷贝至 `{cloned['mounted_rel_dir']}/README.md`"
+                    f"已将外藏参考卡 {eid_clean} 独立拷贝至 `{cloned['mounted_rel_dir']}/README.md`（绝对路径：`{cloned.get('readme_abs_path') or cloned.get('mounted_abs_dir', '')}`）"
                     + ext_mode_note
                     + f"；用原生 read 查阅，若 read_depth='abstract_only' 需原文公式，可调 request_literature_survey 传 deepen_ref_id={eid_clean!r}）。"
                 ),
@@ -649,7 +647,7 @@ def tool_get_library_entry(
             else ("（只读核阅副本，请用原生 read 查阅 README.md）" if pull_sandbox_readonly else "（本地副本可自由读写，请用原生 read 查阅 README.md）")
         )
         guidance = (
-            f"已将 {led['ledger_type']} 条目 {eid_clean} 独立拷贝（Clone）至 `{cloned['mounted_rel_dir']}/`"
+            f"已将 {led['ledger_type']} 条目 {eid_clean} 独立拷贝（Clone）至 `{cloned['mounted_rel_dir']}/`（绝对路径：`{cloned.get('mounted_abs_dir', '')}`）"
             + (
                 f"（含整颗可复用胶囊共 {cloned['file_count']} 个文件，{cap_desc}）"
                 if cloned.get("has_capsule_dir")

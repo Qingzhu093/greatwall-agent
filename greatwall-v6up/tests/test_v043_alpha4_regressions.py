@@ -345,6 +345,22 @@ class TestV043Alpha4Regressions(unittest.TestCase):
         )
         self.conn.commit()
 
+        # A fresh governance attempt can reuse scratch only for an unchanged review.
+        from core_python.mcp_server.control_plane.blind_sandbox import stage_blind_review_sandbox
+        args = dict(workspace_root=str(self.ws), review_id="rev_001", reuse_if_ready=True)
+        first = stage_blind_review_sandbox(self.conn, **args)
+        note = Path(first["reviewer_scratch_abs_path"]) / "check.txt"
+        note.write_text("partial", encoding="utf8")
+        self.assertTrue(stage_blind_review_sandbox(self.conn, **args)["reused"])
+        self.assertEqual(note.read_text("utf8"), "partial")
+        self.conn.execute("UPDATE review_queue SET column_a_snapshot_md='新稿正文' WHERE review_id='rev_001'")
+        self.conn.commit()
+        new = stage_blind_review_sandbox(self.conn, **args)
+        self.assertFalse(note.exists())
+        self.assertIn("新稿正文", (Path(new["submission_abs_path"]) / "paper.md").read_text("utf8"))
+        self.conn.execute("UPDATE review_queue SET column_a_snapshot_md=? WHERE review_id='rev_001'", ("# 正文\n重跑了一遍 L2-001",))
+        self.conn.commit()
+
         triage_ctx = tool_get_triage_manuscript_and_peers(self.conn, "library_verifier", "gw-tri-1", "rev_001")
         surveys = triage_ctx["data"].get("peer_surveys") or []
         self.assertEqual(len(surveys), 1)

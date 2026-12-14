@@ -196,10 +196,25 @@ class OutboxEffectsConsumer:
             self._on_chief(rec)
             return
 
-        if kind in ("CANCEL_NODE_SESSION", "DRAIN_AND_STOP_NODE"):
+        if kind == "CANCEL_NODE_SESSION":
             if node_id:
                 with self._node_lock(node_id):
                     self._live.cancel_node(node_id, reason=str(p.get("reason") or kind))
+            return
+
+        if kind == "DRAIN_AND_STOP_NODE":
+            if node_id:
+                reason_s = str(p.get("reason") or "").strip()
+                with self._node_lock(node_id):
+                    # 温和退场严禁粗暴掐断在途回合：仅登记温和退场标记，让探索者在当前回合自然落袋后切只读遗嘱并封存
+                    from ..mcp_server.tools_companion_handoff_helpers import _GENTLE_EXIT_PREFIXES
+
+                    is_gentle = bool(reason_s) and any(reason_s.upper().startswith(px) for px in _GENTLE_EXIT_PREFIXES)
+                    if is_gentle or not reason_s:
+                        marked = self._live.request_gentle_drain(node_id, reason=reason_s or "DRAIN_AND_STOP_NODE")
+                        self._log(f"[outbox] {kind} 温和退场登记 -> node={node_id} active={marked} reason={reason_s or 'DB_STATE'}")
+                    else:
+                        self._live.cancel_node(node_id, reason=reason_s)
             return
 
         if kind in ("DELIVER_BRANCH_NOTE", "DELIVER_HANDBACK_RECEIPT"):
@@ -219,13 +234,20 @@ class OutboxEffectsConsumer:
             return
 
         if kind == "NOTIFY_POLICY_CHANGED":
-            note_md = str(p.get("summary_md") or p.get("note_md") or p.get("message_md") or json.dumps(p, ensure_ascii=False))
+            spec_rev = p.get("new_spec_revision") or "?"
+            qid_s = str(p.get("question_id") or "")
+            summary = str(p.get("summary_md") or p.get("note_md") or p.get("message_md") or json.dumps(p, ensure_ascii=False))
+            ruling_file = str(p.get("ruling_file") or "rulings/")
+            notice = (
+                f"[新公开裁决口径 v{spec_rev}] 人类已修订子题 {qid_s} 口径：{summary}（详见 {ruling_file}）。"
+                "你当前在途思路仍可自然收尾，但若需达最新 FULL_GOAL 请对齐新口径。"
+            )
             if node_id:
-                steered = self._live.steer_node(node_id, f"【公开裁决口径热更新】\n{note_md}")
+                steered = self._live.steer_node(node_id, notice)
                 self._log(f"[outbox] {kind} -> node={node_id} steer={steered}")
             else:
                 for nid in self._live.list_node_ids():
-                    self._live.steer_node(nid, f"【全院口径热更新】\n{note_md}")
+                    self._live.steer_node(nid, notice)
             return
 
         if kind in ("WAKE_BLOCKED_BRANCH", "SPAWN_PAIR", "RUN_WAVE_CONFERENCE"):
@@ -234,12 +256,19 @@ class OutboxEffectsConsumer:
             return
 
         if kind in ("REFRESH_ARCHIVE_MAP", "RUN_TOPIC_SURVEY"):
-            req_payload = {**p}
-            if target_id and not req_payload.get("question_id"):
-                req_payload["question_id"] = target_id
+            # 1:1 透传双路径综述全部参数（question_id / topic_slug / survey_kind / conference_id / request_id / focus_md / seed_entry_ids，清 #29）
+            req_payload: dict[str, Any] = {
+                **p,
+                "question_id": str(p.get("question_id") or target_id or "Q1").strip(),
+                "topic_slug": str(p.get("topic_slug") or "global_landscape").strip() or "global_landscape",
+                "survey_kind": str(
+                    p.get("survey_kind") or ("ON_DEMAND_TOPIC" if p.get("request_id") else "POST_CONFERENCE_SYNTHESIS")
+                ).strip().upper(),
+                "trigger_reason": str(p.get("trigger_reason") or p.get("reason") or "WAVE_ADJUDICATED"),
+            }
             res = self._gov.run_topic_survey_chronicler(req_payload)
             if not res.get("ok"):
-                raise RuntimeError(f"{kind} 未完成 publish_topic_survey 验收")
+                raise RuntimeError(f"{kind} ({req_payload['question_id']}/{req_payload['topic_slug']}) 未完成 publish_topic_survey 验收")
             return
 
     def close(self) -> None:

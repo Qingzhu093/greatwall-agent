@@ -45,7 +45,6 @@ export function loadCompanionPhaseTemplate(phaseName, corePythonRootOrOpts = '')
     PRE_SPAWN: 'companion_pre_spawn.md',
     REFLECT_37: 'companion_reflect_37.md',
     HANDOFF: 'companion_handoff.md',
-    CONFERENCE: 'companion_conference.md',
   }
   const fname = fileMap[String(phaseName || '').toUpperCase()]
   if (!fname) return ''

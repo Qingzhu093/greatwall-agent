@@ -9,7 +9,8 @@ from typing import Any
 
 from .control_plane.paper_capsule import collect_paper_dir_submission
 from .control_plane.tree_frontier import count_active_shovels_in_family
-from .db_schema import ERR_INVALID_INPUT, ERR_NOT_FOUND, FailClosedError
+from .db.enums import ALLOWED_HOLIDAY_OUTCOMES
+from .db_schema import ALLOWED_DEAD_END_CATEGORIES, ERR_INVALID_INPUT, ERR_NOT_FOUND, FailClosedError
 
 _GENTLE_EXIT_PREFIXES = (
     "HIBERNATED_BY_WAVE_CONFERENCE",
@@ -426,3 +427,87 @@ def _has_pending_family_reviews(conn: sqlite3.Connection, family_id: str) -> boo
         or 0
     )
     return cnt > 0
+
+
+def _validate_dead_ends_and_holiday_bet(
+    *,
+    node: sqlite3.Row,
+    is_revise_leaf: bool,
+    dead_ends: list[dict[str, Any]] | None,
+    clean_topics: list[str],
+    holiday_bet_outcome: dict[str, Any] | None,
+    bound_obs_rows: list[sqlite3.Row],
+    now: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """校验并规范化死胡同列表与 62% 夜科学赌注核销（报错均含期望结构与合法枚举）。"""
+    clean_dead_ends: list[dict[str, Any]] = []
+    transient_env_logs: list[dict[str, Any]] = []
+    for idx, de in enumerate(dead_ends or []):
+        if not isinstance(de, dict):
+            raise FailClosedError(ERR_INVALID_INPUT, f"dead_ends[{idx}] 必须为对象")
+        cat = str(de.get("category") or "").strip().upper()
+        if cat not in ALLOWED_DEAD_END_CATEGORIES:
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                f"dead_ends[{idx}].category={cat!r} 非法，仅允许 {sorted(ALLOWED_DEAD_END_CATEGORIES)}"
+                '（每条须为对象：{"category": "...", "scope_condition_md": "...", "failure_mechanism_md": "..."}）',
+            )
+        scope_md = str(de.get("scope_condition_md") or "").strip()
+        fail_md = str(de.get("failure_mechanism_md") or "").strip()
+        if not scope_md or not fail_md:
+            raise FailClosedError(ERR_INVALID_INPUT, f"dead_ends[{idx}] 必须包含非空 scope_condition_md 与 failure_mechanism_md")
+        raw_topics = de.get("topics") or []
+        de_topics = _clean_topics(raw_topics, where=f"dead_ends[{idx}]") if raw_topics else clean_topics[:2]
+        if cat == "ENV_FAILURE":
+            transient_env_logs.append({"at": now, "kind": "TRANSIENT_ENV_FAILURE", "scope": scope_md[:240], "detail": fail_md[:300]})
+            continue
+        clean_dead_ends.append(
+            {
+                "category": cat,
+                "topics": de_topics,
+                "scope_condition_md": scope_md,
+                "failure_mechanism_md": fail_md,
+                "bound_obs_id": str(de["bound_obs_id"]).strip() if de.get("bound_obs_id") else None,
+                "invalidates_ancestor_node_id": str(de.get("invalidates_ancestor_node_id") or "").strip() or None,
+            }
+        )
+
+    bet = json.loads(node["holiday_bet_json"] or "{}")
+    if (not is_revise_leaf) and "testable_hypothesis_md" in bet:
+        raw_hbo_outcome = (
+            str(holiday_bet_outcome.get("outcome") or "").strip().upper()
+            if isinstance(holiday_bet_outcome, dict)
+            else ""
+        )
+        if not isinstance(holiday_bet_outcome, dict) or raw_hbo_outcome not in ALLOWED_HOLIDAY_OUTCOMES:
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                "已登记 62% 夜科学赌注，须传入对象格式 holiday_bet_outcome="
+                f'{{"outcome": "{"|".join(sorted(ALLOWED_HOLIDAY_OUTCOMES))}", "note_md": "核销依据或未及验证说明"}}'
+                f"（实收 {holiday_bet_outcome!r}；若本代未及验证请填 outcome='UNTESTED' 并写明 note_md，免罚汇入研讨会种子池）",
+            )
+        note = str(holiday_bet_outcome.get("note_md") or "").strip()
+        if not note:
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                f'夜科学赌注核销必须提供非空 holiday_bet_outcome.note_md（示例：{{"outcome": "{raw_hbo_outcome}", "note_md": "实验核验结果或留待后续验证说明"}}）',
+            )
+        bet.update(outcome=raw_hbo_outcome, note_md=note)
+        if raw_hbo_outcome == "FALSIFIED":
+            tested = next((row for row in bound_obs_rows if row["obs_status"] in _VALID_FORMAL_OBSERVATIONS), None)
+            clean_dead_ends.append(
+                {
+                    "category": "SCIENTIFIC_REFUTATION",
+                    "topics": ["holiday_bet"],
+                    "scope_condition_md": bet["testable_hypothesis_md"],
+                    "failure_mechanism_md": note,
+                    "bound_obs_id": tested["obs_id"] if tested else None,
+                    "invalidates_ancestor_node_id": None,
+                }
+            )
+    elif (not is_revise_leaf) and holiday_bet_outcome is not None:
+        raw_out = str(holiday_bet_outcome.get("outcome") or "").strip().upper() if isinstance(holiday_bet_outcome, dict) else ""
+        if raw_out not in ("", "UNTESTED"):
+            raise FailClosedError(ERR_INVALID_INPUT, "本节点没有待核销的夜科学赌注")
+
+    return clean_dead_ends, transient_env_logs, bet

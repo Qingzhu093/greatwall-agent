@@ -406,9 +406,12 @@ def tool_submit_stage1_triage_decision(
         stmt = str(raw_c.get("statement_md") or "").strip()
         if len(stmt) < 12:
             raise FailClosedError(ERR_INVALID_INPUT, f"claims_to_verify[{idx - 1}].statement_md 须 >= 12 字且为可证伪具体命题")
+        cid = str(raw_c.get("claim_id") or "").strip() or f"C{idx}"
+        if any(c["claim_id"] == cid for c in clean_claims):
+            raise FailClosedError(ERR_INVALID_INPUT, f"待验主张编号 {cid} 重复，请为每条主张给出独立编号")
         clean_claims.append(
             {
-                "claim_id": str(raw_c.get("claim_id") or f"C{idx}").strip(),
+                "claim_id": cid,
                 "statement_md": stmt[:800],
                 "falsification_check_md": str(raw_c.get("falsification_check_md") or "").strip()[:500],
             }

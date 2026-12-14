@@ -300,30 +300,42 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         self.assertEqual(lib_chair["data"]["view_mode"], "DISK_CLONE")
         self.assertTrue((chair_sb / ".greatwall_library" / "L3-001").is_dir())
 
-        # 3) 参会态伴随（fam_b 的 node_b1）传 conference_id 可跨树只读 Clone fam_a 的 node_a1 与 L3-001
-        co_comp = tool_pull_lineage(
+        # 3) 参会态封存探索者（fam_b 的 node_b1）传 conference_id 可跨树只读 Clone fam_a 的 node_a1 与 L3-001；
+        #    同时验证已物理退役参会权的 lineage_companion 在封存后调用 checkout 被 Fail-Closed 拦截！
+        with self.assertRaises(FailClosedError):
+            tool_pull_lineage(
+                self.conn,
+                str(self.ws),
+                "lineage_companion",
+                "gw-comp-node_b1",
+                node_id="node_b1",
+                conference_id=cid,
+                mode="checkout",
+                target_node_id="node_a1",
+            )
+        co_exp = tool_pull_lineage(
             self.conn,
             str(self.ws),
-            "lineage_companion",
-            "gw-comp-node_b1",
+            "explorer",
+            "gw-exp-node_b1",
             node_id="node_b1",
             conference_id=cid,
             mode="checkout",
             target_node_id="node_a1",
         )
-        self.assertTrue(co_comp["data"]["conference_readonly"])
-        self.assertTrue((wt_b1 / co_comp["data"]["mount_dir_rel"] / "src" / "spectral_core.py").is_file())
+        self.assertTrue(co_exp["data"]["conference_readonly"])
+        self.assertTrue((wt_b1 / co_exp["data"]["mount_dir_rel"] / "src" / "spectral_core.py").is_file())
 
-        lib_comp = tool_get_library_entry(
+        lib_exp = tool_get_library_entry(
             self.conn,
-            "lineage_companion",
-            "gw-comp-node_b1",
+            "explorer",
+            "gw-exp-node_b1",
             entry_id="L3-001",
             node_id="node_b1",
             conference_id=cid,
             workspace_root=str(self.ws),
         )
-        self.assertEqual(lib_comp["data"]["view_mode"], "DISK_CLONE")
+        self.assertEqual(lib_exp["data"]["view_mode"], "DISK_CLONE")
         self.assertTrue((wt_b1 / ".greatwall_library" / "L3-001").is_dir())
 
         # 4) 探索期（0%-85% EXPLORING）普通分支依然严守单树物理隔离，跨树 pull_lineage 必须被拒！
@@ -358,12 +370,12 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         cid = conf["conference_id"]
         self.assertEqual(conf["status"], "ROUND_1_OPEN_POSTS")
 
-        # 学术区 R1（盲发）
+        # 学术区 R1（盲发；伴随参会已退役，统一由封存探索者参会）
         for nid in ("node_a1", "node_b1", "node_c1"):
             r1 = tool_submit_conference_statement(
                 self.conn,
-                "lineage_companion",
-                f"gw-comp-{nid}",
+                "explorer",
+                f"gw-exp-{nid}",
                 conference_id=cid,
                 node_id=nid,
                 round_no=1,
@@ -374,7 +386,7 @@ class TestV043Alpha5Regressions(unittest.TestCase):
             # R1 未齐前同轮严守盲发隔离（不暴露他帖）
             if nid == "node_a1":
                 rd = tool_read_conference_posts(
-                    self.conn, "lineage_companion", "gw-comp-node_a1", conference_id=cid, section="ACADEMIC"
+                    self.conn, "explorer", "gw-exp-node_a1", conference_id=cid, section="ACADEMIC", caller_node_id="node_a1"
                 )
                 self.assertLessEqual(len(rd["data"]["posts"]), 1)
                 for po in rd["data"]["posts"]:
@@ -387,8 +399,8 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         for nid, tgt in (("node_a1", "node_b1"), ("node_b1", "node_c1"), ("node_c1", "node_a1")):
             tool_submit_conference_statement(
                 self.conn,
-                "lineage_companion",
-                f"gw-comp-{nid}",
+                "explorer",
+                f"gw-exp-{nid}",
                 conference_id=cid,
                 node_id=nid,
                 round_no=2,
@@ -405,16 +417,16 @@ class TestV043Alpha5Regressions(unittest.TestCase):
 
         # 学术区 R3：A 宣告静坐免陪跑 (ready=True)，B 与 C 围绕真分歧互怼 (ready=False) -> R4 仅唤醒 B/C（A 免陪跑）
         tool_submit_conference_statement(
-            self.conn, "lineage_companion", "gw-comp-node_a1", conference_id=cid, node_id="node_a1", round_no=3,
+            self.conn, "explorer", "gw-exp-node_a1", conference_id=cid, node_id="node_a1", round_no=3,
             speech_act="CONFIRM_TAKEAWAY", statement_md="A 已充分回应本线质疑且无新增学术异议，愿静坐旁听。", ready_to_converge=True,
         )
         tool_submit_conference_statement(
-            self.conn, "lineage_companion", "gw-comp-node_b1", conference_id=cid, node_id="node_b1", round_no=3,
+            self.conn, "explorer", "gw-exp-node_b1", conference_id=cid, node_id="node_b1", round_no=3,
             speech_act="CRITIQUE_SEAM", target_node_ids=["node_c1"],
             statement_md="B 质疑 C 的概率构造在 d=4 退化边界上缺少集中度证明。", ready_to_converge=False,
         )
         tool_submit_conference_statement(
-            self.conn, "lineage_companion", "gw-comp-node_c1", conference_id=cid, node_id="node_c1", round_no=3,
+            self.conn, "explorer", "gw-exp-node_c1", conference_id=cid, node_id="node_c1", round_no=3,
             speech_act="CRITIQUE_SEAM", target_node_ids=["node_b1"],
             statement_md="C 反驳 B：我们用 Talagrand 集中不等式替代了 Azuma，可覆盖 d=4。", ready_to_converge=False,
         )
@@ -425,12 +437,12 @@ class TestV043Alpha5Regressions(unittest.TestCase):
 
         # 学术区 R4：B 和 C 持续双人深辩（不掐断），且 B 点名反驳静坐中的 A -> R5 必须自动重新唤醒 A！
         tool_submit_conference_statement(
-            self.conn, "lineage_companion", "gw-comp-node_b1", conference_id=cid, node_id="node_b1", round_no=4,
+            self.conn, "explorer", "gw-exp-node_b1", conference_id=cid, node_id="node_b1", round_no=4,
             speech_act="WARN_STREETLIGHT", target_node_ids=["node_a1", "node_c1"],
             statement_md="B 追辩 C，并点名质疑静坐中的 node_a1：你的谱隙下界是否隐含了正则性假设？", ready_to_converge=False,
         )
         tool_submit_conference_statement(
-            self.conn, "lineage_companion", "gw-comp-node_c1", conference_id=cid, node_id="node_c1", round_no=4,
+            self.conn, "explorer", "gw-exp-node_c1", conference_id=cid, node_id="node_c1", round_no=4,
             speech_act="CRITIQUE_SEAM", target_node_ids=["node_b1"],
             statement_md="C 补充给出 d=4 下的显式常数估计，继续与 B 对齐。", ready_to_converge=True,
         )
@@ -442,7 +454,7 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         # 学术区 R5：活跃名单全员答复完毕并 ready_to_converge=True -> 自然交棒主席 CHAIR_MODERATION
         for nid in list(bs["active_speakers"]):
             tool_submit_conference_statement(
-                self.conn, "lineage_companion", f"gw-comp-{nid}", conference_id=cid, node_id=nid, round_no=5,
+                self.conn, "explorer", f"gw-exp-{nid}", conference_id=cid, node_id=nid, round_no=5,
                 speech_act="CONFIRM_TAKEAWAY", statement_md=f"{nid} 已补充澄清全部边界并确认学术分歧已辩透。", ready_to_converge=True,
             )
         status = self.conn.execute("SELECT status FROM wave_conferences WHERE conference_id = ?", (cid,)).fetchone()["status"]
@@ -467,14 +479,14 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         # 算力区 P1（全局 R6，同轮盲发）
         for idx, nid in enumerate(("node_a1", "node_b1", "node_c1")):
             tool_submit_conference_statement(
-                self.conn, "lineage_companion", f"gw-comp-{nid}", conference_id=cid, node_id=nid, round_no=6,
+                self.conn, "explorer", f"gw-exp-{nid}", conference_id=cid, node_id=nid, round_no=6,
                 speech_act="ENDORSE_AND_OFFER",
                 statement_md=f"{nid} 算力区 P1 独立提案：建议保持三派平衡并清理冗余工单。",
                 ready_to_converge=True,
             )
             if idx == 0:
                 rd_p = tool_read_conference_posts(
-                    self.conn, "lineage_companion", "gw-comp-node_a1", conference_id=cid, section="PORTFOLIO"
+                    self.conn, "explorer", "gw-exp-node_a1", conference_id=cid, section="PORTFOLIO", caller_node_id="node_a1"
                 )
                 self.assertLessEqual(len(rd_p["data"]["posts"]), 1, "算力区 P1 必须严守盲发隔离")
                 for po in rd_p["data"]["posts"]:
@@ -483,7 +495,7 @@ class TestV043Alpha5Regressions(unittest.TestCase):
         # 算力区 P2（全局 R7，强制全员互评；因 node_b1 质疑槽位并 ready=False -> 自然进入 P3 全局 R8）
         for nid, tgt, rdy in (("node_a1", "node_b1", True), ("node_b1", "node_c1", False), ("node_c1", "node_a1", True)):
             tool_submit_conference_statement(
-                self.conn, "lineage_companion", f"gw-comp-{nid}", conference_id=cid, node_id=nid, round_no=7,
+                self.conn, "explorer", f"gw-exp-{nid}", conference_id=cid, node_id=nid, round_no=7,
                 speech_act="CRITIQUE_SEAM" if not rdy else "CONFIRM_TAKEAWAY", target_node_ids=[tgt],
                 statement_md=f"{nid} 算力区 P2 互评对齐三池清单。", ready_to_converge=rdy,
             )

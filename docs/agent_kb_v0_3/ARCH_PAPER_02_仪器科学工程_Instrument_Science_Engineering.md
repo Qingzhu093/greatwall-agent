@@ -70,6 +70,11 @@ flowchart TB
 
 ### 2.1 Phase 0 极简开放生态：外部标准 MCP 与 `agentskills.io` `SKILL.md` 即插即用
 
+先判断要解决的是发现工具、允许调用，还是固定实验凭据。看见名录或读到手册只说明工具可发现。声明文件按角色发放权限，默认开放对象为探索者与仪器科。伴随等角色还要看本次会话是否启用扩展。审稿官的两个阶段及终签、编年官、外藏采编员始终排除外部扩展，采编员的指定学术检索另有授权。会议分叉也关闭扩展。启动原生 CLI 时，用户个人插件不属于课题声明。
+
+例如探索者用符号代数 MCP 化简一个式子，返回值可用于构思。若要把它作为可重放测量引用，需通过已登记的受控适配器固定输入、工具版本与输出，取得正式观测编号。自由问答和 probe 都不能冒充正式观测。没有廉价判定器时可提交可检查的推导，明确给出适用前提与尚缺的步骤。
+
+
 在立项阶段（Phase 0），人类或 `gw_chief` 只需通过控制面原语 `control_plane/save_phase0_ecosystem` 维护一份轻量的 `phase0_ecosystem.json`（由 [`control_plane/phase0_ecosystem.py`](../../greatwall-v6up/core_python/mcp_server/control_plane/phase0_ecosystem.py) 与 [`control_plane/external_mcp_client.py`](../../greatwall-v6up/core_python/mcp_server/control_plane/external_mcp_client.py) 驱动），即可零改码把开放社区的科研工具接进长城：
 
 1. **标准外部科学 MCP 服务器（`mcp_servers`）**：
@@ -132,7 +137,7 @@ flowchart TB
 
 ### 4.1 观测表回归「不可变科研实验记录本」本质
 
-在 `v0.4.3` 中，`observations` 表不再只是“记录分数和 PASS/FAIL 的打分表”，而是全院的**不可变客观实验记录本**：
+从 `v0.4.3` 起，`observations` 表不再只是“记录分数和 PASS/FAIL 的打分表”，而是全院的**不可变客观实验记录本**：
 - 任何经由受控工具/插件跑出的客观可复现测量，无论它是否带二元 `PASS/FAIL`（例如化学分子对接能量与结构文件、Lean 4 形式化编译日志、物理场仿真演化曲线、跨分支机理诊断剖面），只要留存了完整复现元数据，都享有签发一等公民收据 **`[Obs-###]`** 的同等地位；
 - 每条 `[Obs-###]` 永久绑定：`instrument_id` + `instrument_version` + `adapter_type` + 输入指纹 + 规格指纹 + 冻结代码/输入快照路径 + 输出摘要/指标/产物附件路径 + 事前可证伪预期 `linguistic_prediction`。
 
@@ -191,7 +196,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    CONF["研讨会公报签发 DISCRIMINATOR<br/>(附 target_node_ids 与判别需求)"] --> TKT["写入 works_engineering_queue<br/>(ticket_type='DISCRIMINATOR', status='OPEN')"]
+    CONF["兼容单主席公报或总控派发 DISCRIMINATOR<br/>(附 target_node_ids 与判别需求)"] --> TKT["写入 works_engineering_queue<br/>(ticket_type='DISCRIMINATOR', status='OPEN')"]
     TKT --> WE["works_engineer 建造并注册<br/>一次性 ANALYZER 判别工具<br/>(authority_level='RESEARCH_TOOL')"]
     WE --> RES["works_engineer 调用 resolve_works_ticket<br/>(resolution='RESOLVED', instrument_id=...)"]
     RES --> EVAL["works_discriminator_eval.py 自动触发<br/>对 target_node_ids 的冻结快照执行隔离对比评测<br/>(零伪探索节点 · 零谱系污染)"]

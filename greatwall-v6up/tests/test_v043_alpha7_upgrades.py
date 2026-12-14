@@ -442,7 +442,7 @@ def test_6_stage2_peer_review_ledger_and_pdf_oa_and_agenda_idempotency(tmp_path:
                     rid,
                     node["node_id"],
                     node["node_id"],
-                    json.dumps({"triage_tier": "CORE_L3", "goal_coverage": "STEP_ONLY", "novelty_score": 7, "significance_score": 8}),
+                    json.dumps({"triage_tier": "CORE_L3", "goal_coverage": "STEP_ONLY", "novelty_score": 7, "significance_score": 8, "claims_to_verify": [{"claim_id": "C1"}]}),
                     now,
                     "回归测试论文",
                     str(snap),
@@ -451,6 +451,17 @@ def test_6_stage2_peer_review_ledger_and_pdf_oa_and_agenda_idempotency(tmp_path:
                     now,
                 ),
             )
+        import pytest
+        from core_python.mcp_server.db_schema import FailClosedError
+        for item, reason in (({"claim_id": "C2", "is_verified": True}, "缺少待验主张"),
+                             ({"claim_id": "C1"}, "is_verified")):
+            with pytest.raises(FailClosedError, match=reason):
+                tool_submit_stage2_verify_verdict(
+                    conn, workspace_root=str(ws), caller_role="library_verifier", session_id="gw_ver_ledger_111111",
+                    review_id=rid, question_id="Q1", verify_verdict="VERIFIED_FULL", rigor_score=9,
+                    reviewer_comment_md="检查不完整账本能否误签全通过。",
+                    ledger_items=[{**item, "claim": "主定理", "evidence_location_and_quote": "第 3 节"}],
+                )
         s2 = tool_submit_stage2_verify_verdict(
             conn,
             workspace_root=str(ws),

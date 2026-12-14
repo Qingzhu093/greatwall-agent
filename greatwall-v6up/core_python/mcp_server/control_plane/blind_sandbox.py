@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -448,10 +449,26 @@ def stage_blind_review_sandbox(
     submission_dir = sandbox_dir / "submission"
     scratch_dir = sandbox_dir / "reviewer_scratch"
     ready_marker = sandbox_dir / ".sandbox_ready.json"
-    if reuse_if_ready and ready_marker.is_file() and submission_dir.is_dir() and scratch_dir.is_dir():
+    rev = None
+    stamp = ""
+    if not review_id.startswith("STAGE3_FINAL_AUDIT:"):
+        rev = conn.execute("SELECT * FROM review_queue WHERE review_id = ?", (review_id,)).fetchone()
+        if rev is None:
+            raise FailClosedError(ERR_NOT_FOUND, f"盲审单 {review_id!r} 不存在")
+        # Do not discard scratch work on a retry of the same frozen submission.
+        fields = ("column_a_snapshot_md", "stage1_ledger_json", "spec_revision", "artifact_snapshot_abs_path",
+                  "bound_obs_ids_json", "chief_audit_focus_md", "manuscript_title", "source_node_id",
+                  "artifact_rel_path", "manuscript_dir_rel_path", "declared_citations_json", "declared_supersedes_json",
+                  "composite_entry_ids_json", "revises_review_id", "sanitized_code_diff_md", "source_type", "question_id")
+        payload = [rev[k] for k in fields if k in rev.keys()]
+        stamp = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+    if reuse_if_ready and stamp and ready_marker.is_file() and submission_dir.is_dir() and scratch_dir.is_dir():
         try:
             meta = json.loads(ready_marker.read_text(encoding="utf-8"))
-            if str(meta.get("review_id") or "") == str(review_id):
+            ready = (submission_dir / "paper.md").is_file()
+            if "submission/CLAIMS_TO_VERIFY.md" in meta.get("staged_files", []):
+                ready = ready and (submission_dir / "CLAIMS_TO_VERIFY.md").is_file()
+            if ready and meta.get("review_id") == review_id and meta.get("stamp") == stamp:
                 return {
                     "sandbox_abs_path": str(sandbox_dir),
                     "submission_abs_path": str(submission_dir),
@@ -512,10 +529,6 @@ def stage_blind_review_sandbox(
             "staged_files": staged_files,
             "frozen_source_dir": str(src_delivery),
         }
-
-    rev = conn.execute("SELECT * FROM review_queue WHERE review_id = ?", (review_id,)).fetchone()
-    if rev is None:
-        raise FailClosedError(ERR_NOT_FOUND, f"盲审单 {review_id!r} 不存在")
 
     sensitive_ids = collect_db_sensitive_ids(conn)
     # 1. 写入脱敏论文正文 submission/paper.md（若含总控复审焦点 chief_audit_focus_md 则置顶提示）
@@ -831,7 +844,7 @@ def stage_blind_review_sandbox(
         if ready_marker.exists():
             os.chmod(ready_marker, 0o666)
         ready_marker.write_text(
-            json.dumps({"review_id": str(review_id), "staged_files": final_staged}, ensure_ascii=False),
+            json.dumps({"review_id": str(review_id), "stamp": stamp, "staged_files": final_staged}, ensure_ascii=False),
             encoding="utf-8",
         )
         os.chmod(ready_marker, 0o444)

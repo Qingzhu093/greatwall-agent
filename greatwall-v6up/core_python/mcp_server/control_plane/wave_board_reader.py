@@ -95,7 +95,7 @@ def read_conference_posts_batch(
             if int(p.get("round") or 0) != cur_round
             or (viewer_id and str(p.get("node_id") or "") == viewer_id)
         ]
-    elif caller_role in ("lineage_companion", "explorer"):
+    elif caller_role == "explorer":
         if status in ("ROUND_1_OPEN_POSTS", "ROUND_1_CRITIQUE"):
             posts = [
                 p for p in posts

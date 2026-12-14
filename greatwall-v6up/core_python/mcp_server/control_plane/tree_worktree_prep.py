@@ -206,6 +206,27 @@ def _prepare_revision_task_bundle(
 
     req_bullets = "\n".join(f"{i}. {req}" for i, req in enumerate(rev_reqs, 1)) or "（请对照下方红队验真账本消除核心硬伤）"
     dir_hint = str(rrow["manuscript_dir_rel_path"] or "").strip() or "papers/<slug>"
+    # 根治 #44：在 REVISION_TASK.md 明确给出本工作树真实文件/目录映射，避免盲审意见中的 `submission/` 临时路径
+    # 以及 `.gitignore` 忽略 `inputs/` 导致退修专员误以为复现材料与官方验证器缺失！
+    wt_entries: list[str] = []
+    try:
+        for child in sorted(wt_dir.iterdir(), key=lambda p: p.name.lower()):
+            if child.name in (".git", ".gitignore", ".greatwall_trace", "REVISION_TASK.md"):
+                continue
+            if child.is_dir():
+                sub_names = sorted(p.name for p in child.iterdir())[:8]
+                suffix = f"（含: {', '.join(sub_names)}）" if sub_names else ""
+                wt_entries.append(f"`{child.name}/`{suffix}")
+            else:
+                wt_entries.append(f"`{child.name}`")
+    except OSError:
+        wt_entries = []
+    wt_map_note = (
+        "- **工作树路径对照（重要）**：下方红队意见中的 `submission/inputs/...` 或 `submission/obs_snapshots/Obs-###/...` 为盲审沙箱临时路径；"
+        "在本工作树中，原母稿、脚本、数据产物与官方只读输入已完整恢复至当前根目录（对应 `./inputs/...`、`./artifacts/...`、`./scripts/...`、`./papers/...`）。"
+        "注意 `inputs/` 位于 `.gitignore` 中，`rg`/`glob` 默认跳过，请直接列目录或按相对路径读取。\n"
+        + (f"- **当前工作树实存入口**：{'; '.join(wt_entries)}\n" if wt_entries else "")
+    )
     resume_note = (
         f"- **续修接盘提示**：本工作树已继承前任中断退修节点 `{anchor_node['node_id']}` 的在研代码与正文修改，请先核查现有进度再补齐剩余内容。\n"
         if is_resuming_interrupted and anchor_node is not None
@@ -216,6 +237,7 @@ def _prepare_revision_task_bundle(
             f"# 沉船局部成果打捞任务单 (`{target_review_id}` · 模式 `SALVAGE` · 限 1 轮)\n\n"
             f"- **原被证伪母稿标题**：{rrow['manuscript_title']}\n"
             f"- **原母稿参考目录**：`{dir_hint}`\n"
+            f"{wt_map_note}"
             f"{resume_note}"
             f"- **打捞契约**：原稿主命题已被 Stage 2 红队证伪并记入 `[L2]` 反例架。请彻底剥离已被证伪的主命题，针对下方审稿人指出的可打捞局部成果，新建独立干净目录 `papers/<new_slug>/` 重写完全自包含的新短稿并独立验证；完成后直接总结并结束回合，由伴随作为独立新稿送审（内核将自动绑定 `salvaged_from_review_id='{target_review_id}'` 并重走 Stage 1 定档）。若复查后确认无法独立成立，请如实写明原因直接放弃（不会重复记 L2）。\n\n"
             f"## 审稿人指出的可独立打捞目标 (`salvage_target_md`)\n{salvage_target_md or '（请参见下方审稿人总评）'}\n\n"
@@ -228,6 +250,7 @@ def _prepare_revision_task_bundle(
             f"# 异步盲审退修任务单 (`{target_review_id}` · 模式 `FIX`)\n\n"
             f"- **原稿标题**：{rrow['manuscript_title']}\n"
             f"- **原稿目录**：`{dir_hint}`\n"
+            f"{wt_map_note}"
             f"{resume_note}"
             f"- **重投契约**：请严格围绕原锁定待验主张补齐下方 1–3 条核心硬伤（严禁偷换为无关新命题），改完后通读全文并核对 `git diff`，自测通过后直接总结修改清单并结束回合，由伴随通过 `manuscript_submissions` 传入 `revises_review_id='{target_review_id}'` 直通 Stage 2 重投。\n\n"
             + (f"## 原锁定核心待验主张 (claims_to_verify)\n{claims_md}\n\n" if claims_md else "")

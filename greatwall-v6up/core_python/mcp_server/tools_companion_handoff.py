@@ -61,6 +61,7 @@ from .tools_companion_handoff_helpers import (  # noqa: F401
     _prepare_manuscripts,
     _resolve_lineage_key_for_submission,
     _resolve_mounted_capsule_ids,
+    _validate_dead_ends_and_holiday_bet,
 )
 
 _ABOUT_MIN_CHARS = 10
@@ -265,59 +266,15 @@ def tool_submit_node_handoff(
         if not valid_rows:
             measured_without_official_obs = True
 
-    clean_dead_ends: list[dict[str, Any]] = []
-    transient_env_logs: list[dict[str, Any]] = []
-    for idx, de in enumerate(dead_ends or []):
-        if not isinstance(de, dict):
-            raise FailClosedError(ERR_INVALID_INPUT, f"dead_ends[{idx}] 必须为对象")
-        cat = str(de.get("category") or "").strip().upper()
-        if cat not in ALLOWED_DEAD_END_CATEGORIES:
-            raise FailClosedError(ERR_INVALID_INPUT, f"dead_ends[{idx}].category={cat!r} 非法")
-        scope_md = str(de.get("scope_condition_md") or "").strip()
-        fail_md = str(de.get("failure_mechanism_md") or "").strip()
-        if not scope_md or not fail_md:
-            raise FailClosedError(ERR_INVALID_INPUT, f"dead_ends[{idx}] 必须包含非空 scope_condition_md 与 failure_mechanism_md")
-        raw_topics = de.get("topics") or []
-        de_topics = _clean_topics(raw_topics, where=f"dead_ends[{idx}]") if raw_topics else clean_topics[:2]
-        if cat == "ENV_FAILURE":
-            transient_env_logs.append({"at": now, "kind": "TRANSIENT_ENV_FAILURE", "scope": scope_md[:240], "detail": fail_md[:300]})
-            continue
-        clean_dead_ends.append(
-            {
-                "category": cat,
-                "topics": de_topics,
-                "scope_condition_md": scope_md,
-                "failure_mechanism_md": fail_md,
-                "bound_obs_id": str(de["bound_obs_id"]).strip() if de.get("bound_obs_id") else None,
-                "invalidates_ancestor_node_id": str(de.get("invalidates_ancestor_node_id") or "").strip() or None,
-            }
-        )
-
-    bet = json.loads(node["holiday_bet_json"] or "{}")
-    if (not is_revise_leaf) and "testable_hypothesis_md" in bet:
-        if not isinstance(holiday_bet_outcome, dict) or holiday_bet_outcome.get("outcome") not in ALLOWED_HOLIDAY_OUTCOMES:
-            raise FailClosedError(ERR_INVALID_INPUT, "已登记夜科学赌注，须填写 holiday_bet_outcome")
-        note = str(holiday_bet_outcome.get("note_md") or "").strip()
-        if not note:
-            raise FailClosedError(ERR_INVALID_INPUT, "夜科学赌注核销必须说明 note_md")
-        outcome = holiday_bet_outcome["outcome"]
-        bet.update(outcome=outcome, note_md=note)
-        if outcome == "FALSIFIED":
-            tested = next((row for row in bound_obs_rows if row["obs_status"] in _VALID_FORMAL_OBSERVATIONS), None)
-            clean_dead_ends.append(
-                {
-                    "category": "SCIENTIFIC_REFUTATION",
-                    "topics": ["holiday_bet"],
-                    "scope_condition_md": bet["testable_hypothesis_md"],
-                    "failure_mechanism_md": note,
-                    "bound_obs_id": tested["obs_id"] if tested else None,
-                    "invalidates_ancestor_node_id": None,
-                }
-            )
-    elif (not is_revise_leaf) and holiday_bet_outcome is not None:
-        raw_out = str(holiday_bet_outcome.get("outcome") or "").strip().upper() if isinstance(holiday_bet_outcome, dict) else ""
-        if raw_out not in ("", "UNTESTED"):
-            raise FailClosedError(ERR_INVALID_INPUT, "本节点没有待核销的夜科学赌注")
+    clean_dead_ends, transient_env_logs, bet = _validate_dead_ends_and_holiday_bet(
+        node=node,
+        is_revise_leaf=is_revise_leaf,
+        dead_ends=dead_ends,
+        clean_topics=clean_topics,
+        holiday_bet_outcome=holiday_bet_outcome,
+        bound_obs_rows=bound_obs_rows,
+        now=now,
+    )
 
     valid_node_obs_ids = [str(row["obs_id"]) for row in bound_obs_rows if row["obs_status"] in _VALID_FORMAL_OBSERVATIONS]
     clean_lemmas = _prepare_manuscripts(
@@ -675,9 +632,13 @@ def tool_submit_node_handoff(
                     raw_leads = [{"lead_kind": "EXTEND", "anchor_node_id": node_id, "goal_md": readme[:600], "priority": 50}]
                 else:
                     raw_leads = list(proposed_frontier_leads)[:2]
-                for ld in raw_leads:
+                for idx_ld, ld in enumerate(raw_leads):
                     if not isinstance(ld, dict):
-                        continue
+                        raise FailClosedError(
+                            ERR_INVALID_INPUT,
+                            f'proposed_frontier_leads[{idx_ld}] 必须为对象（严禁传纯字符串），格式示例：'
+                            '{{"lead_kind": "EXTEND", "anchor_node_id": "...", "goal_md": "下一代具体目标", "priority": 60}}',
+                        )
                     lkind = str(ld.get("lead_kind") or "EXTEND").strip().upper()
                     raw_donors = [str(x).strip() for x in (ld.get("donor_node_ids") or []) if str(x).strip()]
                     raw_secs = [str(x).strip() for x in (ld.get("secondary_node_ids") or []) if str(x).strip()]
@@ -779,9 +740,18 @@ def tool_submit_node_handoff(
                 created_review_ids.append(salvage_id)
 
         if open_problem_ideas and not gentle_exit:
-            for item in list(open_problem_ideas)[:2]:
+            if not isinstance(open_problem_ideas, list):
+                raise FailClosedError(
+                    ERR_INVALID_INPUT,
+                    'open_problem_ideas 必须为对象数组，格式示例：[{"statement_md": "...", "verification_hint_md": "..."}]',
+                )
+            for idx_op, item in enumerate(list(open_problem_ideas)[:2]):
                 if not isinstance(item, dict):
-                    continue
+                    raise FailClosedError(
+                        ERR_INVALID_INPUT,
+                        f'open_problem_ideas[{idx_op}] 必须为对象（严禁传纯字符串），格式示例：'
+                        '{"statement_md": "开放问题精确表述", "verification_hint_md": "可选检验线索"}',
+                    )
                 stmt = str(item.get("statement_md") or "").strip()[:1500]
                 if len(stmt) < 12:
                     continue

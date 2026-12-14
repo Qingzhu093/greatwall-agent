@@ -320,7 +320,7 @@ def dispatch_control_call(
             }
 
         if method == "control_plane/stage_blind_sandbox":
-            return {"ok": True, "data": stage_blind_review_sandbox(conn, workspace_root=eff_ws, review_id=str(p["review_id"]))}
+            return {"ok": True, "data": stage_blind_review_sandbox(conn, workspace_root=eff_ws, review_id=str(p["review_id"]), reuse_if_ready=bool(p.get("reuse_if_ready", False)))}
 
         if method == "control_plane/stage_conference_sandbox":
             return {"ok": True, "data": stage_conference_sandbox(conn, workspace_root=eff_ws, conference_id=str(p["conference_id"]))}

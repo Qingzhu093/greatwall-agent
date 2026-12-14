@@ -18,3 +18,10 @@
    - [顶层系统架构白皮书 (`ARCHITECTURE.md`)](../../ARCHITECTURE.md) · [演进路线图 (`ROADMAP.md`)](../../ROADMAP.md) · [学术与工程参考文献全索引 (`REFERENCES.md`)](../../REFERENCES.md)
    - [源码模块单源地图 (`greatwall-v6up/MODULE_MAP.md`)](../../greatwall-v6up/MODULE_MAP.md) · [DSH 插件开发手册 (`docs/dsh_development_handbook.md`)](../dsh_development_handbook.md) · [DSH 会话轨迹与数据库联合排查指南 (`docs/dsh_session_and_trace_inspection_guide.md`)](../dsh_session_and_trace_inspection_guide.md)
    - *(历史演进档案，仅供参考)* [`docs/releases/`](../releases/) · [`v0.3.2` 历史归档手册](../archive/v0.3.2_manual/greatwall_v0_3_2_architecture_and_engineering_manual.md)
+
+
+## 如何跟踪一条研究结论
+
+从数据手册找到节点、观测与审稿编号。再读后勤卷，核对当时研究者能看到哪些材料，哪些文件随交班冻结。仪器卷说明哪些输出可作为正式实验凭据。图书馆卷解释稿件为什么进入某个书架，以及其他学派何时有机会读到它。遇到中断、超时、重复派发或工具缺失，再按设施卷核对宿主、会话和事务后任务。
+
+复核时可使用[三种宿主的专项测试方法](../reports/cups_method.md)。历史试验中的宿主名、版本和样本数只描述原实验。新部署需要重新观察授权、实际调用、回执和下一步使用情况。底层表结构沿用历史契约号，目录中的 v0_3 也保留为稳定链接。

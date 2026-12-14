@@ -225,6 +225,23 @@ def _verify_opencode(probe: dict[str, Any], *, include_models: bool) -> dict[str
         finally:
             if conn is not None:
                 conn.close()
+    # 声明的模型可供选择，配置文件本身不能证明已登录。
+    from .opencode_serve_driver import _load_user_custom_providers
+
+    seen = {m["id"] for m in recent_models}
+    configured = set()
+    for mapping in _load_user_custom_providers():
+        for pid, spec in mapping.items():
+            if not isinstance(spec, dict):
+                continue
+            configured.add(pid)
+            if include_models and isinstance(spec.get("models"), dict):
+                for mid in spec["models"]:
+                    name = f"{pid}/{mid}"
+                    if name not in seen:
+                        recent_models.append({"id": name, "source": "custom_opencode_config"})
+                        seen.add(name)
+    out["configured_providers"] = sorted(configured)
     out["providers"] = providers
     out["logged_in"] = bool(providers) or bool(probe.get("auth_present"))
     out["compliant_for_automation"] = bool(out["logged_in"])

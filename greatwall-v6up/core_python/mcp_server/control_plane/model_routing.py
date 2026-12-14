@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
 from ..db.enums import ALLOWED_MODEL_ROUTING_STRATEGIES
 from ..db_schema import ERR_INVALID_INPUT, ERR_NOT_FOUND, FailClosedError, rw_immediate_tx, utc_now_iso
@@ -56,10 +58,10 @@ def validate_model_routing_policy(raw: Any) -> dict[str, Any]:
         for idx, item in enumerate(raw_pool):
             if not isinstance(item, dict):
                 raise FailClosedError(ERR_INVALID_INPUT, f"model_pool[{idx}] 必须为对象")
-            prov = str(item.get("provider") or "").strip()
+            prov = str(item.get("provider") or item.get("harness") or "").strip()
             mod = str(item.get("model") or "").strip()
             if not prov or not mod:
-                raise FailClosedError(ERR_INVALID_INPUT, f"model_pool[{idx}] 缺少必填字段 provider 或 model")
+                raise FailClosedError(ERR_INVALID_INPUT, f"model_pool[{idx}] 缺少必填字段 provider/harness 或 model")
             mid = str(item.get("id") or f"{prov}/{mod}").strip()
             if mid in seen_ids:
                 raise FailClosedError(ERR_INVALID_INPUT, f"model_pool 存在重复模型标识 id={mid!r}")
@@ -200,14 +202,15 @@ def record_node_model_binding(
     eff_win = int(binding.get("effectiveContextWindow") or binding.get("effective_context_window") or 0)
     cur[role_k] = {
         "model_id": str(binding.get("modelId") or binding.get("model_id") or ""),
-        "provider": str(binding.get("provider") or ""),
+        "provider": str(binding.get("provider") or binding.get("harness") or ""),
         "model": str(binding.get("model") or ""),
         "effective_context_window": eff_win,
         "routing_reason": str(binding.get("routingReason") or binding.get("routing_reason") or ""),
         "recorded_at": utc_now_iso(),
     }
     with rw_immediate_tx(conn):
-        if eff_win > 0:
+        # 仅探索者绑定可刷新节点主时钟 effective_context_window，避免伴随/审稿官落库误改探索者上下文封顶
+        if eff_win > 0 and role_k == "explorer":
             conn.execute(
                 "UPDATE lineage_nodes SET assigned_model_json = ?, effective_context_window = ? WHERE node_id = ?",
                 (json.dumps(cur, ensure_ascii=False), eff_win, nid),
@@ -320,3 +323,449 @@ def get_model_routing_context(
         ctx["family_primary_models"] = fam_primary
 
     return ctx
+
+
+# ============================================================================
+# GreatWall 多模型异构路由纯引擎（1:1 忠实对齐 dsh_plugin/lib/host/model_routing.js）
+# 支持 6 大正交策略 + 5 重双向对称反同构 + 跨物理窗口安全时钟
+# ============================================================================
+
+_SUPPORTED_HARNESS_SET = frozenset({"antigravity", "opencode", "codex", "claude"})
+
+_CANONICAL_ROUTING_ROLE: dict[str, str] = {
+    "portfolio_advisor": "conference_chair",
+    "portfolio_adjudicator": "conference_chair",
+    "conference_advisor": "conference_chair",
+    "reviser": "explorer",
+    "conference_participant": "explorer",
+    "library_verifier_s1": "library_verifier",
+    "library_verifier_s2": "library_verifier",
+}
+
+
+def normalize_harness_and_model(raw_provider: str, raw_model: str, raw_harness: str = "") -> tuple[str, str]:
+    """将老 DSH provider/model 与 v0.5 harness/model 统一规范化为 `(harness, effective_model)`。"""
+    h_explicit = str(raw_harness or "").strip().lower()
+    prov = str(raw_provider or "").strip()
+    mod = str(raw_model or "").strip()
+    if h_explicit in _SUPPORTED_HARNESS_SET:
+        if h_explicit == "opencode" and prov and prov.lower() != "opencode" and mod and "/" not in mod:
+            return "opencode", f"{prov}/{mod}"
+        return h_explicit, mod
+    low_prov = prov.lower()
+    if low_prov in _SUPPORTED_HARNESS_SET:
+        return low_prov, mod
+    if prov and mod:
+        combined = mod if "/" in mod else f"{prov}/{mod}"
+        return "opencode", combined
+    return (low_prov or "opencode"), mod
+
+
+def model_identity_key(m: Any) -> str:
+    """规范化模型身份键（兼容 harness/provider 双键与 opencode provider/model 复合写法）。"""
+    if not isinstance(m, dict):
+        return ""
+    raw_h = str(m.get("harness") or "").strip()
+    raw_p = str(m.get("provider") or "").strip()
+    raw_m = str(m.get("model") or "").strip()
+    if not (raw_h or raw_p):
+        return ""
+    h, eff_m = normalize_harness_and_model(raw_p, raw_m, raw_h)
+    return f"{h.lower()}::{eff_m.lower()}"
+
+
+def _normalize_pool_entry(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_h = str(raw.get("harness") or "").strip()
+    raw_p = str(raw.get("provider") or raw_h or "").strip()
+    raw_m = str(raw.get("model") or "").strip()
+    if not raw_p:
+        return None
+    harness, eff_model = normalize_harness_and_model(raw_p, raw_m, raw_h)
+    mid = str(raw.get("id") or f"{raw_p}/{raw_m}" if raw_m else f"{harness}/default").strip()
+    try:
+        weight = float(raw.get("weight", 1.0) if raw.get("weight") is not None else 1.0)
+    except (TypeError, ValueError):
+        weight = 1.0
+    if weight < 0:
+        weight = 0.0
+    pw_raw = raw.get("physical_window") if raw.get("physical_window") is not None else raw.get("physicalWindow", 0)
+    try:
+        pw = max(0, int(round(float(pw_raw or 0))))
+    except (TypeError, ValueError):
+        pw = 0
+    tags_raw = raw.get("tags")
+    tags = [str(t).strip() for t in tags_raw if str(t).strip()] if isinstance(tags_raw, list) else []
+    effort = str(raw.get("reasoning_effort") or raw.get("reasoningEffort") or "").strip()
+    return {
+        "id": mid,
+        "provider": raw_p,
+        "harness": harness,
+        "model": eff_model,
+        "raw_model": raw_m,
+        "weight": weight,
+        "physical_window": pw,
+        "reasoning_effort": effort,
+        "tags": tags,
+        "enabled": raw.get("enabled", True) is not False,
+    }
+
+
+def load_default_model_routing_config() -> tuple[dict[str, Any], float]:
+    """从单一真源 `core_python/config.json` 读取默认 `model_routing` 配置与 `context_handoff_pct`。"""
+    cfg_path = Path(__file__).resolve().parent.parent.parent / "config.json"
+    try:
+        if cfg_path.is_file():
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                orch = raw.get("orchestration_and_eval") if isinstance(raw.get("orchestration_and_eval"), dict) else {}
+                clock = raw.get("session_context_clock") if isinstance(raw.get("session_context_clock"), dict) else {}
+                routing = orch.get("model_routing") if isinstance(orch.get("model_routing"), dict) else {}
+                handoff_pct = float(clock.get("context_handoff_pct") or 0.85)
+                return routing, handoff_pct
+    except Exception:
+        pass
+    return {}, 0.85
+
+
+def merge_routing_policies(config_policy: dict[str, Any] | None, db_policy: dict[str, Any] | None) -> dict[str, Any]:
+    """合并 `config.json` 默认策略与 DB（Parse 0 / `chief_operate` 热更新）策略；DB 非空配置优先覆盖。"""
+    cfg = config_policy if isinstance(config_policy, dict) else {}
+    db = db_policy if isinstance(db_policy, dict) else {}
+    has_db = bool(db)
+    if not has_db:
+        return {
+            "enabled": bool(cfg.get("enabled", False)),
+            "default_strategy": str(cfg.get("default_strategy") or "FIXED_BY_ROLE").strip().upper(),
+            "model_pool": list(cfg["model_pool"]) if isinstance(cfg.get("model_pool"), list) else [],
+            "role_policies": dict(cfg["role_policies"]) if isinstance(cfg.get("role_policies"), dict) else {},
+            "window_safety": dict(cfg["window_safety"]) if isinstance(cfg.get("window_safety"), dict) else {},
+            "seed": cfg.get("seed"),
+        }
+    cfg_roles = cfg.get("role_policies") if isinstance(cfg.get("role_policies"), dict) else {}
+    db_roles = db.get("role_policies") if isinstance(db.get("role_policies"), dict) else {}
+    cfg_ws = cfg.get("window_safety") if isinstance(cfg.get("window_safety"), dict) else {}
+    db_ws = db.get("window_safety") if isinstance(db.get("window_safety"), dict) else {}
+    db_pool = db.get("model_pool") if isinstance(db.get("model_pool"), list) and db.get("model_pool") else None
+    cfg_pool = cfg.get("model_pool") if isinstance(cfg.get("model_pool"), list) else []
+    return {
+        "enabled": bool(db["enabled"]) if "enabled" in db and db["enabled"] is not None else True,
+        "default_strategy": str(db.get("default_strategy") or cfg.get("default_strategy") or "FIXED_BY_ROLE").strip().upper(),
+        "model_pool": list(db_pool) if db_pool is not None else list(cfg_pool),
+        "role_policies": {**cfg_roles, **db_roles},
+        "window_safety": {**cfg_ws, **db_ws},
+        "seed": db.get("seed") if db.get("seed") is not None else cfg.get("seed"),
+    }
+
+
+def compute_safe_window_clock(
+    *,
+    model_physical_window: int = 0,
+    default_cap_tokens: int = 360_000,
+    cfg_handoff_pct: float = 0.85,
+    min_handoff_reserve_tokens: int = 16_000,
+) -> dict[str, Any]:
+    """为跨物理窗口模型（128k / 200k / 256k / 360k / 1M）计算单会话安全有效窗口与交班水位。"""
+    cap = max(32_000, int(default_cap_tokens or 360_000))
+    phys = int(model_physical_window or 0)
+    eff_win = min(cap, phys) if phys > 0 else cap
+    reserve = max(4_000, int(min_handoff_reserve_tokens or 16_000))
+    max_safe_pct = max(0.55, min(0.95, 1.0 - float(reserve) / float(max(eff_win, reserve * 2))))
+    base_handoff = float(cfg_handoff_pct) if (0.0 < float(cfg_handoff_pct or 0.0) < 1.0) else 0.85
+    safe_pct = round(min(base_handoff, max_safe_pct), 4)
+    return {
+        "effective_context_window": eff_win,
+        "safe_handoff_pct": safe_pct,
+    }
+
+
+def collect_avoid_identity_keys(
+    *,
+    role: str,
+    conditions: dict[str, Any] | None,
+    routing_context: dict[str, Any] | None,
+    policy: dict[str, Any] | None = None,
+) -> set[str]:
+    """构建 5 重双向对称反同构避让集合（完全对齐 `dsh_plugin/lib/host/model_routing.js:collectAvoidKeys`）。"""
+    avoid: set[str] = set()
+    cond = conditions if isinstance(conditions, dict) else {}
+    ctx = routing_context if isinstance(routing_context, dict) else {}
+    role_policies = (policy.get("role_policies") if isinstance(policy, dict) else None) or {}
+    comp_cond = (role_policies.get("lineage_companion") or {}).get("conditions") or {}
+    exp_cond = (role_policies.get("explorer") or {}).get("conditions") or {}
+
+    canonical = _CANONICAL_ROUTING_ROLE.get(role, role)
+    pair_anti_homophily = bool(
+        cond.get("anti_homophily_with_explorer")
+        or cond.get("anti_homophily_with_companion")
+        or cond.get("anti_homophily_with_pair")
+        or comp_cond.get("anti_homophily_with_explorer")
+        or comp_cond.get("anti_homophily_with_pair")
+        or exp_cond.get("anti_homophily_with_companion")
+        or exp_cond.get("anti_homophily_with_pair")
+    )
+
+    # 1. 结对反同构（双向对称：伴随避探索者，探索者亦避先于自己 PRE_SPAWN 出生的伴随）
+    if pair_anti_homophily and canonical == "lineage_companion":
+        k = model_identity_key(ctx.get("node_explorer_model") or ctx.get("nodeExplorerModel"))
+        if k:
+            avoid.add(k)
+    if pair_anti_homophily and canonical == "explorer" and role != "conference_participant":
+        k = model_identity_key(ctx.get("node_companion_model") or ctx.get("nodeCompanionModel"))
+        if k:
+            avoid.add(k)
+    # 2. 异模交叉盲审：审稿官避开作者节点所用模型
+    if cond.get("avoid_author_model") and canonical == "library_verifier":
+        k = model_identity_key(ctx.get("review_author_model") or ctx.get("reviewAuthorModel"))
+        if k:
+            avoid.add(k)
+    # 3. 跨代换脑子：子代探索者避开父代探索者所用模型
+    if cond.get("avoid_parent_model") and canonical == "explorer" and role != "conference_participant":
+        k = model_identity_key(ctx.get("parent_explorer_model") or ctx.get("parentExplorerModel"))
+        if k:
+            avoid.add(k)
+    # 4. 同树并发异构：避开当前同树在跑兄弟的模型
+    if cond.get("avoid_active_family_siblings") and canonical == "explorer" and role != "conference_participant":
+        sibs = ctx.get("active_sibling_models") or ctx.get("activeSiblingModels") or []
+        if isinstance(sibs, list):
+            for sm in sibs:
+                k = model_identity_key(sm)
+                if k:
+                    avoid.add(k)
+    # 5. 学派级异质性：避开本题其他学派树的主底模
+    if cond.get("avoid_other_families_primary"):
+        own_fam = str(ctx.get("family_id") or ctx.get("familyId") or "").strip()
+        fam_map = ctx.get("family_primary_models") or ctx.get("familyPrimaryModels") or {}
+        if isinstance(fam_map, dict):
+            for fid, fm in fam_map.items():
+                if own_fam and str(fid) == own_fam:
+                    continue
+                k = model_identity_key(fm)
+                if k:
+                    avoid.add(k)
+    return avoid
+
+
+def _deterministic_unit_float(seed_text: str) -> float:
+    digest = hashlib.sha256(seed_text.encode("utf-8")).digest()
+    return float(int.from_bytes(digest[:8], "big")) / float(1 << 64)
+
+
+def _pick_weighted_entry(
+    candidates: list[dict[str, Any]],
+    weights_map: dict[str, Any] | None,
+    rng_fn: Callable[[], float],
+) -> dict[str, Any] | None:
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    weights: list[float] = []
+    for c in candidates:
+        if isinstance(weights_map, dict) and c["id"] in weights_map:
+            try:
+                w = float(weights_map[c["id"]])
+            except (TypeError, ValueError):
+                w = 0.0
+        else:
+            w = float(c.get("weight", 1.0))
+        weights.append(w if w > 0 else 0.0)
+    total = sum(weights)
+    if total <= 0:
+        idx = min(len(candidates) - 1, max(0, int(rng_fn() * len(candidates))))
+        return candidates[idx]
+    r = rng_fn() * total
+    for c, w in zip(candidates, weights):
+        r -= w
+        if r <= 0:
+            return c
+    return candidates[-1]
+
+
+def resolve_session_model_route(
+    *,
+    role: str,
+    policy: dict[str, Any] | None,
+    routing_context: dict[str, Any] | None = None,
+    usage_counts_by_model_id: dict[str, int] | None = None,
+    extra_avoid_keys: set[str] | None = None,
+    healthy_filter: Callable[[dict[str, Any]], bool] | None = None,
+    runtime_default_window: int = 360_000,
+    cfg_handoff_pct: float = 0.85,
+    seed_key: str = "",
+    rng: Callable[[], float] | None = None,
+) -> dict[str, Any] | None:
+    """核心 6 策略 × 5 重对称反同构 × 跨物理窗口模型路由纯决策器（零副作用、100% 确定性可测）。"""
+    if not isinstance(policy, dict) or not policy.get("enabled"):
+        return None
+
+    raw_pool = policy.get("model_pool")
+    if not isinstance(raw_pool, list):
+        return None
+    available_pool = [e for e in (_normalize_pool_entry(x) for x in raw_pool) if e and e["enabled"]]
+    if not available_pool:
+        return None
+
+    role_policies = policy.get("role_policies") if isinstance(policy.get("role_policies"), dict) else {}
+    canonical = _CANONICAL_ROUTING_ROLE.get(role, role)
+    role_cfg = role_policies.get(role) or role_policies.get(canonical) or {}
+    if not isinstance(role_cfg, dict):
+        role_cfg = {}
+    strategy = str(role_cfg.get("strategy") or policy.get("default_strategy") or "FIXED_BY_ROLE").strip().upper()
+    by_id = {m["id"]: m for m in available_pool}
+
+    # 1. 按 role_cfg.pool_ids 与 required_tags 筛选角色候选子池（空集时优雅回落，绝不死锁）
+    candidates = list(available_pool)
+    pool_ids = role_cfg.get("pool_ids")
+    if isinstance(pool_ids, list) and pool_ids:
+        id_set = {str(x).strip() for x in pool_ids if str(x).strip()}
+        filtered = [m for m in available_pool if m["id"] in id_set]
+        if filtered:
+            candidates = filtered
+    req_tags = role_cfg.get("required_tags")
+    if isinstance(req_tags, list) and req_tags:
+        req_set = [str(t).strip() for t in req_tags if str(t).strip()]
+        filtered = [m for m in candidates if all(t in m["tags"] for t in req_set)]
+        if filtered:
+            candidates = filtered
+
+    # 优先过滤出当前未处于冷却期的健康模型（全冷却时优雅回落全池）
+    if callable(healthy_filter):
+        healthy = [m for m in candidates if healthy_filter(m)]
+        if healthy:
+            candidates = healthy
+
+    ctx = routing_context if isinstance(routing_context, dict) else {}
+    eff_seed = f"{policy.get('seed') or ''}:{role}:{seed_key or ctx.get('node_id') or ''}"
+    _rng_counter = [0]
+
+    def _default_rng() -> float:
+        _rng_counter[0] += 1
+        return _deterministic_unit_float(f"{eff_seed}#{_rng_counter[0]}")
+
+    rand_fn = rng if callable(rng) else _default_rng
+
+    avoid_keys = collect_avoid_identity_keys(
+        role=role,
+        conditions=role_cfg.get("conditions"),
+        routing_context=ctx,
+        policy=policy,
+    )
+    if extra_avoid_keys:
+        avoid_keys.update(extra_avoid_keys)
+
+    picked: dict[str, Any] | None = None
+    routing_reason = f"strategy:{strategy}"
+    weights_map = role_cfg.get("weights") if isinstance(role_cfg.get("weights"), dict) else None
+
+    if strategy in ("FIXED", "FIXED_BY_ROLE"):
+        mid = str(role_cfg.get("model_id") or "").strip()
+        if mid and mid in by_id:
+            picked = by_id[mid]
+            routing_reason = f"fixed:model_id={picked['id']}"
+        elif role_cfg.get("provider") or role_cfg.get("harness"):
+            target_key = model_identity_key(role_cfg)
+            picked = next((m for m in available_pool if model_identity_key(m) == target_key), None) or _normalize_pool_entry(role_cfg)
+            if picked:
+                routing_reason = f"fixed:provider_model={picked['harness']}/{picked['model']}"
+        else:
+            return None
+
+    elif strategy == "UNIFORM_RANDOM":
+        preferred = [m for m in candidates if model_identity_key(m) not in avoid_keys] if avoid_keys else candidates
+        eff_set = preferred if preferred else candidates
+        idx = min(len(eff_set) - 1, max(0, int(rand_fn() * len(eff_set))))
+        picked = eff_set[idx]
+        routing_reason = (
+            f"uniform_random+hetero(avoided={len(avoid_keys)},pool={len(eff_set)}/{len(candidates)})"
+            if (preferred and avoid_keys)
+            else f"uniform_random(pool={len(candidates)})"
+        )
+
+    elif strategy == "WEIGHTED_RANDOM":
+        preferred = [m for m in candidates if model_identity_key(m) not in avoid_keys] if avoid_keys else candidates
+        eff_set = preferred if preferred else candidates
+        picked = _pick_weighted_entry(eff_set, weights_map, rand_fn)
+        routing_reason = (
+            f"weighted_random+hetero(pool={len(eff_set)}/{len(candidates)})"
+            if (preferred and avoid_keys)
+            else f"weighted_random(pool={len(candidates)})"
+        )
+
+    elif strategy == "CONDITIONAL_HETEROGENEOUS":
+        preferred = [m for m in candidates if model_identity_key(m) not in avoid_keys] if avoid_keys else candidates
+        eff_set = preferred if preferred else candidates
+        picked = _pick_weighted_entry(eff_set, weights_map, rand_fn)
+        routing_reason = (
+            f"conditional_hetero(avoided={len(avoid_keys)},pool={len(eff_set)})"
+            if (preferred and avoid_keys)
+            else f"conditional_hetero_fallback(pool={len(candidates)})"
+        )
+
+    elif strategy == "PER_FAMILY_STICKY":
+        fam_id = str(ctx.get("family_id") or ctx.get("familyId") or "").strip()
+        fam_map = ctx.get("family_primary_models") or ctx.get("familyPrimaryModels") or {}
+        existing = fam_map.get(fam_id) if (fam_id and isinstance(fam_map, dict)) else None
+        if existing:
+            ex_key = model_identity_key(existing)
+            matched = next((m for m in candidates if model_identity_key(m) == ex_key), None)
+            if matched:
+                picked = matched
+                routing_reason = f"per_family_sticky:reuse({fam_id})"
+        if picked is None:
+            used_other = {
+                model_identity_key(fm)
+                for fid, fm in (fam_map.items() if isinstance(fam_map, dict) else [])
+                if (not fam_id or str(fid) != fam_id) and model_identity_key(fm)
+            }
+            used_other.update(avoid_keys)
+            unused = [m for m in candidates if model_identity_key(m) not in used_other]
+            eff_set = unused if unused else candidates
+            picked = _pick_weighted_entry(eff_set, weights_map, rand_fn)
+            routing_reason = (
+                f"per_family_sticky:new_distinct({fam_id or 'global'})"
+                if unused
+                else f"per_family_sticky:balanced({fam_id or 'global'})"
+            )
+
+    elif strategy == "ROUND_ROBIN":
+        counts = usage_counts_by_model_id if isinstance(usage_counts_by_model_id, dict) else {}
+        preferred = [m for m in candidates if model_identity_key(m) not in avoid_keys] if avoid_keys else candidates
+        eff_set = preferred if preferred else candidates
+        min_cnt = min(int(counts.get(c["id"], 0) or 0) for c in eff_set)
+        tied = [c for c in eff_set if int(counts.get(c["id"], 0) or 0) == min_cnt]
+        idx = min(len(tied) - 1, max(0, int(rand_fn() * len(tied))))
+        picked = tied[idx]
+        routing_reason = f"round_robin(min_count={min_cnt},avoided={len(avoid_keys)})"
+
+    if not picked:
+        return None
+
+    ws = policy.get("window_safety") if isinstance(policy.get("window_safety"), dict) else {}
+    policy_cap = int(ws.get("default_cap_tokens") or 0)
+    runtime_cap = int(runtime_default_window or 0)
+    if policy_cap > 0 and runtime_cap > 0:
+        eff_cap = min(policy_cap, runtime_cap)
+    else:
+        eff_cap = runtime_cap or policy_cap or 360_000
+    clock = compute_safe_window_clock(
+        model_physical_window=int(picked.get("physical_window") or 0),
+        default_cap_tokens=eff_cap,
+        cfg_handoff_pct=cfg_handoff_pct,
+        min_handoff_reserve_tokens=int(ws.get("min_handoff_reserve_tokens") or 16_000),
+    )
+
+    return {
+        "model_id": picked["id"],
+        "provider": picked["provider"],
+        "harness": picked["harness"],
+        "model": picked["model"],
+        "reasoning_effort": str(role_cfg.get("reasoning_effort") or picked.get("reasoning_effort") or "").strip(),
+        "physical_window": int(picked.get("physical_window") or 0),
+        "effective_context_window": clock["effective_context_window"],
+        "safe_handoff_pct": clock["safe_handoff_pct"],
+        "tags": tuple(picked.get("tags") or ()),
+        "strategy": strategy,
+        "routing_reason": routing_reason,
+    }

@@ -288,7 +288,7 @@ function checkAgentTemplates() {
     const fp = path.join(CORE_PYTHON_ROOT, 'agents', `${role}.md`)
     if (!fs.existsSync(fp)) missing.push(`agents/${role}.md`)
   }
-  for (const pName of ['companion_pre_spawn.md', 'companion_reflect_37.md', 'companion_handoff.md', 'companion_conference.md']) {
+  for (const pName of ['companion_pre_spawn.md', 'companion_reflect_37.md', 'companion_handoff.md']) {
     const fp = path.join(CORE_PYTHON_ROOT, 'prompts', pName)
     if (!fs.existsSync(fp)) missing.push(`prompts/${pName}`)
   }

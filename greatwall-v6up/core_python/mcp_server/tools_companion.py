@@ -5,7 +5,7 @@ v0.4 纯净净室要点：
 - `save_spawn_guidance` 只写 `spawn_guidance_md` + `active_claim_md`（置顶公理已于 v0.4.3-alpha.5 彻底移除，旧入参静默兼容）；
 - PRE_SPAWN 返回本树多叉演化树图、父节点微仓库 About/Topics/README 与未消费审稿反馈；
 - REFLECT_37 从 `meta_reflection_categories.yaml` 随机抽 2 道不同维度外部专家镜头；
-- HANDOFF_SEAL 返回探索者亲笔总结与正式观测；CONFERENCE_PARTICIPANT 返回参会微仓库三卡。
+- HANDOFF_SEAL 返回探索者亲笔总结与正式观测；CRASH_RECOVERY 用于异常中断抢救封存（老版伴随参会已物理退役）。
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from .control_plane.effects_outbox import enqueue_runtime_effect
 from .control_plane.lineage_repo_view import fetch_ancestor_revision_hints, render_family_tree_markdown
 from .control_plane.workspace_sync import summarize_worktree_inventory
 from .tools_companion_context_helpers import (
-    build_companion_conference_payload as _conference_payload,
     unconsumed_review_feedback as _unconsumed_review_feedback,
 )
 from .db.enums import ALLOWED_HOLIDAY_OUTCOMES, ALLOWED_TREE_NEXT_ACTIONS  # noqa: F401
@@ -129,7 +128,7 @@ def tool_get_companion_context(
     node_id: str,
     mode: str,
 ) -> dict[str, Any]:
-    """按阶段严格隔离返回伴随上下文：PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL / CRASH_RECOVERY / CONFERENCE_PARTICIPANT。"""
+    """按阶段严格隔离返回伴随上下文：PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL / CRASH_RECOVERY。"""
     enforce_role_tool_permission(conn, caller_role, "get_companion_context", session_id=session_id, node_id=node_id)
     mode_u = str(mode or "").strip().upper()
     if mode_u not in ALLOWED_COMPANION_MODES:
@@ -143,79 +142,6 @@ def tool_get_companion_context(
 
     qid = str(node["question_id"])
     fid = str(node["family_id"] or "")
-
-    if mode_u == "CONFERENCE_PARTICIPANT":
-        if not str(node["briefing_sealed_at"] or "").strip():
-            raise FailClosedError(ERR_LOCKED, f"节点 {node_id!r} 尚未完成封存，禁止进入研讨会参会态")
-        node_dead_ends = [
-            {
-                "category": str(r["category"]),
-                "scope_condition_md": str(r["scope_condition_md"] or "")[:240],
-                "failure_mechanism_md": str(r["failure_mechanism_md"] or "")[:240],
-            }
-            for r in conn.execute(
-                "SELECT category, scope_condition_md, failure_mechanism_md FROM lineage_dead_ends WHERE node_id = ? ORDER BY created_at DESC LIMIT 8",
-                (node_id,),
-            ).fetchall()
-        ]
-        node_leads = [
-            {
-                "lead_id": str(r["lead_id"]),
-                "lead_kind": str(r["lead_kind"]),
-                "priority": int(r["priority"] or 0),
-                "status": str(r["status"]),
-                "goal_md": str(r["goal_md"] or "")[:300],
-            }
-            for r in conn.execute(
-                "SELECT lead_id, lead_kind, priority, status, goal_md FROM tree_frontier_leads WHERE source_node_id = ? ORDER BY priority DESC LIMIT 5",
-                (node_id,),
-            ).fetchall()
-        ]
-        reflections_brief = [
-            {
-                "verdict_3state": r.get("verdict_3state"),
-                "diagnosis_summary_md": str(r.get("diagnosis_summary_md") or "")[:360],
-            }
-            for r in _loads_list(node["reflections_json"])[-2:]
-            if isinstance(r, dict)
-        ]
-        try:
-            holiday_bet_obj = json.loads(node["holiday_bet_json"] or "{}")
-        except Exception:
-            holiday_bet_obj = {}
-        constitution = load_subproblem_constitution(conn, qid)
-        return build_tool_receipt(
-            conn=conn,
-            tool_name="get_companion_context",
-            question_id=qid,
-            node_id=node_id,
-            next_step_guidance=(
-                "你当前处于双大区研讨会参会态（TIER_CONF，只读工作区，全院跨树只读）："
-                "可随时调用 pull_lineage(mode='tree'|'readme'|'checkout') 或 get_library_entry 落盘只读副本并用原生 read/glob/grep 核真，"
-                "按 section 调用 read_conference_posts 精读他人帖文，再调用 submit_conference_statement 发言。"
-            ),
-            data={
-                "mode": "CONFERENCE_PARTICIPANT",
-                "node_id": node_id,
-                "branch_id": branch_id,
-                "family_id": fid,
-                "question_id": qid,
-                "question_goal_md": constitution["question_goal_md"],
-                "latest_ruling_summary_md": constitution["latest_ruling_summary_md"],
-                "branch_kind": str(node["branch_kind"] or "PURE"),
-                "is_human_reserve": bool(int(node["is_human_reserve"] or 0)) if "is_human_reserve" in node.keys() else False,
-                "about_md": str(node["about_md"] or ""),
-                "topics": _loads_list(node["topics_json"]),
-                "headline_summary": str(node["headline_summary"] or ""),
-                "readme_md": str(node["readme_md"] or "")[:3000],
-                "tree_verified": bool(int(node["tree_verified"] or 0)),
-                "holiday_bet": holiday_bet_obj if isinstance(holiday_bet_obj, dict) else {},
-                "reflections_brief": reflections_brief,
-                "node_dead_ends": node_dead_ends,
-                "proposed_frontier_leads": node_leads,
-                "active_conference": _conference_payload(conn, qid, viewer_node_id=node_id),
-            },
-        )
 
     parent_node = (
         conn.execute("SELECT * FROM lineage_nodes WHERE node_id = ?", (node["parent_node_id"],)).fetchone()

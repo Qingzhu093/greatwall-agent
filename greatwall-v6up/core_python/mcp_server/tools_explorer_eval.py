@@ -85,7 +85,11 @@ def tool_submit_holiday_bet(
         )
     return build_tool_receipt(
         conn=conn, tool_name="submit_holiday_bet", question_id=node["question_id"], node_id=node_id,
-        next_step_guidance="反思假设已落库，即将恢复写码与评测。请优先将洞见融入原主线收官或运行轻量探针；若本代剩余窗口不足以完整实测，可在 85% 清醒交班（HANDOFF_SEAL）时如实标记 UNTESTED 留给下一代深挖。",
+        next_step_guidance=(
+            "反思假设已落库。注意：当前仍处于 62% 只读夜科学回合，写文件与终端权限将在你结束本回合后自动恢复；"
+            "请立即简短收束并结束本回合，切勿在当前只读回合继续写码或调终端。"
+            "待系统恢复写权限并开启复工回合后，再优先将洞见融入原主线收官或运行轻量探针；若本代剩余窗口不足以完整实测，可在 85% 清醒交班（HANDOFF_SEAL）时如实标记 UNTESTED 留给下一代深挖。"
+        ),
         data={"node_id": node_id, "holiday_completed": True},
     )
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .hardening import atomic_write_text_retry
-from .session_interface import PersistedSessionRef
+from .contracts import PersistedSessionRef
 
 
 class RuntimeSessionStore:
@@ -97,8 +97,14 @@ class RuntimeSessionStore:
                 return None
             return PersistedSessionRef.from_dict(rec)
 
-    def find_latest_for_node(self, node_id: str, *, role: str = "explorer") -> PersistedSessionRef | None:
-        """按 node_id 与 role 反查最新持久化会话引用（海报会 Fork 首选入口）。"""
+    def find_latest_for_node(
+        self,
+        node_id: str,
+        *,
+        role: str = "explorer",
+        exclude_conference_forks: bool = True,
+    ) -> PersistedSessionRef | None:
+        """按 node_id 与 role 反查最新持久化会话引用（海报会 Fork 首选入口，默认排除会议临时分叉会话）。"""
         want_node = str(node_id or "").strip()
         want_role = str(role or "").strip()
         if not want_node:
@@ -111,6 +117,11 @@ class RuntimeSessionStore:
                     continue
                 if str(rec.get("node_id") or "").strip() != want_node:
                     continue
+                if exclude_conference_forks:
+                    lsid = str(rec.get("logical_sid") or "").strip()
+                    extra = rec.get("extra") if isinstance(rec.get("extra"), dict) else {}
+                    if lsid.startswith("conf_") or bool(extra.get("conference_id")) or str(extra.get("logical_role") or "") == "conference_participant":
+                        continue
                 if want_role and str(rec.get("role") or "").strip() != want_role:
                     continue
                 matched.append((int(rec.get("updated_at") or 0), rec))

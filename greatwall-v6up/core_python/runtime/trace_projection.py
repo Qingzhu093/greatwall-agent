@@ -398,13 +398,31 @@ class FactLogEdgeRecorder:
             cand_p = name[5:].strip()
             if cand_p:
                 paths.append(cand_p)
+        # 过滤 Antigravity 内部溢流输出与懒加载 MCP Schema 缓存文件，防止噪声边污染 epistemic_edges
+        if paths and all(
+            any(seg in p.replace("\\", "/").lower() for seg in ("/.system_generated/", "/antigravity-acp/mcp/", "/antigravity-acp/brain/"))
+            for p in paths
+        ):
+            return False
         if nl in _FACT_READ_TOOLS:
             edge_type = "READ"
         elif nl in _FACT_WEB_TOOLS:
             edge_type = "RETRIEVED"
         else:
             edge_type = "USED_TOOL"
-        target_id = f"file:{paths[0][:180]}" if paths else f"native:{name[:120]}"
+        if paths:
+            target_id = f"file:{paths[0][:180]}"
+        else:
+            # 将长命令行（如 pwsh.exe -Command ... / python scripts/...）归一为短工具标签，防止整条命令污染图谱
+            if "pwsh" in nl or "powershell" in nl:
+                norm_native = "pwsh"
+            elif nl.startswith("python ") or nl.startswith("python.exe "):
+                norm_native = "python"
+            elif nl.startswith("git "):
+                norm_native = "git"
+            else:
+                norm_native = name[:60]
+            target_id = f"native:{norm_native}"
         try:
             self._control_fn(
                 "control_plane/fact_edge",

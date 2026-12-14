@@ -408,7 +408,24 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
                     "bet_node_id": {"type": "string", "description": "RESOLVE_HOLIDAY_BETS 兼容别名（推荐直接填 node_id）。"},
                     "resolution": {"type": "string", "enum": ["PROMOTE_TO_LEAD", "DISMISSED"], "description": "RESOLVE_HOLIDAY_BETS 裁决结论（PROMOTE_TO_LEAD | DISMISSED）。"},
                     "outcome": {"type": "string", "enum": ["PROMOTE_TO_LEAD", "DISMISSED"], "description": "RESOLVE_HOLIDAY_BETS 兼容别名（推荐填 resolution）。"},
-                    "items": {"type": "array", "items": {"type": "object"}, "description": "RESOLVE_HOLIDAY_BETS 可选批量裁决数组。"},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "node_id": {"type": "string"},
+                                "bet_node_id": {"type": "string"},
+                                "resolution": {"type": "string", "enum": ["PROMOTE_TO_LEAD", "DISMISSED"]},
+                                "outcome": {"type": "string", "enum": ["PROMOTE_TO_LEAD", "DISMISSED"]},
+                                "target_family_id": {"type": "string"},
+                                "priority": {"type": "integer", "minimum": 1, "maximum": 100},
+                                "goal_md": {"type": "string"},
+                                "reason": {"type": "string"},
+                            },
+                            "additionalProperties": True,
+                        },
+                        "description": "RESOLVE_HOLIDAY_BETS 可选批量裁决数组。",
+                    },
                     "gap_id": {"type": "string", "description": "MANAGE_LEMMA_GAP(PROMOTE/DEMOTE/CANCEL) 目标单条悬赏 ID（如 gap_005）。"},
                     "gap_ids": {
                         "type": "array",
@@ -426,7 +443,11 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
                     "description": {"type": "string"},
                     "probe_requirement_md": {"type": "string"},
                     "instrument_id": {"type": "string"},
-                    "target_node_ids": {"type": "array", "items": {"type": "string"}, "description": "DISCRIMINATOR 关联的节点 ID 列表。"},
+                    "target_node_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "DISCRIMINATOR 关联的节点 ID 列表（仅填写含已封存代码或可测产物的节点；若目标节点均为纯理论节点无产物，请改开 PAIN_POINT 通用分析仪器工单）。",
+                    },
                     "mode": {"type": "string", "enum": sorted(ALLOWED_CONVERGENCE_MODES)},
                     "convergence_mode": {"type": "string"},
                     "composite_entry_ids": {"type": "array", "items": {"type": "string"}},
@@ -447,6 +468,30 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "ticket_id": {"description": "可选：传入具体工单编号（如 tkt_xxx）直查该工单完整无截断描述与关联冻结快照路径；留空返回轻索引列表。"},
     },
     "upgrade_instrument_with_calibration": {
+        "artifact_schema": {
+            "enum": [
+                "python_run",
+                "raw_file",
+                "raw_artifact",
+                "json",
+                "text",
+                "markdown",
+                "lean",
+                "lean4",
+                "counterexample_json",
+                None,
+            ],
+            "description": "可选更新被测候选产物协议（python_run 为含 run(public_input) 的 Python 模块；raw_file/json/lean 等直传原始文件路径给 evaluate）。",
+        },
+        "default_spec": {
+            "properties": {
+                "public_input": {"type": "object", "additionalProperties": True},
+                "interface_hint": {"type": "string"},
+                "timeout_sec": {"type": "number"},
+            },
+            "additionalProperties": True,
+            "description": "可选更新默认评估配置（public_input / interface_hint / timeout_sec）。",
+        },
         "resolved_ticket_ids": {"description": "本次升版明确修复的 OPEN 工单编号（STAGE2_EVOLVE 下仅对健康 BENCHMARK_GATE 官方基准尺升版须绑真实故障或漏洞工单）。"},
         "upgrade_summary_md": {"description": "修复与校准回归说明。"},
     },
@@ -510,7 +555,20 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "updates_baseline": {"description": "是否显著刷新当前子题最佳基准或主定理界。"},
         "record_refuted_scope_to_l2": {"description": "VERIFIED_NARROWED 时，若越界失灵区间属跨学派易踩反例，设为 true 同步沉淀 1 条 [L2]。"},
         "edge_type_overrides": {
+            "additionalProperties": {"type": "string", "enum": sorted(ALLOWED_CLAIMED_EDGE_TYPES)},
             "description": f"按引用 ID 升级承重前提边类型，合法值 {sorted(ALLOWED_CLAIMED_EDGE_TYPES)}。",
+        },
+        "exploit_ticket_payload": {
+            "properties": {
+                "instrument_id": {"type": "string", "description": "存在评测漏洞的目标仪器 ID。"},
+                "description": {"type": "string", "description": "评测漏洞机制与复现说明。"},
+                "exploit_type": {"type": "string"},
+                "repro_steps": {"type": "string"},
+                "evidence": {"type": "string"},
+                "fix_suggestion": {"type": "string"},
+            },
+            "additionalProperties": True,
+            "description": "发现评测漏洞时同事务签发给科研仪器科的 EXPLOIT 工单负载。",
         },
     },
     "register_question_instrument": {
@@ -519,6 +577,29 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "adapter_type": {"enum": sorted(ALLOWED_ADAPTER_TYPES), "description": "执行载体类型（默认 python_eval）。"},
         "source_origin": {"enum": sorted(ALLOWED_SOURCE_ORIGINS), "description": "工具来源归属（默认 WORKS_BUILT）。"},
         "authority_level": {"enum": sorted(ALLOWED_AUTHORITY_LEVELS), "description": "验收权威层级（默认 RESEARCH_TOOL；仅 Parse 0 显式指定官方尺时为 BENCHMARK_GATE）。"},
+        "artifact_schema": {
+            "enum": [
+                "python_run",
+                "raw_file",
+                "raw_artifact",
+                "json",
+                "text",
+                "markdown",
+                "lean",
+                "lean4",
+                "counterexample_json",
+            ],
+            "description": "被测候选产物协议（python_run 为含 run(public_input) 的 Python 模块；raw_file/json/lean 等直传原始文件路径给 evaluate）。",
+        },
+        "default_spec": {
+            "properties": {
+                "public_input": {"type": "object", "additionalProperties": True},
+                "interface_hint": {"type": "string"},
+                "timeout_sec": {"type": "number"},
+            },
+            "additionalProperties": True,
+            "description": "仪器默认评估配置对象（public_input / interface_hint / timeout_sec）。",
+        },
     },
     "resolve_works_ticket": {
         "resolution": {"enum": sorted(ALLOWED_TICKET_RESOLUTIONS)},

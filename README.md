@@ -3,7 +3,7 @@
 [English](./README_EN.md) | **简体中文**
 
 > **面向长周期、多学派并发自主科学发现的开源多智能体实验基座**  
-> **当前版本**：`v0.5.0-alpha.1`（宿主无关 Python 单写者内核 · 8 类物理隔离标准角色 × 42 个内核窄 MCP 工具 · 双模运行底座：DSH Cordis 插件 × 零 DSH 依赖纯 Python 无头编排守护进程 `core_python/daemon/`、Per-Session 动态 HTTP/SSE MCP 网关与高保真四家原生协议驱动栈 · Phase 0 极简开放科学工具生态与内置 SymPy MCP · 双拍认知节律与 24 题夜科学 · 颠倒双盲审 · 双场无主席海报学术会 × 双纪要 × 三席独立旁观算力制衡局 · 类 GitHub 节点微仓库；持续演进的开放实验基座，非开箱即用的生产工具）  
+> **当前版本**：`v0.5.0-alpha.2`（宿主无关 Python 单写者内核 · 8 类物理隔离标准角色 × 42 个内核窄 MCP 工具 · 双模运行底座：DSH Cordis 插件 × 零 DSH 依赖纯 Python 无头编排守护进程 `core_python/daemon/`、Per-Session 动态 HTTP/SSE MCP 网关与高保真四家原生协议驱动栈 · Phase 0 极简开放科学工具生态与内置 SymPy MCP · 双拍认知节律与 24 题夜科学 · 颠倒双盲审 · 双场无主席海报学术会 × 双纪要 × 三席独立旁观算力制衡局 · 类 GitHub 节点微仓库；持续演进的开放实验基座，非开箱即用的生产工具）<br>
 > **开源协议**：[Apache License 2.0](./LICENSE) + [DCO 1.1](./CONTRIBUTING.md#三许可证与-dcodeveloper-certificate-of-origin签署要求) ｜ **运行底座**：独立纯 Python 无头守护进程（`core_python/daemon/` 驱动 Antigravity G3 / OpenCode V2 / Codex / Claude）或 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `>= 0.2.2-rc.3` × Python `3.11+` × [MCP](https://modelcontextprotocol.io) / [ACP](https://agentclientprotocol.com)
 
 ---
@@ -103,6 +103,13 @@ git clone https://github.com/Qingzhu093/greatwall-agent.git
 
 ### 3. 本地一键全栈验证与多 Harness 体检
 
+第一次运行建议把研究工作区和 GREATWALL_DATA_DIR 放在平台源码仓库之外。公开输入目录只放准备向研究员和审稿人公开的材料。会话引用、运行日志和私人配置应单独存放。网关按角色筛选工具，原生宿主仍有各自的文件访问规则。直接运行个人 CLI 与经长城建会的环境可能不同。
+
+立项后可在下方 start 命令末尾加 `--pool "opencode:opencode-go/deepseek-v4.1-flash#max,codex:gpt-6-luna#low,opencode:stepfun-air/step-5#high,antigravity:gemini-4-neon-low"`。示例依赖本机可用的提供方和模型。OpenCode 的井号后缀是 variant，Codex 的后缀是独立推理档位，Antigravity 使用完整模型标识。候选池供调度抽取，不保证四席同时出现。做同题对照时需逐席固定候选并核对实际回执。
+
+[专项测试方法](./docs/reports/cups_method.md)说明如何核对会话、数据库与产物。[小杯与中杯记录](./docs/reports/cups1213.md)给出一次交接与盲审实例。
+
+
 ```powershell
 # 1. Python 核心与全量回归（含开放生态、ACP 多 Harness 去污与网关、双场海报会、颠倒双盲审、900 行红线与旧库无损热迁移）
 pwsh -NoProfile -Command "Set-Location greatwall-v6up; python -m unittest discover -s tests -p 'test_*.py'"
@@ -139,7 +146,7 @@ greatwall-agent/
 ├── LICENSE & NOTICE                # Apache License 2.0 协议正文与第三方归属声明
 ├── greatwall-v6up/                 # v0.5.0 核心可运行源码（全仓单文件严格 < 900 行）
 │   ├── MODULE_MAP.md               # 源码模块边界、工程红线与验收命令
-│   ├── core_python/                # 宿主无关 Python 单写者内核（34 纯净表 + 2 视图、Per-Session 动态 MCP 网关、四家去污 ACP 运行时、Phase 0 开放生态与内置 SymPy 插件、8 类标准角色 × 42 窄工具）
+│   ├── core_python/                # 宿主无关 Python 单写者内核（34 纯净表 + 2 视图、Per-Session 动态 MCP 网关、四家原生驱动运行时、Phase 0 开放生态与内置 SymPy 插件、8 类标准角色 × 42 窄工具）
 │   ├── dsh_plugin/                 # DSH Cordis 插件（8 套 Preset、runtime_port.js、sessions/、host/、orchestrator/、client_src/）
 │   └── tests/                      # Python 架构契约、净室热迁移、开放生态与 ACP 可移植性全量回归套件
 └── docs/

@@ -572,7 +572,13 @@ def execute_approved_wave_verdict(
             (now, str(conference_id)),
         )
         conn.execute(
-            "UPDATE subproblem_runtime_state SET completed_waves = completed_waves + 1, updated_at = ? WHERE question_id = ?",
+            """
+            UPDATE subproblem_runtime_state
+            SET completed_waves = completed_waves + 1,
+                completed_nodes_since_last_conference = 0,
+                updated_at = ?
+            WHERE question_id = ?
+            """,
             (now, qid),
         )
         enqueue_runtime_effect(
@@ -687,6 +693,26 @@ def submit_wave_verdict_decision(
     preflight = preflight_validate_wave_actions(conn, conf, actions)
 
     comm_public = str(verdict_payload.get("communique_public_md") or "").strip() or str(rationale_md or "").strip()
+    # #49：公报一次签发即锁定终态——拒收“见下”等极短占位符，也拦截“未用满并发槽且存在休耕活跃树却传空 actions=[]”的口头白条
+    if len(comm_public) < 10:
+        raise FailClosedError(
+            ERR_INVALID_INPUT,
+            f"communique_public_md 过短（仅 {len(comm_public)} 字符，疑似“见下”等占位符）。"
+            "公报一次签发即不可逆落盘，请将精炼完整的公报正文与 actions 一次性提交，严禁分两次调用。",
+        )
+    if not actions:
+        sim_slots = preflight.get("simulated_slots_by_family") or {}
+        has_fallow_tree = any(int(v) == 0 for v in sim_slots.values())
+        total_after = int(preflight.get("total_slots_after") or 0)
+        max_slots = int(preflight.get("max_slots") or 0)
+        if max_slots > 0 and total_after < max_slots and has_fallow_tree:
+            raise FailClosedError(
+                ERR_INVALID_INPUT,
+                f"actions 为空 []，但当前仅占用 {total_after}/{max_slots} 并发槽位且仍有休耕活跃树可调度。"
+                "所有槽位调整（SET_TREE_SLOTS）、前沿注入（MANAGE_FRONTIER_POOL）与赌注裁决（RESOLVE_HOLIDAY_BETS）"
+                "必须作为结构化对象写入 actions 数组才会生效（仅写在 communique_public_md 文本中不会改变数据库）！"
+                "如确需有意维持低配额不新增槽位，请在 actions 中至少显式传入一条 SET_TREE_SLOTS 确认目标配额。",
+            )
     tree_mandates = verdict_payload.get("tree_mandates") if isinstance(verdict_payload.get("tree_mandates"), dict) else {}
     node_takeaways = verdict_payload.get("node_takeaways") if isinstance(verdict_payload.get("node_takeaways"), dict) else {}
     ambiguous_alert = str(verdict_payload.get("ambiguous_spec_alert_md") or "").strip()

@@ -21,7 +21,6 @@ from .tools_verifier import (  # noqa: F401
     _require_non_self_review,
     tool_get_blind_verify_sandbox,
     tool_get_triage_manuscript_and_peers,
-    tool_propose_salvaged_lemma,
     tool_submit_stage1_triage_decision,
     tool_submit_stage2_verify_verdict,
 )
@@ -42,5 +41,4 @@ __all__ = [
     "tool_submit_stage1_triage_decision",
     "tool_get_blind_verify_sandbox",
     "tool_submit_stage2_verify_verdict",
-    "tool_propose_salvaged_lemma",
 ]

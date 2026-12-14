@@ -428,7 +428,7 @@ def _check_lineage_access(
     own_fid = str(caller_node["family_id"] or "").strip()
     req_fid = str(target_family_id or own_fid).strip()
     if str(tier_info.get("tier")) == "TIER_CONF":
-        # 参会态伴随导师享全院跨树只读视野（远端快照不可变，本地 checkout 落盘只读副本）
+        # 参会态封存探索者享全院跨树只读视野（远端快照不可变，本地 checkout 落盘只读副本）
         return (req_fid != own_fid), True
     if req_fid == own_fid:
         return False, False
@@ -437,7 +437,7 @@ def _check_lineage_access(
         return True, False
     raise FailClosedError(
         ERR_AUTH,
-        f"谱系隔离拦截：节点 {caller_node['node_id']} (family={own_fid}) 无权访问外树 {req_fid!r}（探索期仅本树及 SYNTHESIS 双亲学派树可访；参会期伴随才开放全院只读跨树视图）",
+        f"谱系隔离拦截：节点 {caller_node['node_id']} (family={own_fid}) 无权访问外树 {req_fid!r}（探索期仅本树及 SYNTHESIS 双亲学派树可访；仅参会态封存探索者开放全院只读跨树视图）",
     )
 
 
@@ -739,8 +739,8 @@ def execute_pull_lineage(
         conference_id=cid_clean,
     )
 
-    if role == "lineage_companion" and caller_node is not None and str(caller_node["briefing_sealed_at"] or "").strip() and not is_conf_ro:
-        raise FailClosedError(ERR_LOCKED, "已封存伴随导师当前未处于活跃研讨会参会席中，禁止调用 mode='checkout'")
+    if role == "lineage_companion" and caller_node is not None and str(caller_node["briefing_sealed_at"] or "").strip():
+        raise FailClosedError(ERR_LOCKED, "已封存伴随导师已完成历史使命，禁止调用 mode='checkout'")
 
     src_snap = str(trow["retained_snapshot_abs_path"] or "").strip()
     src_wt = str(trow["worktree_abs_path"] or "").strip()

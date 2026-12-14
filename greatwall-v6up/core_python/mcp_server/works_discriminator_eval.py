@@ -102,8 +102,15 @@ def normalize_and_validate_manual(
     return eff_p[:240], eff_m[:8000]
 
 
-def _locate_node_frozen_candidate(conn: sqlite3.Connection, node_id: str) -> tuple[Path | None, Path | None, str]:
-    """定位指定节点可复跑的冻结候选入口文件与工作树根目录。"""
+def _locate_node_frozen_candidate(
+    conn: sqlite3.Connection,
+    node_id: str,
+    *,
+    artifact_schema: str = "python_run",
+) -> tuple[Path | None, Path | None, str]:
+    """定位指定节点可复跑的冻结候选入口文件与工作树根目录（兼容 python_run 与 json/raw_file 数据产物）。"""
+    schema_l = str(artifact_schema or "python_run").strip().lower()
+    wants_raw = schema_l in ("raw_file", "raw_artifact", "json", "text", "markdown", "lean", "lean4", "counterexample_json")
     obs_row = conn.execute(
         """
         SELECT frozen_code_snapshot_path
@@ -118,6 +125,13 @@ def _locate_node_frozen_candidate(conn: sqlite3.Connection, node_id: str) -> tup
         if snap_str:
             snap_dir = Path(snap_str)
             if snap_dir.is_dir():
+                if wants_raw:
+                    raw_files = sorted(
+                        p for p in snap_dir.iterdir()
+                        if p.is_file() and p.suffix.lower() in (".json", ".txt", ".md", ".lean")
+                    )
+                    if raw_files:
+                        return raw_files[0], snap_dir, f"obs_snapshot:{snap_dir.name}/{raw_files[0].name}"
                 py_files = sorted(p for p in snap_dir.iterdir() if p.is_file() and p.suffix.lower() == ".py")
                 if py_files:
                     return py_files[0], snap_dir, f"obs_snapshot:{snap_dir.name}/{py_files[0].name}"
@@ -143,6 +157,17 @@ def _locate_node_frozen_candidate(conn: sqlite3.Connection, node_id: str) -> tup
             cand_fp = base_dir / cand_rel
             if cand_fp.is_file():
                 return cand_fp, base_dir, f"{label}:{cand_rel}"
+        if wants_raw:
+            for sub in ("artifacts", ""):
+                search_d = (base_dir / sub) if sub else base_dir
+                if search_d.is_dir():
+                    jfiles = sorted(
+                        p for p in search_d.iterdir()
+                        if p.is_file() and p.suffix.lower() == ".json"
+                    )
+                    if jfiles:
+                        rel_j = jfiles[0].relative_to(base_dir).as_posix()
+                        return jfiles[0], base_dir, f"{label}:{rel_j}"
         for fallback_name in ("solution.py", "candidate.py", "solver.py", "main.py"):
             cand_fp = base_dir / fallback_name
             if cand_fp.is_file():
@@ -150,6 +175,14 @@ def _locate_node_frozen_candidate(conn: sqlite3.Connection, node_id: str) -> tup
         top_py = sorted(p for p in base_dir.iterdir() if p.is_file() and p.suffix.lower() == ".py")
         if top_py:
             return top_py[0], base_dir, f"{label}:{top_py[0].name}"
+        src_dir = base_dir / "src"
+        if src_dir.is_dir():
+            src_py = sorted(
+                p for p in src_dir.iterdir()
+                if p.is_file() and p.suffix.lower() == ".py" and not p.name.startswith("test_")
+            )
+            if src_py:
+                return src_py[0], base_dir, f"{label}:src/{src_py[0].name}"
 
     return None, None, "no_candidate_artifact_found"
 
@@ -201,8 +234,9 @@ def run_discriminator_on_frozen_nodes(
         spec = {}
 
     results: list[dict[str, Any]] = []
+    inst_schema = str(inst_row["artifact_schema"] or "python_run")
     for nid in list(dict.fromkeys(str(x).strip() for x in target_node_ids if str(x).strip()))[:8]:
-        cand_fp, wt_root, source_hint = _locate_node_frozen_candidate(conn, nid)
+        cand_fp, wt_root, source_hint = _locate_node_frozen_candidate(conn, nid, artifact_schema=inst_schema)
         nrow = conn.execute("SELECT family_id, branch_id FROM lineage_nodes WHERE node_id = ?", (nid,)).fetchone()
         fam_id = str(nrow["family_id"] or "") if nrow else ""
         if cand_fp is None or wt_root is None:

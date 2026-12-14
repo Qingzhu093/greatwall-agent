@@ -1,17 +1,14 @@
 """GreatWall v0.5 宏观双场无主席海报会与三席算力制衡局执行引擎（`daemon/conference_runner.py`）。
 
-1:1 忠实对齐 `control_plane/wave_poster_state.py` 的 7 幕 `dual_poster_council` 状态机并根治 M-14 ②/③：
-1. **Session 1（全盲对称三拍）**：
-   - `SESSION1_R1_POSTERS`（`round_no=1, POSTER`）：一线探索者跨进程本体只读 Fork + 2 位跨界客座理论学者（`advisor_alpha/beta`）背靠背张贴海报，支持 `>=80%` 宽裕推进（`finalize_r1_posters_timeout`）；
-   - `SESSION1_R2_VISITING`（`round_no=2, VISIT_NOTE`）：按微批次并发逛摊互辩；
-   - `SESSION1_R3_CHECKOUT`（`round_no=3, CHECKOUT`）：全员独立提交《反共识结账笔记》；
-2. **两步双纪要（`SESSION1_MINUTES`，M-14 ③ 根治）**：
-   - 先由 `library_chronicler` 撰写《第一场公报纪要》并原子调用 `control_plane/record_session1_minutes` 落库切入第二场，再刷新专题综述全景地形图，彻底消灭跨重启失忆；
-3. **Session 2（二次独立本体 Fork 三拍）**：
-   - `SESSION2_R1_POSTERS (round_no=4)` → `SESSION2_R2_VISITING (round_no=5)` → `SESSION2_R3_CHECKOUT (round_no=6)`；
-4. **三席算力制衡局**：
-   - `PORTFOLIO_COUNCIL`：2 位异构独立旁观建议官（`council_alpha`、`council_beta`）背靠背提交 `PORTFOLIO_ADVICE`；
-   - `ADJUDICATING`：1 位终局算力决策官（`portfolio_adjudicator`）签发 `submit_conference_verdict` 原子落库。
+1:1 零缩水还原原版 `dsh_plugin/lib/orchestrator/wave_poster_runner.js` 与 `wave_poster_prompts.js`：
+1. 单幕推进 + 每幕重读权威 DB 快照（清 #34），绝不拿着陈旧内存 snapshot 盲跑后续幕次；
+2. 零/单末端冷启动直入 `ADJUDICATING`（清 #32），彻底删除空席位提前返回失败的死锁；
+3. 严苛 `turn_signals` 真实工具落盘验收（清 #33），彻底废除 `if posted or res.ok:` 与 `ok: verdict_ok or res.ok` 假成功放水；
+4. 一线封存探索者 Fork 保持原 `worktree_abs_path`（清 #13, #31），兑现 Antigravity G3 零 Protobuf 改写双次无损本体只读 Fork；
+5. R1 仅对外聘客座学者施加原版 900s 长尾宽裕推进护栏（`ADVISOR_R1_GRACE_WAIT_SEC`），一线探索者仅受全院统一 420s 静止看门狗约束（清 #34）；
+6. R2 每席按确定性 SHA-256 种子随机洗牌去光环 + 实时 `r2_visit_counts` 拥挤度分流（清 #8）；R3 定向回读 `incoming_r2_nos / visited_booth_r2_nos` + 夜科学/OPEN 池体检（清 #9）；
+7. `SESSION1_MINUTES` 还原 `library_chronicler` 同会话两步调用 `publish_topic_survey`（`wave_<W>_session1_memo` → ~750 字 `wave_<W>_session1_brief`），由内核原子切入第二场（清 #10）；
+8. `PORTFOLIO_COUNCIL` 两席旁观建议官真并发背靠背执行 + 异构模型顺位错开，经 `RoleViewSpec` 保证与 `ADJUDICATING` 物理工具互斥（清 #11, #12, #35）。
 """
 
 from __future__ import annotations
@@ -19,21 +16,55 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ..mcp_server.control_plane.shared_policies import ConferencePolicy, DEFAULT_CONFERENCE_POLICY
+from ..mcp_server.control_plane.shared_policies import (
+    ConferencePolicy,
+    DEFAULT_CONFERENCE_POLICY,
+    ModelCandidate,
+)
 from ..mcp_server.control_plane_dispatch import dispatch_control_call
 from ..mcp_server.db_schema import resolve_storage_paths
 from ..mcp_server.session_mcp_gateway import SessionMcpGateway
+from ..runtime.contracts import resolve_role_view
 from ..runtime.hardening import redact_sensitive_text
-from .driver_router import MultiHarnessRouter
+from ..runtime.liveness import (
+    ADVISOR_R1_GRACE_WAIT_SEC,
+    DEFAULT_IDLE_TIMEOUT_SEC,
+    TurnLivenessPolicy,
+)
+from .conference_prompts import (
+    build_portfolio_adjudicator_message,
+    build_portfolio_advisor_message,
+    build_poster_r1_message,
+    build_poster_r2_message,
+    build_poster_r3_message,
+    build_session1_memo_chronicler_prompt,
+    build_session2_brief_chronicler_prompt,
+)
+from .driver_router import MultiHarnessRouter, load_role_prompt_md
 from .governance_runner import GovernanceRunner
+
+EXECUTABLE_CONFERENCE_STATUSES: frozenset[str] = frozenset(
+    {
+        "SESSION1_R1_POSTERS",
+        "SESSION1_R2_VISITING",
+        "SESSION1_R3_CHECKOUT",
+        "SESSION1_MINUTES",
+        "SESSION2_R1_POSTERS",
+        "SESSION2_R2_VISITING",
+        "SESSION2_R3_CHECKOUT",
+        "PORTFOLIO_COUNCIL",
+        "ADJUDICATING",
+    }
+)
 
 
 class WaveConferenceRunner:
-    """宏观大外环：双场无主席海报会（7 幕状态机 + S1/S2 独立本体 Fork）+ 三席算力制衡局。"""
+    """宏观大外环：双场无主席海报会（单幕权威推进 + S1/S2 独立本体 Fork）+ 三席算力制衡局。"""
 
     def __init__(
         self,
@@ -43,6 +74,8 @@ class WaveConferenceRunner:
         gateway: SessionMcpGateway,
         governance: GovernanceRunner,
         policy: ConferencePolicy = DEFAULT_CONFERENCE_POLICY,
+        idle_timeout_sec: float = DEFAULT_IDLE_TIMEOUT_SEC,
+        stop_event: threading.Event | None = None,
         on_log: Callable[[str], None] | None = None,
     ) -> None:
         self._ws = Path(workspace_root).resolve()
@@ -50,7 +83,12 @@ class WaveConferenceRunner:
         self._gw = gateway
         self._gov = governance
         self._policy = policy
+        self._liveness = TurnLivenessPolicy(idle_timeout_sec=float(idle_timeout_sec or DEFAULT_IDLE_TIMEOUT_SEC))
+        self._stop_ev = stop_event
         self._log = on_log or (lambda _m: None)
+
+    def _is_stopping(self) -> bool:
+        return bool(self._stop_ev is not None and self._stop_ev.is_set())
 
     def _cp(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         res = dispatch_control_call(method, {"workspace_root": str(self._ws), **params})
@@ -64,103 +102,74 @@ class WaveConferenceRunner:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
-    def _read_board_state(self, conference_id: str) -> dict[str, Any]:
-        """只读拉取研讨会最新 `board_state_json`（对齐内核洗牌后的权威 `r2_batches` 与 `r2_current_batch_idx`）。"""
+    def _read_conference_row(self, conference_id: str) -> dict[str, Any]:
+        """只读拉取 `wave_conferences` 最新权威行（含 `status / board_state_json / participant_nodes_json / agenda_json`）。"""
         db_path = Path(resolve_storage_paths(str(self._ws), create_dirs=False)["db_path"])
         if not db_path.is_file():
             return {}
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
         try:
-            row = conn.execute("SELECT board_state_json FROM wave_conferences WHERE conference_id = ?", (conference_id,)).fetchone()
-            if not row or not row[0]:
-                return {}
-            parsed = json.loads(row[0])
-            return parsed if isinstance(parsed, dict) else {}
+            row = conn.execute(
+                "SELECT * FROM wave_conferences WHERE conference_id = ?", (conference_id,)
+            ).fetchone()
+            return dict(row) if row else {}
         except Exception:
             return {}
         finally:
             conn.close()
 
-    def _open_seat_session(
-        self,
-        *,
-        conference_id: str,
-        session_num: int,
-        seat: dict[str, Any],
-    ) -> tuple[Any, Any, str]:
-        """每场仅分叉/开启一次席位会话（S1 一次独立 Fork、S2 二次独立 Fork），场内连贯完成 R1→R2→R3。"""
-        node_id = str(seat.get("node_id") or "")
-        is_advisor = bool(seat.get("is_external_advisor")) or node_id.startswith("advisor_")
-        conf_root = Path(resolve_storage_paths(str(self._ws))["conference_sandboxes_dir"])
-        sandbox = conf_root / conference_id / f"s{session_num}_{node_id}"
-        sandbox.mkdir(parents=True, exist_ok=True)
-        if is_advisor:
-            adv_sid = f"conf_{conference_id}_s{session_num}_{node_id}"
-            conf_sb = self._stage_conf_sandbox(conference_id)
-            drv, handle, _ = self._router.open_role_session(
-                logical_sid=adv_sid,
-                role="conference_advisor",
-                cwd=conf_sb,
-                seed_key=f"{conference_id}:{session_num}:{node_id}",
-                node_id=node_id,
-                conference_id=conference_id,
-                phase="CONFERENCE_FORK",
-                readonly=True,
-                mcp_readonly=False,
-                zero_local_tools=False,
-                include_phase0_external_tools=False,
-            )
-            return drv, handle, f"EXTERNAL_ADVISOR:{handle.harness}"
-        drv, handle, _, fork_mode = self._router.fork_explorer_for_conference(
-            node_id=node_id,
-            conference_id=conference_id,
-            session_num=session_num,
-            seat_sandbox_dir=sandbox,
-        )
-        return drv, handle, fork_mode
-
-    def _run_seat_beat(
-        self,
-        *,
-        drv: Any,
-        handle: Any,
-        node_id: str,
-        round_label: str,
-        fork_mode: str,
-        prompt_text: str,
-    ) -> dict[str, Any]:
-        last_err = ""
-        for attempt in range(1, self._policy.max_seat_retries + 2):
+    def _read_board_state(self, conference_id: str) -> dict[str, Any]:
+        row = self._read_conference_row(conference_id)
+        raw = row.get("board_state_json")
+        if isinstance(raw, str) and raw.strip():
             try:
-                self._gw.drain_turn_signals(handle.logical_sid)
-                res = drv.run_turn(handle, prompt_text, timeout_sec=360.0, idle_timeout_sec=180.0)
-                sigs = self._gw.drain_turn_signals(handle.logical_sid)
-                posted = any(s.get("tool") == "submit_conference_statement" and s.get("ok") for s in sigs)
-                if not posted and res.ok:
-                    drv.run_turn(
-                        handle,
-                        "系统尚未检测到成功的 `submit_conference_statement` 发言记录，请检查 `round_no` 与 `speech_act` 后立即重新调用该工具完成本拍发言落库！",
-                        timeout_sec=180.0,
-                        idle_timeout_sec=120.0,
-                    )
-                    sigs2 = self._gw.drain_turn_signals(handle.logical_sid)
-                    posted = any(s.get("tool") == "submit_conference_statement" and s.get("ok") for s in sigs2)
-                if posted or res.ok:
-                    return {
-                        "ok": True,
-                        "posted": posted,
-                        "node_id": node_id,
-                        "round": round_label,
-                        "harness": handle.harness,
-                        "fork_mode": fork_mode,
-                        "reply": res.assistant_text[:500],
-                    }
-                last_err = res.error_message or res.stop_reason
-            except Exception as exc:
-                last_err = redact_sensitive_text(exc)
-            if attempt <= self._policy.max_seat_retries:
-                time.sleep(self._policy.transient_fast_retry_delay_sec)
-        return {"ok": False, "posted": False, "node_id": node_id, "round": round_label, "fork_mode": fork_mode, "error": last_err}
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+        return {}
+
+    def _resolve_node_worktree(self, seat: dict[str, Any]) -> str:
+        """解析封存探索者原工作树路径（优先 seat 字段，回退只读查 lineage_nodes）。"""
+        for k in ("worktree_abs_path", "worktree_path"):
+            v = str(seat.get(k) or "").strip()
+            if v and Path(v).is_dir():
+                return v
+        nid = str(seat.get("node_id") or "").strip()
+        if not nid:
+            return ""
+        db_path = Path(resolve_storage_paths(str(self._ws), create_dirs=False)["db_path"])
+        if db_path.is_file():
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            try:
+                row = conn.execute("SELECT worktree_abs_path FROM lineage_nodes WHERE node_id = ?", (nid,)).fetchone()
+                if row and row["worktree_abs_path"]:
+                    p = Path(str(row["worktree_abs_path"]))
+                    if not p.is_absolute():
+                        p = self._ws / p
+                    if p.is_dir():
+                        return str(p)
+            except Exception:
+                pass
+            finally:
+                conn.close()
+        cand = self._ws / "worktrees" / nid
+        return str(cand) if cand.is_dir() else ""
+
+    @staticmethod
+    def _parse_json_obj(raw: Any, default: Any) -> Any:
+        if isinstance(raw, type(default)):
+            return raw
+        if isinstance(raw, str) and raw.strip():
+            try:
+                val = json.loads(raw)
+                if isinstance(val, type(default)):
+                    return val
+            except Exception:
+                pass
+        return default
 
     @staticmethod
     def _extract_posts(conf: dict[str, Any], board_st: dict[str, Any]) -> list[dict[str, Any]]:
@@ -170,417 +179,803 @@ class WaveConferenceRunner:
         return []
 
     @staticmethod
-    def _spoken_in_round(posts: list[dict[str, Any]], round_no: int) -> set[str]:
-        out: set[str] = set()
+    def _posts_in_round(posts: list[dict[str, Any]], round_no: int) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
         for p in posts:
             try:
                 rno = int(p.get("round") or p.get("round_no") or 0)
             except Exception:
                 rno = 0
             if rno == int(round_no):
-                nid = str(p.get("node_id") or "").strip()
-                if nid:
-                    out.add(nid)
+                out.append(p)
         return out
 
-    def _run_three_beat_session(
+    @staticmethod
+    def _spoken_in_round(posts: list[dict[str, Any]], round_no: int) -> set[str]:
+        return {
+            str(p.get("node_id") or "").strip()
+            for p in WaveConferenceRunner._posts_in_round(posts, round_no)
+            if str(p.get("node_id") or "").strip()
+        }
+
+    def _build_roster(self, conf: dict[str, Any], board_st: dict[str, Any], session_no: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        raw_parts = conf.get("seats") or conf.get("participants")
+        if not raw_parts:
+            raw_parts = self._parse_json_obj(conf.get("participant_nodes_json"), [])
+        frontiers: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for p in raw_parts or []:
+            if isinstance(p, dict) and p.get("node_id"):
+                nid = str(p["node_id"])
+                if nid in seen:
+                    continue
+                seen.add(nid)
+                is_adv = bool(p.get("is_external_advisor") or p.get("isAdvisor")) or nid.startswith("advisor_")
+                frontiers.append({**p, "node_id": nid, "is_advisor": is_adv})
+
+        advisors: list[dict[str, Any]] = []
+        for idx, a in enumerate(board_st.get("academic_advisors") or []):
+            if isinstance(a, dict) and a.get("node_id"):
+                nid = str(a["node_id"])
+                if nid in seen:
+                    continue
+                seen.add(nid)
+                advisors.append({**a, "node_id": nid, "is_advisor": True, "advisor_index": idx})
+
+        # 补标 advisor_index 供异构错峰选模
+        adv_idx = 0
+        all_seats: list[dict[str, Any]] = []
+        for s in frontiers + advisors:
+            if s.get("is_advisor"):
+                s = {**s, "advisor_index": int(s.get("advisor_index", adv_idx))}
+                adv_idx += 1
+            all_seats.append(s)
+
+        absent_key = "session1_absent_nodes" if session_no == 1 else "session2_absent_nodes"
+        absent_set = {str(x) for x in (board_st.get(absent_key) or [])}
+        present = [s for s in all_seats if s["node_id"] not in absent_set]
+        return all_seats, present
+
+    def _pick_distinct_candidate(
+        self,
+        distinct_pool: list[ModelCandidate],
+        seat_idx: int,
+    ) -> ModelCandidate | None:
+        if len(distinct_pool) < 2:
+            return None
+        return distinct_pool[seat_idx % len(distinct_pool)]
+
+    def _open_or_resume_seat(
         self,
         *,
         cid: str,
-        session_num: int,
-        seats: list[dict[str, Any]],
-        agenda: str,
-        s1_minutes_md: str = "",
-        existing_posts: list[dict[str, Any]] | None = None,
-        start_beat: int = 1,
-    ) -> dict[str, list[dict[str, Any]]]:
-        """执行单场海报会三拍（断点幂等：自动跳过已在 DB 落盘发过帖的席位与已完成节拍）。"""
-        base_round = 1 if session_num == 1 else 4
-        tag = f"S{session_num}"
-        posts = list(existing_posts or [])
-        total_seats = max(1, len(seats))
-        live_seats: dict[str, tuple[Any, Any, str]] = {}
-        try:
-            for s in seats:
-                nid = str(s["node_id"])
-                try:
-                    live_seats[nid] = self._open_seat_session(conference_id=cid, session_num=session_num, seat=s)
-                except Exception as exc:
-                    self._log(f"[conference:{cid}] {tag} 席位 {nid} 开启失败: {redact_sensitive_text(exc)}")
+        qid: str,
+        session_no: int,
+        seat: dict[str, Any],
+        chair_sandbox: Path,
+        distinct_pool: list[ModelCandidate],
+        attempt: int = 0,
+    ) -> tuple[Any, Any, str]:
+        """每场单席按确定性 `logical_sid` 开启或复用会话（R1→R2→R3 保 KV Cache）；一线探索者保持原 worktree_abs_path 只读 Fork。"""
+        nid = str(seat["node_id"])
+        is_advisor = bool(seat.get("is_advisor"))
+        if is_advisor:
+            base_sid = f"conf_{cid}_s{session_no}_{nid}"
+            logical_sid = f"{base_sid}_clean{attempt}" if attempt > 0 else base_sid
+            resume_ref = None if attempt > 0 else self._router.get_resumable_ref(logical_sid)
+            cand = self._pick_distinct_candidate(distinct_pool, int(seat.get("advisor_index", 0)))
+            view = resolve_role_view("conference_advisor", phase="CONFERENCE_FORK")
+            drv, handle, _ = self._router.open_role_session(
+                logical_sid=logical_sid,
+                role="conference_advisor",
+                prompt_variant="conference_advisor",
+                cwd=chair_sandbox,
+                seed_key=f"{cid}:s{session_no}:{nid}",
+                node_id=nid,
+                conference_id=cid,
+                question_id=qid,
+                phase="CONFERENCE_FORK",
+                view=view,
+                explicit_candidate=cand if resume_ref is None else None,
+                resume_ref=resume_ref,
+            )
+            return drv, handle, f"EXTERNAL_ADVISOR:{handle.harness}"
 
-            # Beat 1: R1 POSTERS（盲对称背靠背挂海报 + 断点跳过已发帖席位 + >=80% 长尾宽裕推进）
-            r1_results: list[dict[str, Any]] = []
-            spoken_r1 = self._spoken_in_round(posts, base_round)
-            pending_r1 = [nid for nid in live_seats if nid not in spoken_r1]
-            if start_beat <= 1 and pending_r1:
-                self._log(f"[conference:{cid}] 进入 {tag}_R1 (POSTER, round_no={base_round})，待发言 {len(pending_r1)}/{len(live_seats)}")
-                pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(1, len(pending_r1))))
-                try:
-                    futs = {}
-                    for nid in pending_r1:
-                        drv, h, fm = live_seats[nid]
-                        p1 = (
-                            f"【跨学派双场海报会 · 第 {session_num} 场 Round 1（张贴海报）· conference_id={cid} · 你的席位 node_id={nid}】\n"
-                            + (f"人类首席科学家议题聚焦：\n{agenda}\n\n" if agenda else "")
-                            + (f"第一场互补轻导引：\n{s1_minutes_md[:1800]}\n\n" if s1_minutes_md else "")
-                            + f"请直接调用 `submit_conference_statement(conference_id='{cid}', node_id='{nid}', round_no={base_round}, speech_act='POSTER', statement_md=...)` "
-                            "张贴你的简明硬核研究海报（可证伪主张、关键数值与核心瓶颈，<=400字）。"
-                        )
-                        futs[pool.submit(self._run_seat_beat, drv=drv, handle=h, node_id=nid, round_label=f"{tag}_R1", fork_mode=fm, prompt_text=p1)] = nid
-                    done_futs, not_done = concurrent.futures.wait(futs.keys(), timeout=self._policy.r1_hard_wait_sec)
-                    for f in done_futs:
-                        r1_results.append(f.result())
-                    timed_out_nids = [futs[f] for f in not_done]
-                    for tn in timed_out_nids:
-                        if tn in live_seats:
-                            drv_t, h_t, _ = live_seats[tn]
-                            try:
-                                drv_t.cancel(h_t, reason="r1_hard_wait_timeout")
-                            except Exception:
-                                pass
-                    failed_r1 = timed_out_nids + [r["node_id"] for r in r1_results if not r.get("posted")]
-                    # >=80%（且 >=2 席）长尾宽裕推进：与内核 wave_poster_state.py 100% 同构判定
-                    present_ok = len(spoken_r1) + sum(1 for r in r1_results if r.get("posted"))
-                    if failed_r1 and present_ok >= 2 and (present_ok / float(total_seats)) >= self._policy.r1_min_ratio:
-                        self._cp("control_plane/finalize_r1_posters_timeout", {"conference_id": cid, "absent_node_ids": failed_r1})
-                        for fn in failed_r1:
-                            live_seats.pop(fn, None)
-                finally:
-                    # 严禁用 `with ThreadPoolExecutor` 隐式 shutdown(wait=True) 死等已超时的长尾席位！
-                    pool.shutdown(wait=False, cancel_futures=True)
+        logical_sid = f"conf_{cid}_s{session_no}_{nid}"
+        wt_path = self._resolve_node_worktree(seat)
+        conf_root = Path(resolve_storage_paths(str(self._ws))["conference_sandboxes_dir"])
+        fallback_sb = conf_root / cid / f"s{session_no}_{nid}"
+        fallback_sb.mkdir(parents=True, exist_ok=True)
 
-            # Beat 2: R2 VISITING（严格按内核洗牌后的 board_state["r2_batches"] 逐批并发逛摊 + 断点跳过已发帖席位）
-            r2_results: list[dict[str, Any]] = []
-            fresh_bs = self._read_board_state(cid)
-            fresh_posts = self._extract_posts({}, fresh_bs) or posts
-            spoken_r2 = self._spoken_in_round(fresh_posts, base_round + 1)
-            raw_batches = fresh_bs.get("r2_batches") if isinstance(fresh_bs.get("r2_batches"), list) else []
-            bidx = max(0, int(fresh_bs.get("r2_current_batch_idx") or 0))
-            bs = min(2, max(1, self._policy.r2_microbatch_size))
-            if raw_batches:
-                r2_plan = [
-                    [str(nid) for nid in b if str(nid) in live_seats and str(nid) not in spoken_r2]
-                    for b in raw_batches[bidx:]
-                ]
-                r2_plan = [b for b in r2_plan if b]
-            else:
-                pending_r2 = [nid for nid in live_seats if nid not in spoken_r2]
-                r2_plan = [pending_r2[i : i + bs] for i in range(0, len(pending_r2), bs)]
-            if start_beat <= 2 and r2_plan:
-                total_pending_r2 = sum(len(b) for b in r2_plan)
-                self._log(f"[conference:{cid}] 进入 {tag}_R2 (VISIT_NOTE, round_no={base_round + 1})，待发言 {total_pending_r2}/{len(live_seats)}（分 {len(r2_plan)} 批）")
-                for batch_ids in r2_plan:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch_ids)) as pool:
-                        futs2 = []
-                        for nid in batch_ids:
-                            drv, h, fm = live_seats[nid]
-                            p2 = (
-                                f"【跨学派双场海报会 · 第 {session_num} 场 Round 2（逛摊互辩）· conference_id={cid} · node_id={nid}】\n"
-                                f"请先调用 `read_conference_posts(conference_id='{cid}', round_no={base_round})` 浏览其他学派刚张贴的海报，"
-                                f"然后调用 `submit_conference_statement(conference_id='{cid}', node_id='{nid}', round_no={base_round + 1}, speech_act='VISIT_NOTE', statement_md=...)` 发表简明逛摊互辩笔记（<=400字）！"
-                            )
-                            futs2.append(pool.submit(self._run_seat_beat, drv=drv, handle=h, node_id=nid, round_label=f"{tag}_R2", fork_mode=fm, prompt_text=p2))
-                        for f in futs2:
-                            r2_results.append(f.result())
-
-            # Beat 3: R3 CHECKOUT（独立提交反共识结账笔记 + 断点跳过已发帖席位）
-            r3_results: list[dict[str, Any]] = []
-            spoken_r3 = self._spoken_in_round(posts, base_round + 2)
-            pending_r3 = [nid for nid in live_seats if nid not in spoken_r3]
-            if start_beat <= 3 and pending_r3:
-                self._log(f"[conference:{cid}] 进入 {tag}_R3 (CHECKOUT, round_no={base_round + 2})，待发言 {len(pending_r3)}/{len(live_seats)}")
-                for i in range(0, len(pending_r3), bs):
-                    batch_ids = pending_r3[i : i + bs]
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch_ids)) as pool:
-                        futs3 = []
-                        for nid in batch_ids:
-                            drv, h, fm = live_seats[nid]
-                            p3 = (
-                                f"【跨学派双场海报会 · 第 {session_num} 场 Round 3（反共识结账）· conference_id={cid} · node_id={nid}】\n"
-                                f"请调用 `submit_conference_statement(conference_id='{cid}', node_id='{nid}', round_no={base_round + 2}, speech_act='CHECKOUT', statement_md=...)` "
-                                "提交自包含《反共识结账笔记》（总结本场最意外的发现、需清理的死胡同与下一波最值得押注的新路线，<=400字）。"
-                            )
-                            futs3.append(pool.submit(self._run_seat_beat, drv=drv, handle=h, node_id=nid, round_label=f"{tag}_R3", fork_mode=fm, prompt_text=p3))
-                        for f in futs3:
-                            r3_results.append(f.result())
-
-            return {"r1": r1_results, "r2": r2_results, "r3": r3_results}
-        finally:
-            for drv, h, _ in live_seats.values():
-                try:
-                    self._router.close_role_session(drv, h)
-                except Exception:
-                    pass
-
-    def run_conference(self, conf: dict[str, Any]) -> dict[str, Any]:
-        """执行完整双场无主席海报会（支持按 conf['status'] 与已发帖账本断电幂等续跑）。"""
-        cid = str(conf.get("conference_id") or "")
-        qid = str(conf.get("question_id") or "Q1")
-        status = str(conf.get("status") or "SESSION1_R1_POSTERS").strip().upper()
-        seats = [s for s in (conf.get("seats") or conf.get("participants") or []) if isinstance(s, dict) and s.get("node_id")]
-        if not seats and isinstance(conf.get("participant_nodes_json"), str):
+        # 若本场 R1 已 Fork 并落盘，R2/R3 直接 resume 该场临时会话保 KV Cache
+        existing_ref = self._router.get_resumable_ref(logical_sid)
+        if existing_ref is not None:
+            view = resolve_role_view("conference_participant", phase="CONFERENCE_FORK")
             try:
-                parsed = json.loads(conf["participant_nodes_json"])
-                if isinstance(parsed, list):
-                    seats = [s for s in parsed if isinstance(s, dict) and s.get("node_id")]
+                drv, handle, _ = self._router.open_role_session(
+                    logical_sid=logical_sid,
+                    role="conference_participant",
+                    prompt_variant="conference_participant",
+                    cwd=wt_path or fallback_sb,
+                    seed_key=f"{cid}:s{session_no}:{nid}",
+                    node_id=nid,
+                    conference_id=cid,
+                    question_id=qid,
+                    phase="CONFERENCE_FORK",
+                    view=view,
+                    resume_ref=existing_ref,
+                )
+                return drv, handle, f"RESUMED_FORK:{handle.harness}"
             except Exception:
                 pass
-        board_st = conf.get("board_state")
-        if not isinstance(board_st, dict) and isinstance(conf.get("board_state_json"), str):
-            try:
-                board_st = json.loads(conf["board_state_json"])
-            except Exception:
-                board_st = {}
-        if not isinstance(board_st, dict):
-            board_st = {}
-        if board_st:
-            seen_ids = {str(s.get("node_id")) for s in seats}
-            for adv in board_st.get("academic_advisors") or []:
-                if isinstance(adv, dict) and adv.get("node_id") and str(adv["node_id"]) not in seen_ids:
-                    seats.append(adv)
-                    seen_ids.add(str(adv["node_id"]))
-        if not cid or not seats:
-            return {"ok": False, "conference_id": cid, "error": "缺少 conference_id 或参会席位列表"}
 
-        existing_posts = self._extract_posts(conf, board_st)
-        self._log(f"[conference:{cid}] 推进 status={status}，共 {len(seats)} 席代表，已有帖文 {len(existing_posts)} 条")
-        agenda = str(conf.get("human_agenda_md") or "").strip()
-
-        stage_order = {
-            "SESSION1_R1_POSTERS": 1,
-            "SESSION1_R2_VISITING": 2,
-            "SESSION1_R3_CHECKOUT": 3,
-            "SESSION1_MINUTES": 4,
-            "SESSION2_R1_POSTERS": 5,
-            "SESSION2_R2_VISITING": 6,
-            "SESSION2_R3_CHECKOUT": 7,
-            "PORTFOLIO_COUNCIL": 8,
-            "ADJUDICATING": 9,
-        }
-        cur_ord = stage_order.get(status)
-        if cur_ord is None:
-            self._log(f"[conference:{cid}] 状态 {status} 非可执行海报会阶段，安全跳过")
-            return {"ok": True, "skipped": True, "conference_id": cid, "status": status}
-
-        s1: dict[str, list[dict[str, Any]]] = {"r1": [], "r2": [], "r3": []}
-        if cur_ord <= 3:
-            s1 = self._run_three_beat_session(
-                cid=cid,
-                session_num=1,
-                seats=seats,
-                agenda=agenda,
-                existing_posts=existing_posts,
-                start_beat=cur_ord,
-            )
-
-        existing_memo = str(board_st.get("session1_memo_md") or board_st.get("session1_minutes_md") or "").strip()
-        existing_brief = str(board_st.get("session2_brief_md") or "").strip()
-        minutes_md = existing_memo
-        brief_md = existing_brief or existing_memo
-
-        if cur_ord <= 4:
-            self._log(f"[conference:{cid}] 进入 SESSION1_MINUTES 同会话两步双纪要（has_memo={bool(existing_memo)}）")
-            minutes_md, brief_md = self._generate_session1_two_step_minutes(
-                cid, s1["r1"] + s1["r2"] + s1["r3"], existing_memo_md=existing_memo
-            )
-            if not existing_memo and len(minutes_md.strip()) >= 80:
-                self._cp("control_plane/record_session1_memo", {"conference_id": cid, "memo_md": minutes_md})
-            brief_payload = brief_md if len(brief_md.strip()) >= 80 else minutes_md
-            rec_m = self._cp(
-                "control_plane/record_session1_minutes",
-                {"conference_id": cid, "minutes_md": brief_payload, "is_session2_brief": True},
-            )
-            self._log(f"[conference:{cid}] record_session1_minutes ok={rec_m.get('ok')} -> {(rec_m.get('data') or {}).get('status')}")
-            self._gov.run_topic_survey_chronicler(
-                {
-                    "question_id": qid,
-                    "survey_key": f"conf_{cid}_s1_map",
-                    "prompt_md": f"请结合第一场海报会纪要与全馆条目，调用 `publish_topic_survey(question_id='{qid}', topic_slug='conf_{cid}_s1_map', ...)` 刷新全景地形图。\n\n纪要摘要：\n{minutes_md[:2200]}",
-                }
-            )
-
-        s2: dict[str, list[dict[str, Any]]] = {"r1": [], "r2": [], "r3": []}
-        if cur_ord <= 7:
-            s2 = self._run_three_beat_session(
-                cid=cid,
-                session_num=2,
-                seats=seats,
-                agenda=agenda,
-                s1_minutes_md=brief_md or minutes_md,
-                existing_posts=existing_posts,
-                start_beat=max(1, cur_ord - 4),
-            )
-
-        self._log(f"[conference:{cid}] 进入 PORTFOLIO_COUNCIL -> ADJUDICATING 三席算力制衡局")
-        adjudication = self.run_three_seat_portfolio_bureau(
-            cid,
-            minutes_md,
-            existing_posts=existing_posts,
-            skip_advisors=(cur_ord >= 9),
+        part_charter = load_role_prompt_md("conference_participant")
+        drv, handle, _, fork_mode = self._router.fork_explorer_for_conference(
+            node_id=nid,
+            conference_id=cid,
+            session_num=session_no,
+            seat_sandbox_dir=fallback_sb,
+            worktree_abs_path=wt_path or None,
+            extra_system_prompt=part_charter,
         )
-        all_res = s1["r1"] + s1["r2"] + s1["r3"] + s2["r1"] + s2["r2"] + s2["r3"]
+        return drv, handle, fork_mode
+
+    def _run_seat_single_beat(
+        self,
+        *,
+        cid: str,
+        qid: str,
+        session_no: int,
+        seat: dict[str, Any],
+        round_label: str,
+        prompt_text: str,
+        chair_sandbox: Path,
+        distinct_pool: list[ModelCandidate],
+        liveness: TurnLivenessPolicy,
+        archive_on_complete: bool = False,
+    ) -> dict[str, Any]:
+        """执行单席一拍发言：严格通过 `turn_signals` 验收 `submit_conference_statement` 成功落盘（清 #33）。"""
+        nid = str(seat["node_id"])
+        is_advisor = bool(seat.get("is_advisor"))
+        last_err = ""
+        fork_mode = ""
+        max_attempts = max(1, int(self._policy.max_seat_retries) + 1)
+
+        for attempt in range(max_attempts):
+            if self._is_stopping():
+                return {"ok": False, "posted": False, "timed_out": False, "node_id": nid, "round": round_label, "fork_mode": fork_mode, "error": "daemon_shutdown"}
+            drv = None
+            handle = None
+            try:
+                drv, handle, fork_mode = self._open_or_resume_seat(
+                    cid=cid,
+                    qid=qid,
+                    session_no=session_no,
+                    seat=seat,
+                    chair_sandbox=chair_sandbox,
+                    distinct_pool=distinct_pool,
+                    attempt=attempt if is_advisor else 0,
+                )
+                self._gw.drain_turn_signals(handle.logical_sid)
+                eff_prompt = prompt_text
+                # 真只读 Fork 复用已封存探索者原会话时，部分 Harness 不支持运行期改写原系统提示词；
+                # 仅在 R1 首轮前一次性挂载 conference_participant.md 参会宪章（R2/R3 复用会话不重复，守护 KV Cache）。
+                if (
+                    not is_advisor
+                    and round_label.endswith("_R1")
+                    and fork_mode.startswith("NATIVE_OR_CLONE_FORK:")
+                ):
+                    part_charter = load_role_prompt_md("conference_participant")
+                    if part_charter and part_charter not in eff_prompt:
+                        eff_prompt = f"### 脉冲学术海报会参会宪章（只读 Fork 席位）\n{part_charter}\n\n---\n\n{eff_prompt}"
+                res = drv.run_turn(handle, eff_prompt, liveness=liveness)
+                sigs = self._gw.drain_turn_signals(handle.logical_sid)
+                posted = any(s.get("tool") == "submit_conference_statement" and s.get("ok") for s in sigs)
+                if not posted and res.ok and not self._is_stopping():
+                    drv.run_turn(
+                        handle,
+                        "系统尚未检测到成功的 `submit_conference_statement` 发言记录，请检查 `round_no` 与 `speech_act` 后立即重新调用该工具完成本拍发言落库！",
+                        liveness=liveness,
+                    )
+                    sigs2 = self._gw.drain_turn_signals(handle.logical_sid)
+                    posted = any(s.get("tool") == "submit_conference_statement" and s.get("ok") for s in sigs2)
+                if posted:
+                    return {
+                        "ok": True,
+                        "posted": True,
+                        "node_id": nid,
+                        "round": round_label,
+                        "harness": handle.harness,
+                        "fork_mode": fork_mode,
+                        "reply": (res.assistant_text or "")[:500],
+                    }
+                last_err = res.error_message or res.stop_reason or "statement_not_submitted"
+                # 明确触发外聘客座 R1 软截止超时则不再重试
+                if res.stop_reason in ("timeout_cancelled", "soft_deadline"):
+                    return {
+                        "ok": False,
+                        "posted": False,
+                        "timed_out": True,
+                        "node_id": nid,
+                        "round": round_label,
+                        "fork_mode": fork_mode,
+                        "error": last_err,
+                    }
+            except Exception as exc:
+                last_err = redact_sensitive_text(exc)
+            finally:
+                if drv is not None and handle is not None:
+                    try:
+                        self._router.close_role_session(drv, handle, archive=archive_on_complete)
+                    except Exception:
+                        pass
+            if attempt + 1 < max_attempts:
+                if self._is_stopping():
+                    break
+                time.sleep(float(self._policy.transient_fast_retry_delay_sec))
+
         return {
-            "ok": bool(adjudication.get("ok")),
-            "conference_id": cid,
-            "resumed_from_status": status,
-            "s1_counts": [sum(1 for x in s1[k] if x.get("ok")) for k in ("r1", "r2", "r3")],
-            "s2_counts": [sum(1 for x in s2[k] if x.get("ok")) for k in ("r1", "r2", "r3")],
-            "fork_modes": sorted({str(x.get("fork_mode") or "") for x in all_res if x.get("fork_mode")}),
-            "adjudication": adjudication,
+            "ok": False,
+            "posted": False,
+            "timed_out": False,
+            "node_id": nid,
+            "round": round_label,
+            "fork_mode": fork_mode,
+            "error": last_err,
         }
 
-    def _generate_session1_two_step_minutes(
+    def advance_conference(self, conf: dict[str, Any]) -> dict[str, Any]:
+        """单幕权威推进双场无主席海报会 / 三席算力局（每幕先从 DB 重读权威快照，清 #32/#33/#34）。"""
+        cid = str(conf.get("conference_id") or "").strip()
+        if not cid:
+            return {"ok": False, "advanced": False, "conference_id": "", "error": "缺少 conference_id"}
+
+        # 优先重读 DB 最新权威行，确保不拿着陈旧内存快照推进（无 DB 时回退入参供离线单测兼容）
+        db_row = self._read_conference_row(cid)
+        eff_conf = {**conf, **db_row} if db_row else dict(conf)
+        qid = str(eff_conf.get("question_id") or "Q1")
+        wave_no = int(eff_conf.get("wave_no") or 1)
+        status = str(eff_conf.get("status") or "SESSION1_R1_POSTERS").strip().upper()
+
+        if status not in EXECUTABLE_CONFERENCE_STATUSES:
+            self._log(f"[conference:{cid}] 状态 {status} 非可执行海报会阶段，安全跳过")
+            return {"ok": True, "skipped": True, "advanced": False, "conference_id": cid, "status": status}
+
+        board_st = self._parse_json_obj(eff_conf.get("board_state") or eff_conf.get("board_state_json"), {})
+        agenda = self._parse_json_obj(eff_conf.get("agenda") or eff_conf.get("agenda_json"), {})
+        posts = self._extract_posts(eff_conf, board_st)
+        human_agenda = str(agenda.get("human_agenda_md") or eff_conf.get("human_agenda_md") or "").strip()
+        open_questions = [str(q) for q in (agenda.get("questions") or []) if str(q or "").strip()]
+        s1_memo_md = str(board_st.get("session1_memo_md") or board_st.get("session1_minutes_md") or "").strip()
+        s2_brief_md = str(board_st.get("session2_brief_md") or board_st.get("session1_minutes_md") or "").strip()
+
+        # ====================================================================
+        # 1. SESSION{1|2}_R1_POSTERS：全并发背靠背张贴海报
+        #    仅对外聘客座学者保留原版 900s 宽裕护栏；一线探索者仅受 420s 静止看门狗约束（清 #34）
+        # ====================================================================
+        if status in ("SESSION1_R1_POSTERS", "SESSION2_R1_POSTERS"):
+            session_no = 1 if status == "SESSION1_R1_POSTERS" else 2
+            round_no = 1 if session_no == 1 else 4
+            roster, _ = self._build_roster(eff_conf, board_st, session_no)
+            if not roster:
+                return {"ok": False, "advanced": False, "conference_id": cid, "status": status, "error": "R1 参会席位列表为空"}
+            spoken = self._spoken_in_round(posts, round_no)
+            pending = [s for s in roster if s["node_id"] not in spoken]
+            if not pending:
+                return {"ok": True, "advanced": True, "conference_id": cid, "status": status, "results": []}
+
+            chair_sb = self._stage_conf_sandbox(cid)
+            distinct_pool = self._router.get_distinct_model_pool(qid)
+            advisor_wait_sec = max(60.0, float(self._policy.r1_hard_wait_sec or ADVISOR_R1_GRACE_WAIT_SEC))
+            self._log(f"[conference:{cid}] 进入 S{session_no}_R1 (round={round_no})，待发 {len(pending)}/{len(roster)}")
+
+            r1_results: list[dict[str, Any]] = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, max(1, len(pending)))) as pool:
+                futs = []
+                for seat in pending:
+                    is_adv = bool(seat.get("is_advisor"))
+                    seat_liveness = (
+                        TurnLivenessPolicy(
+                            idle_timeout_sec=self._liveness.idle_timeout_sec,
+                            soft_deadline_sec=advisor_wait_sec,
+                        )
+                        if is_adv
+                        else self._liveness
+                    )
+                    prompt = build_poster_r1_message(
+                        cid=cid,
+                        qid=qid,
+                        wave_no=wave_no,
+                        session_no=session_no,
+                        seat=seat,
+                        is_advisor=is_adv,
+                        round_no=round_no,
+                        questions=open_questions,
+                        human_agenda=human_agenda,
+                        session1_minutes_md=s2_brief_md if session_no == 2 else "",
+                    )
+                    futs.append(
+                        pool.submit(
+                            self._run_seat_single_beat,
+                            cid=cid,
+                            qid=qid,
+                            session_no=session_no,
+                            seat=seat,
+                            round_label=f"S{session_no}_R1",
+                            prompt_text=prompt,
+                            chair_sandbox=chair_sb,
+                            distinct_pool=distinct_pool,
+                            liveness=seat_liveness,
+                            archive_on_complete=False,
+                        )
+                    )
+                for f in futs:
+                    r1_results.append(f.result())
+
+            failed_ids = [r["node_id"] for r in r1_results if not r.get("posted")]
+            if failed_ids:
+                grace = self._cp(
+                    "control_plane/finalize_r1_posters_timeout",
+                    {"conference_id": cid, "absent_node_ids": failed_ids},
+                )
+                gdata = grace.get("data") if isinstance(grace.get("data"), dict) else {}
+                if grace.get("ok") and gdata.get("transitioned"):
+                    self._log(f"[conference:{cid}] S{session_no}_R1 >=80% 长尾宽裕推进，缺席 {failed_ids}")
+                    return {"ok": True, "advanced": True, "graceful_timeout": True, "conference_id": cid, "status": status, "results": r1_results}
+                return {"ok": False, "advanced": False, "conference_id": cid, "status": status, "failed_seats": failed_ids, "results": r1_results}
+            return {"ok": True, "advanced": True, "conference_id": cid, "status": status, "results": r1_results}
+
+        # ====================================================================
+        # 2. SESSION{1|2}_R2_VISITING：微批次自然拥挤度逛摊（确定性洗牌 + 实时访问数，清 #8）
+        # ====================================================================
+        if status in ("SESSION1_R2_VISITING", "SESSION2_R2_VISITING"):
+            session_no = 1 if status == "SESSION1_R2_VISITING" else 2
+            r1_round = 1 if session_no == 1 else 4
+            round_no = 2 if session_no == 1 else 5
+            _, present = self._build_roster(eff_conf, board_st, session_no)
+            seat_by_id = {s["node_id"]: s for s in present}
+            raw_batches = board_st.get("r2_batches") if isinstance(board_st.get("r2_batches"), list) and board_st.get("r2_batches") else [[s["node_id"] for s in present]]
+            batch_idx = max(0, min(len(raw_batches) - 1, int(board_st.get("r2_current_batch_idx") or 0)))
+            cur_batch_ids = [str(x) for x in (raw_batches[batch_idx] or [])]
+            spoken = self._spoken_in_round(posts, round_no)
+            pending = [seat_by_id[nid] for nid in cur_batch_ids if nid not in spoken and nid in seat_by_id]
+            if not pending:
+                return {"ok": True, "advanced": True, "conference_id": cid, "status": status, "results": []}
+
+            r1_posts = self._posts_in_round(posts, r1_round)
+            visit_counts = board_st.get("r2_visit_counts") if isinstance(board_st.get("r2_visit_counts"), dict) else {}
+            chair_sb = self._stage_conf_sandbox(cid)
+            distinct_pool = self._router.get_distinct_model_pool(qid)
+            self._log(f"[conference:{cid}] 进入 S{session_no}_R2 批次 {batch_idx + 1}/{len(raw_batches)}，待发 {len(pending)}")
+
+            r2_results: list[dict[str, Any]] = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(pending))) as pool:
+                futs = []
+                for seat in pending:
+                    prompt = build_poster_r2_message(
+                        cid=cid,
+                        wave_no=wave_no,
+                        session_no=session_no,
+                        seat=seat,
+                        round_no=round_no,
+                        r1_posts=r1_posts,
+                        visit_counts=visit_counts,
+                        batch_idx=batch_idx,
+                        batch_count=len(raw_batches),
+                        human_agenda=human_agenda,
+                    )
+                    futs.append(
+                        pool.submit(
+                            self._run_seat_single_beat,
+                            cid=cid,
+                            qid=qid,
+                            session_no=session_no,
+                            seat=seat,
+                            round_label=f"S{session_no}_R2",
+                            prompt_text=prompt,
+                            chair_sandbox=chair_sb,
+                            distinct_pool=distinct_pool,
+                            liveness=self._liveness,
+                            archive_on_complete=False,
+                        )
+                    )
+                for f in futs:
+                    r2_results.append(f.result())
+
+            all_ok = all(r.get("posted") for r in r2_results)
+            return {"ok": all_ok, "advanced": all_ok, "conference_id": cid, "status": status, "results": r2_results}
+
+        # ====================================================================
+        # 3. SESSION{1|2}_R3_CHECKOUT：定向回读 R2 + 夜科学/OPEN 池体检 + 场后归档临时 Fork（清 #9）
+        # ====================================================================
+        if status in ("SESSION1_R3_CHECKOUT", "SESSION2_R3_CHECKOUT"):
+            session_no = 1 if status == "SESSION1_R3_CHECKOUT" else 2
+            r1_round = 1 if session_no == 1 else 4
+            r2_round = 2 if session_no == 1 else 5
+            round_no = 3 if session_no == 1 else 6
+            _, present = self._build_roster(eff_conf, board_st, session_no)
+            spoken = self._spoken_in_round(posts, round_no)
+            pending = [s for s in present if s["node_id"] not in spoken]
+            if not pending:
+                return {"ok": True, "advanced": True, "conference_id": cid, "status": status, "results": []}
+
+            r1_posts = self._posts_in_round(posts, r1_round)
+            r2_posts = self._posts_in_round(posts, r2_round)
+            r1_no_by_node = {str(p.get("node_id") or ""): int(p.get("post_no") or 0) for p in r1_posts}
+            node_by_r1_no = {int(p.get("post_no") or 0): str(p.get("node_id") or "") for p in r1_posts}
+            chair_sb = self._stage_conf_sandbox(cid)
+            distinct_pool = self._router.get_distinct_model_pool(qid)
+            self._log(f"[conference:{cid}] 进入 S{session_no}_R3 (CHECKOUT)，待发 {len(pending)}")
+
+            r3_results: list[dict[str, Any]] = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, max(1, len(pending)))) as pool:
+                futs = []
+                for seat in pending:
+                    nid = seat["node_id"]
+                    my_r1_no = r1_no_by_node.get(nid, 0)
+                    incoming_r2_nos = [
+                        int(p.get("post_no") or 0)
+                        for p in r2_posts
+                        if nid in (p.get("target_node_ids") or [])
+                        or (my_r1_no > 0 and my_r1_no in [int(x) for x in (p.get("reply_to_post_nos") or [])])
+                    ]
+                    my_r2 = next((p for p in r2_posts if str(p.get("node_id") or "") == nid), None)
+                    visited_hosts: set[str] = set()
+                    if isinstance(my_r2, dict):
+                        for t in my_r2.get("target_node_ids") or []:
+                            visited_hosts.add(str(t))
+                        for rno in my_r2.get("reply_to_post_nos") or []:
+                            host = node_by_r1_no.get(int(rno))
+                            if host:
+                                visited_hosts.add(host)
+                    visited_booth_r2_nos = [
+                        int(p.get("post_no") or 0)
+                        for p in r2_posts
+                        if str(p.get("node_id") or "") != nid and str(p.get("node_id") or "") in visited_hosts
+                    ]
+                    prompt = build_poster_r3_message(
+                        cid=cid,
+                        wave_no=wave_no,
+                        session_no=session_no,
+                        seat=seat,
+                        is_advisor=bool(seat.get("is_advisor")),
+                        round_no=round_no,
+                        incoming_r2_nos=incoming_r2_nos,
+                        visited_booth_r2_nos=visited_booth_r2_nos,
+                        human_agenda=human_agenda,
+                    )
+                    futs.append(
+                        pool.submit(
+                            self._run_seat_single_beat,
+                            cid=cid,
+                            qid=qid,
+                            session_no=session_no,
+                            seat=seat,
+                            round_label=f"S{session_no}_R3",
+                            prompt_text=prompt,
+                            chair_sandbox=chair_sb,
+                            distinct_pool=distinct_pool,
+                            liveness=self._liveness,
+                            archive_on_complete=True,
+                        )
+                    )
+                for f in futs:
+                    r3_results.append(f.result())
+
+            all_ok = all(r.get("posted") for r in r3_results)
+            return {"ok": all_ok, "advanced": all_ok, "conference_id": cid, "status": status, "results": r3_results}
+
+        # ====================================================================
+        # 4. SESSION1_MINUTES：library_chronicler 同会话两步调用 publish_topic_survey（清 #10）
+        #    ① wave_<W>_session1_memo（详尽备忘录归档 + 供算力小局）
+        #    ② wave_<W>_session1_brief（~750 字前简后阔轻导引，内核原子切入 SESSION2_R1_POSTERS）
+        # ====================================================================
+        if status == "SESSION1_MINUTES":
+            return self._run_session1_minutes_two_step(cid=cid, qid=qid, wave_no=wave_no, posts=posts, has_memo=bool(s1_memo_md))
+
+        # ====================================================================
+        # 5. PORTFOLIO_COUNCIL：2 位从未在学术场发言的异构旁观建议官真并发背靠背执行（清 #11, #35）
+        # ====================================================================
+        if status == "PORTFOLIO_COUNCIL":
+            return self._run_portfolio_council(
+                cid=cid,
+                qid=qid,
+                wave_no=wave_no,
+                board_st=board_st,
+                posts=posts,
+                s1_memo_md=s1_memo_md,
+                human_agenda=human_agenda,
+            )
+
+        # ====================================================================
+        # 6. ADJUDICATING：支持 0/1 末端冷启动 + 终局算力决策官一次性落槌（清 #12, #32, #33, #35）
+        # ====================================================================
+        if status == "ADJUDICATING":
+            return self._run_adjudicating(
+                cid=cid,
+                qid=qid,
+                wave_no=wave_no,
+                posts=posts,
+                s1_memo_md=s1_memo_md,
+                human_agenda=human_agenda,
+            )
+
+        return {"ok": False, "advanced": False, "conference_id": cid, "status": status, "error": f"未处理状态 {status}"}
+
+    def _run_session1_minutes_two_step(
         self,
-        conference_id: str,
-        seat_results: list[dict[str, Any]],
         *,
-        existing_memo_md: str = "",
-    ) -> tuple[str, str]:
-        """M-14 ③ 同会话两步双纪要：先写详尽备忘录，同会话命中 KV Cache 续写 ~750 字第二场互补轻导引。"""
-        sid = f"gw-chron-{conference_id}-s1min"
+        cid: str,
+        qid: str,
+        wave_no: int,
+        posts: list[dict[str, Any]],
+        has_memo: bool,
+    ) -> dict[str, Any]:
+        sid = f"gw-chron-{cid}-s1min"
         neutral_cwd = self._ws / ".greatwall_runtime" / "neutral_cwd"
         neutral_cwd.mkdir(parents=True, exist_ok=True)
-        resume_ref = self._router.get_resumable_ref(sid) if existing_memo_md else None
+        resume_ref = self._router.get_resumable_ref(sid) if has_memo else None
+        view = resolve_role_view("library_chronicler", phase="NORMAL")
         drv, handle, _ = self._router.open_role_session(
             logical_sid=sid,
             role="library_chronicler",
             cwd=neutral_cwd,
-            seed_key=f"minutes:{conference_id}",
-            conference_id=conference_id,
+            seed_key=f"minutes:{cid}",
+            conference_id=cid,
+            question_id=qid,
             phase="NORMAL",
-            readonly=True,
-            mcp_readonly=False,
-            zero_local_tools=True,
-            include_phase0_external_tools=False,
+            view=view,
             resume_ref=resume_ref,
         )
+        memo_ok = has_memo
+        brief_ok = False
         try:
-            brief = "\n".join(
-                f"- `{r.get('node_id')}` ({r.get('round')}, {r.get('harness')}, {r.get('fork_mode')}): {str(r.get('reply') or '')[:180]}"
-                for r in seat_results[:16]
-            )
-            memo_md = existing_memo_md.strip()
-            if not memo_md:
-                p_memo = (
-                    f"【第一场海报会详尽备忘录 · conference_id={conference_id}】\n"
-                    f"请先调用 `read_conference_posts(conference_id='{conference_id}')` 精读第一场全部帖文，撰写《第一场详尽备忘录》（1200–2500字，忠实保留各方分歧、反例与实证边界，专供后续独立算力局审阅）：\n{brief}"
-                )
-                r1 = drv.run_turn(handle, p_memo, timeout_sec=300.0, idle_timeout_sec=180.0)
-                memo_md = (r1.assistant_text or brief or "（第一场备忘录生成为空）").strip()
-
-            p_brief = (
-                "【同会话续写 · 第二场互补轻导引（~750字）】\n"
-                + (f"已知第一场备忘录摘要：\n{memo_md[:2400]}\n\n" if existing_memo_md else "")
-                + "请在不制造从众共识的前提下，提炼一份约 750 字的《第二场互补轻导引》：列出第一场尚未触及的空白盲区、最尖锐的未解对峙与值得第二场反方向深挖的切入点。"
-            )
-            r2 = drv.run_turn(handle, p_brief, timeout_sec=240.0, idle_timeout_sec=150.0)
-            s2_brief = (r2.assistant_text or memo_md[:900]).strip()
-            return memo_md, s2_brief
-        finally:
-            self._router.close_role_session(drv, handle)
-
-    def run_three_seat_portfolio_bureau(
-        self,
-        conference_id: str,
-        minutes_md: str,
-        *,
-        council_ids: tuple[str, ...] = ("council_alpha", "council_beta"),
-        existing_posts: list[dict[str, Any]] | None = None,
-        skip_advisors: bool = False,
-    ) -> dict[str, Any]:
-        """三席算力制衡局（支持断电幂等跳过已交卷的旁观建议官）。"""
-        bureau_cwd = self._stage_conf_sandbox(conference_id)
-        spoken_r7 = self._spoken_in_round(list(existing_posts or []), 7)
-
-        def _run_advisor(cid_seat: str, idx: int, avoid: set[tuple[str, str]]) -> tuple[str, tuple[str, str], bool]:
-            sid = f"port_adv_{conference_id}_{cid_seat}_{int(time.time())}"
-            drv, handle, _ = self._router.open_role_session(
-                logical_sid=sid,
-                role="portfolio_advisor",
-                cwd=bureau_cwd,
-                seed_key=f"portfolio_advisor:{conference_id}:{cid_seat}",
-                node_id=cid_seat,
-                conference_id=conference_id,
-                phase="NORMAL",
-                readonly=True,
-                mcp_readonly=False,
-                zero_local_tools=False,
-                include_phase0_external_tools=False,
-                avoid_models=avoid,
-            )
-            try:
+            if not memo_ok:
+                r1_nos = [int(p.get("post_no") or 0) for p in self._posts_in_round(posts, 1)]
+                r2_nos = [int(p.get("post_no") or 0) for p in self._posts_in_round(posts, 2)]
+                r3_nos = [int(p.get("post_no") or 0) for p in self._posts_in_round(posts, 3)]
                 self._gw.drain_turn_signals(sid)
-                prompt = (
-                    f"【三席算力制衡局 · 独立旁观建议官 `{cid_seat}`（#{idx}）· conference_id={conference_id}】\n"
-                    f"第一场纪要参考：\n{minutes_md[:2500]}\n\n"
-                    f"请先调用 `get_conference_dossier(conference_id='{conference_id}')` 与 `read_conference_posts(conference_id='{conference_id}')` 审阅全场账本与结账笔记，"
-                    f"然后调用 `submit_conference_statement(conference_id='{conference_id}', node_id='{cid_seat}', round_no=7, speech_act='PORTFOLIO_ADVICE', ready_to_converge=True或False, statement_md=...)` 提交背靠背独立算力配置建议（请按实际研究成熟度自主判断 `ready_to_converge`）！"
+                p_memo = build_session1_memo_chronicler_prompt(cid=cid, qid=qid, wave_no=wave_no, r1_nos=r1_nos, r2_nos=r2_nos, r3_nos=r3_nos)
+                r1 = drv.run_turn(handle, p_memo, liveness=self._liveness)
+                sigs1 = self._gw.drain_turn_signals(sid)
+                memo_ok = any(s.get("tool") == "publish_topic_survey" and s.get("ok") for s in sigs1)
+                if not memo_ok and r1.ok:
+                    drv.run_turn(
+                        handle,
+                        f'系统尚未收到第一份备忘录 `publish_topic_survey(topic_slug="wave_{wave_no}_session1_memo", ...)` 成功落盘回执，请立即调用该工具归档第一份备忘录！',
+                        liveness=self._liveness,
+                    )
+                    sigs1b = self._gw.drain_turn_signals(sid)
+                    memo_ok = any(s.get("tool") == "publish_topic_survey" and s.get("ok") for s in sigs1b)
+                if not memo_ok:
+                    return {"ok": False, "advanced": False, "conference_id": cid, "status": "SESSION1_MINUTES", "error": "session1_memo_not_published"}
+
+            # 同会话续写第二份 ~750 字《第二场互补交流轻导引》（命中 KV Cache，无需重读全部帖文）
+            self._gw.drain_turn_signals(sid)
+            p_brief = build_session2_brief_chronicler_prompt(cid=cid, qid=qid, wave_no=wave_no)
+            r2 = drv.run_turn(handle, p_brief, liveness=self._liveness)
+            sigs2 = self._gw.drain_turn_signals(sid)
+            brief_ok = any(s.get("tool") == "publish_topic_survey" and s.get("ok") for s in sigs2)
+            if not brief_ok and r2.ok:
+                drv.run_turn(
+                    handle,
+                    f'系统尚未收到第二份轻导引 `publish_topic_survey(topic_slug="wave_{wave_no}_session1_brief", ...)` 成功落盘回执，请立即调用该工具完成归档并开启第二场！',
+                    liveness=self._liveness,
                 )
-                res = drv.run_turn(handle, prompt, timeout_sec=300.0, idle_timeout_sec=180.0)
-                sigs = self._gw.drain_turn_signals(sid)
-                submitted = any(s.get("tool") == "submit_conference_statement" and s.get("ok") for s in sigs)
-                return (res.assistant_text or "").strip(), (handle.harness, handle.model), submitted
-            finally:
-                self._router.close_role_session(drv, handle)
+                sigs2b = self._gw.drain_turn_signals(sid)
+                brief_ok = any(s.get("tool") == "publish_topic_survey" and s.get("ok") for s in sigs2b)
+            return {
+                "ok": bool(memo_ok and brief_ok),
+                "advanced": bool(memo_ok and brief_ok),
+                "conference_id": cid,
+                "status": "SESSION1_MINUTES",
+                "memo_published": memo_ok,
+                "brief_published": brief_ok,
+            }
+        finally:
+            self._router.close_role_session(drv, handle, archive=bool(memo_ok and brief_ok))
 
-        adv_texts: list[str] = []
-        adv_used: list[tuple[str, str]] = []
-        adv_ok_flags: list[bool] = []
-        avoid_set: set[tuple[str, str]] = set()
-        for idx, cid_seat in enumerate(council_ids, start=1):
-            if skip_advisors or cid_seat in spoken_r7:
-                adv_texts.append(f"（`{cid_seat}` 已在重启前交卷，详见 `read_conference_posts(round_no=7)`）")
-                adv_used.append(("resumed", ""))
-                adv_ok_flags.append(True)
-                continue
-            txt, used, ok_f = _run_advisor(cid_seat, idx, avoid_set)
-            adv_texts.append(txt)
-            adv_used.append(used)
-            adv_ok_flags.append(ok_f)
-            avoid_set.add(used)
+    def _run_portfolio_council(
+        self,
+        *,
+        cid: str,
+        qid: str,
+        wave_no: int,
+        board_st: dict[str, Any],
+        posts: list[dict[str, Any]],
+        s1_memo_md: str,
+        human_agenda: str,
+    ) -> dict[str, Any]:
+        """两席独立旁观建议官真并发背靠背执行，经 `RoleViewSpec` 物理禁调 `submit_conference_verdict`（清 #11, #35）。"""
+        raw_councils = board_st.get("portfolio_advisors")
+        councils = (
+            [c for c in raw_councils if isinstance(c, dict) and c.get("node_id")]
+            if isinstance(raw_councils, list) and raw_councils
+            else [{"node_id": "council_alpha"}, {"node_id": "council_beta"}]
+        )
+        spoken_r7 = self._spoken_in_round(posts, 7)
+        pending = [(idx, c) for idx, c in enumerate(councils) if str(c["node_id"]) not in spoken_r7]
+        if not pending:
+            return {"ok": True, "advanced": True, "conference_id": cid, "status": "PORTFOLIO_COUNCIL", "advisors": []}
 
-        adj_sid = f"port_adj_{conference_id}_{int(time.time())}"
+        s1_r3_nos = [int(p.get("post_no") or 0) for p in self._posts_in_round(posts, 3)]
+        s2_r3_nos = [int(p.get("post_no") or 0) for p in self._posts_in_round(posts, 6)]
+        bureau_cwd = self._stage_conf_sandbox(cid)
+        distinct_pool = self._router.get_distinct_model_pool(qid)
+        view = resolve_role_view("portfolio_advisor", phase="PORTFOLIO_COUNCIL")
+
+        def _exec_advisor(idx: int, seat: dict[str, Any]) -> dict[str, Any]:
+            nid = str(seat["node_id"])
+            # 与学术场客座学者错开顺位，最大化异构制衡视角
+            cand = self._pick_distinct_candidate(distinct_pool, idx + 1)
+            prompt = build_portfolio_advisor_message(
+                cid=cid,
+                qid=qid,
+                wave_no=wave_no,
+                seat=seat,
+                s1_r3_nos=s1_r3_nos,
+                s2_r3_nos=s2_r3_nos,
+                session1_memo_md=s1_memo_md,
+                human_agenda=human_agenda,
+            )
+            last_err = ""
+            for attempt in range(2):
+                sid = f"gw-council-{cid}-{nid}" + (f"-clean{attempt}" if attempt > 0 else "")
+                drv = None
+                handle = None
+                try:
+                    drv, handle, _ = self._router.open_role_session(
+                        logical_sid=sid,
+                        role="portfolio_advisor",
+                        prompt_variant="portfolio_advisor",
+                        cwd=bureau_cwd,
+                        seed_key=f"portfolio_advisor:{cid}:{nid}",
+                        node_id=nid,
+                        conference_id=cid,
+                        question_id=qid,
+                        phase="PORTFOLIO_COUNCIL",
+                        view=view,
+                        explicit_candidate=cand,
+                    )
+                    self._gw.drain_turn_signals(sid)
+                    res = drv.run_turn(handle, prompt, liveness=self._liveness)
+                    sigs = self._gw.drain_turn_signals(sid)
+                    submitted = any(s.get("tool") == "submit_conference_statement" and s.get("ok") for s in sigs)
+                    if not submitted and res.ok:
+                        drv.run_turn(
+                            handle,
+                            f'系统尚未收到成功的 `submit_conference_statement(conference_id="{cid}", node_id="{nid}", round_no=7, speech_act="PORTFOLIO_ADVICE", ...)` 落盘回执，请立即提交！',
+                            liveness=self._liveness,
+                        )
+                        sigs2 = self._gw.drain_turn_signals(sid)
+                        submitted = any(s.get("tool") == "submit_conference_statement" and s.get("ok") for s in sigs2)
+                    if submitted:
+                        return {"ok": True, "node_id": nid, "harness": handle.harness, "model": handle.model}
+                    last_err = res.error_message or res.stop_reason or "advice_not_submitted"
+                except Exception as exc:
+                    last_err = redact_sensitive_text(exc)
+                finally:
+                    if drv is not None and handle is not None:
+                        try:
+                            self._router.close_role_session(drv, handle, archive=True)
+                        except Exception:
+                            pass
+            return {"ok": False, "node_id": nid, "error": last_err}
+
+        results: list[dict[str, Any]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            futs = [pool.submit(_exec_advisor, idx, seat) for idx, seat in pending]
+            for f in futs:
+                results.append(f.result())
+
+        all_ok = all(r.get("ok") for r in results)
+        return {"ok": all_ok, "advanced": all_ok, "conference_id": cid, "status": "PORTFOLIO_COUNCIL", "advisors": results}
+
+    def _run_adjudicating(
+        self,
+        *,
+        cid: str,
+        qid: str,
+        wave_no: int,
+        posts: list[dict[str, Any]],
+        s1_memo_md: str,
+        human_agenda: str,
+    ) -> dict[str, Any]:
+        """终局算力决策官一次性落槌（清 #12, #32, #33, #35：支持 0 末端冷启动，强校验 `submit_conference_verdict` 落盘）。"""
+        s1_r3_nos = [int(p.get("post_no") or 0) for p in self._posts_in_round(posts, 3)]
+        s2_r3_nos = [int(p.get("post_no") or 0) for p in self._posts_in_round(posts, 6)]
+        advice_nos = [int(p.get("post_no") or 0) for p in self._posts_in_round(posts, 7)]
+        bureau_cwd = self._stage_conf_sandbox(cid)
+        sid = f"gw-chair-{cid}-adjudicator"
+        view = resolve_role_view("portfolio_adjudicator", stage="ADJUDICATING")
+
         drv, handle, _ = self._router.open_role_session(
-            logical_sid=adj_sid,
+            logical_sid=sid,
             role="portfolio_adjudicator",
+            prompt_variant="portfolio_adjudicator",
             cwd=bureau_cwd,
-            seed_key=f"portfolio_adjudicator:{conference_id}",
-            conference_id=conference_id,
-            phase="NORMAL",
-            readonly=True,
-            mcp_readonly=False,
-            zero_local_tools=False,
-            include_phase0_external_tools=False,
-            avoid_models={adv_used[0]} if adv_used else None,
+            seed_key=f"portfolio_adjudicator:{cid}",
+            conference_id=cid,
+            question_id=qid,
+            stage="ADJUDICATING",
+            view=view,
         )
         try:
-            self._gw.drain_turn_signals(adj_sid)
-            adv_summary = "\n\n".join(f"【匿名建议官 {cid_s}】\n{t[:1400]}" for cid_s, t in zip(council_ids, adv_texts))
-            prompt = (
-                f"【三席算力制衡局 · 终局算力决策官 · conference_id={conference_id}】\n"
-                f"一、海报会纪要：\n{minutes_md[:2000]}\n\n{adv_summary}\n\n"
-                f"请先调用 `get_conference_dossier(conference_id='{conference_id}')` 与 `read_conference_posts(conference_id='{conference_id}')` 核准精确 `family_id` 与 `lead_id`，"
-                "随后务必调用 `submit_conference_verdict` 一次性签发《资助公报》落库！"
+            self._gw.drain_turn_signals(sid)
+            prompt = build_portfolio_adjudicator_message(
+                cid=cid,
+                qid=qid,
+                wave_no=wave_no,
+                s1_r3_nos=s1_r3_nos,
+                s2_r3_nos=s2_r3_nos,
+                advice_nos=advice_nos,
+                session1_memo_md=s1_memo_md,
+                human_agenda=human_agenda,
             )
-            res = drv.run_turn(handle, prompt, timeout_sec=420.0, idle_timeout_sec=200.0)
-            sigs = self._gw.drain_turn_signals(adj_sid)
+            res = drv.run_turn(handle, prompt, liveness=self._liveness)
+            sigs = self._gw.drain_turn_signals(sid)
             verdict_ok = any(s.get("tool") == "submit_conference_verdict" and s.get("ok") for s in sigs)
             if not verdict_ok and res.ok:
                 drv.run_turn(
                     handle,
-                    "系统尚未收到成功的 `submit_conference_verdict` 回执，若会议已处可裁决态请立即调用 `submit_conference_verdict` 完成落库。",
-                    timeout_sec=240.0,
-                    idle_timeout_sec=150.0,
+                    f'系统尚未收到成功的 `submit_conference_verdict(conference_id="{cid}", ...)` 回执，请立即调用 `submit_conference_verdict` 签发《资助公报》完成落库！',
+                    liveness=self._liveness,
                 )
-                sigs2 = self._gw.drain_turn_signals(adj_sid)
+                sigs2 = self._gw.drain_turn_signals(sid)
                 verdict_ok = any(s.get("tool") == "submit_conference_verdict" and s.get("ok") for s in sigs2)
+            # 绝不放水 `verdict_ok or res.ok`（清 #33）
             return {
-                "ok": verdict_ok or res.ok,
+                "ok": verdict_ok,
+                "advanced": verdict_ok,
                 "verdict_submitted": verdict_ok,
-                "advisors_submitted": adv_ok_flags,
-                "advisors": [u[0] for u in adv_used],
+                "conference_id": cid,
+                "status": "ADJUDICATING",
                 "adjudicator": handle.harness,
-                "reply": res.assistant_text[:800],
+                "reply": (res.assistant_text or "")[:800],
             }
         finally:
-            self._router.close_role_session(drv, handle)
+            self._router.close_role_session(drv, handle, archive=True)
+
+    def run_conference(self, conf: dict[str, Any], *, max_steps: int = 24) -> dict[str, Any]:
+        """按幕循环推进完整双场海报会：每推进一幕强制重读 DB 权威快照，单幕无进展即诚实返回（清 #34）。"""
+        cid = str(conf.get("conference_id") or "").strip()
+        if not cid:
+            return {"ok": False, "conference_id": "", "error": "缺少 conference_id"}
+
+        steps_log: list[dict[str, Any]] = []
+        current_conf = dict(conf)
+        for _ in range(max(1, int(max_steps))):
+            db_row = self._read_conference_row(cid)
+            if db_row:
+                current_conf = {**current_conf, **db_row}
+            st = str(current_conf.get("status") or "").strip().upper()
+            if st not in EXECUTABLE_CONFERENCE_STATUSES:
+                if not steps_log:
+                    return {"ok": True, "skipped": True, "conference_id": cid, "status": st}
+                return {
+                    "ok": st in ("COMPLETED", "PENDING_HUMAN_APPROVAL"),
+                    "conference_id": cid,
+                    "final_status": st,
+                    "steps": steps_log,
+                }
+            step_res = self.advance_conference(current_conf)
+            steps_log.append(step_res)
+            if step_res.get("skipped"):
+                return step_res
+            if not step_res.get("ok") or not step_res.get("advanced"):
+                return {
+                    "ok": False,
+                    "conference_id": cid,
+                    "final_status": st,
+                    "steps": steps_log,
+                    "error": step_res.get("error") or f"幕次 {st} 未推进",
+                }
+            # 若无真实 DB 落库推进（例如纯内存 mock），避免空转直接单幕返回
+            next_row = self._read_conference_row(cid)
+            if not next_row:
+                return {"ok": True, "conference_id": cid, "final_status": st, "steps": steps_log}
+            next_st = str(next_row.get("status") or "").strip().upper()
+            if next_st in ("COMPLETED", "PENDING_HUMAN_APPROVAL"):
+                return {"ok": True, "conference_id": cid, "final_status": next_st, "steps": steps_log}
+            current_conf = {**current_conf, **next_row}
+        return {"ok": False, "conference_id": cid, "error": "超过单次最大幕次推进步数", "steps": steps_log}

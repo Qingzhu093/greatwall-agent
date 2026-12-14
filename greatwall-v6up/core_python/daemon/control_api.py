@@ -141,8 +141,7 @@ class LocalControlApiServer:
                             "workspace_root": ws,
                             "node_id": nid,
                             "actor_source": "human_ui",
-                            "human_note_md": str(body.get("note") or ""),
-                            "reason": "human_handback",
+                            "cross_branch_note": str(body.get("note") or ""),
                         },
                     )
                     self._send(200, res)

@@ -1,7 +1,7 @@
 # GreatWall Agent (`v0.5.0`) 系统架构白皮书
 
 > **版本与定位**：本文是 **GreatWall Agent `v0.5.0`**（Apache 2.0 + DCO）的系统级架构总纲。本文面向**没有任何历史对话上下文**的开源协作者、多智能体科研系统研究者与二次开发工程师，用清晰、完整的自然语言系统阐述整座架构的设计动机、双模运行全景、多 Harness 协议适配边界、角色物理分权与四大工程子系统。  
-> **配套权威手册体系**（全部与 `v0.5.0` 100% 对齐）：
+> **配套权威手册体系**（按 v0.5 系列组织，历史宿主试验保留原环境说明）：
 > - 四大子系统零前提详述白皮书与全量数据/工具参考手册：[`docs/agent_kb_v0_3/README.md`](./docs/agent_kb_v0_3/README.md)
 > - 总纲导航、8 角色窄工具总表与统一门禁规范：[`docs/agent_kb_v0_3/agent_kb_v0_3_00_INDEX_总导航_三层职责分离与里程碑路线.md`](./docs/agent_kb_v0_3/agent_kb_v0_3_00_INDEX_总导航_三层职责分离与里程碑路线.md)
 > - 全量数据模型、SQLite DDL、触发器与工具契约参考：[`docs/agent_kb_v0_3/agent_kb_v0_3_04_数据模型与旧库迁移_精确SQLite_DDL与工具契约增量.md`](./docs/agent_kb_v0_3/agent_kb_v0_3_04_数据模型与旧库迁移_精确SQLite_DDL与工具契约增量.md)
@@ -47,26 +47,28 @@ greatwall-v6up/
 │   ├── prompts/
 │   │   ├── meta_reflection_categories.yaml    # 11 维通用外部专家反思题库（S01–S11，含范式忠实度与高风险跃迁）
 │   │   ├── holiday_prompts.yaml               # 62% 双拍夜科学脱锚绿洲 24+3 全中文启发题库
-│   │   └── companion_*.md                     # 保 KV Cache 的伴随导师四阶段分节任务书
+│   │   └── companion_*.md                     # 保 KV Cache 的伴随导师三阶段分节任务书（PRE_SPAWN / REFLECT_37 / HANDOFF）
 │   ├── evaluators/                            # 隔离执行与多形态工具适配器（isolated_runner / cli_runner / win32_job_guard）
 │   ├── plugins/                               # 随仓开源科学插件参考实现（sympy_mcp_server.py 只读符号代数 MCP 与 sympy_skill/ 技能卡）
-│   ├── runtime/                               # 统一 7 方法契约的高保真原生多 Harness 驱动栈（0 行自写认证、四家去污隔离）
-│   │   ├── session_interface.py               # 7 方法统一契约（HarnessSessionDriver / PersistedSessionRef / UsageSnapshot）与四家工具命名导引
-│   │   ├── session_store.py                   # 跨进程、跨重启持久会话定位注册表（支撑封存后数小时无损本体 Fork）
-│   │   ├── antigravity_driver.py & gw_agy_hook.py # Antigravity G3 官方 agy acp + 官方 6 钩子（0ms 读写锁、零毒化水位刹停、同 cwd 深拷贝 .db 本体 Fork）
-│   │   ├── opencode_serve_driver.py & _opencode_http.py # OpenCode V2 专属 opencode serve（port=0 防撞桌面端、PATCH 热切只读、跨进程共享 DB 原生 Fork）
-│   │   ├── codex_appserver_driver.py          # Codex 全院单常驻 codex app-server + 单共享 CODEX_HOME（彻底消灭 387MB/会话复制、单 Turn OS 只读沙箱、原生 thread/fork）
-│   │   ├── claude_sdk_driver.py               # Claude stream-json 原生驱动（M-18 强制显式 ANTHROPIC_API_KEY 防封校验，支持 --fork-session）
-│   │   ├── driver.py & acp_driver.py          # 宿主能力矩阵、三档诚实认证与 ACP v2/v1 单读泵多路复用底层引擎（支持 steer() 与事件回调）
-│   │   ├── sanitizers.py & hardening.py       # 四家纯净去污启动器、Windows 原生 codex.exe 解包、NO_PROXY / 线程限核 / 128MiB NDJSON 缓冲与隐形 Git 快照
-│   │   ├── trace_projection.py & auth_manager.py & cli_doctor.py # 统一 .greatwall_trace/ 投影、FactLogEdgeRecorder 认知边、四家官方合规登录验真与本机健康体检
+│   ├── runtime/                               # 唯一视图契约 + 极简看门狗 + 按厂商物理分家的防腐驱动栈（0 行自写认证）
+│   │   ├── contracts.py                       # 唯一视图真相源（RoleViewSpec / LocalAccessLevel / WebAccessLevel / resolve_role_view）与 7 方法 HarnessSessionDriver 契约
+│   │   ├── liveness.py                        # 全院唯一 420s 流式静止看门狗（TurnLivenessPolicy / TurnLivenessTracker，在途工具自动续命）
+│   │   ├── env_probe.py & sanitizers.py       # 纯净本机 CLI 探针、凭证单调回写与去污启动分发门面
+│   │   ├── session_store.py & trace_projection.py # 跨进程持久会话注册表、统一 .greatwall_trace/ 投影与 FactLogEdgeRecorder 认知边
+│   │   ├── adapters/                          # 按厂商物理隔离的四家防腐区（每家内聚 driver + sanitizer + 私有桥）
+│   │   │   ├── antigravity/                   # Antigravity G3 官方 agy acp + 官方 6 钩子 + -32602 重试 + 同 cwd 深拷贝本体只读 Fork
+│   │   │   ├── opencode/                      # OpenCode V2 专属 serve --port 0 + RoleViewSpec 权限映射 + PATCH 热切只读 + 原生 Fork
+│   │   │   ├── codex/                         # Codex 全院单常驻 app-server + 单共享 CODEX_HOME + reasoning 落盘 + NONE/READONLY 严隔离
+│   │   │   └── claude/                        # Claude stream-json 原生驱动（M-18 强制显式 ANTHROPIC_API_KEY 防封校验）
+│   │   └── hardening.py & auth_manager.py & cli_doctor.py # 环境加固、隐形 Git 快照、官方合规登录验真与本机健康体检
 │   ├── daemon/                                # 脱离 DSH 的独立纯 Python 无头多波编排守护进程（python -m core_python.daemon.cli）
-│   │   ├── loop.py & cli.py & control_api.py  # GreatWallDaemon 主调度循环、CLI 运维入口与 127.0.0.1 Bearer Token 轻量控制面
-│   │   ├── driver_router.py                   # 四家原生驱动池、逻辑子角色→8 规范 MCP 角色映射、本地/MCP 只读解耦与冷却避让路由
-│   │   ├── explorer_runner.py                 # 探索节点全生命周期（PRE_SPAWN / 精确水位刹停 / 37% 跨平台反思 / 62% 双拍夜科学 / 85% 隐形快照传灯与伴随封存）
-│   │   ├── governance_runner.py               # 颠倒双盲审 S1/S2（含退修刷新 CLAIMS_TO_VERIFY）、外藏采编、仪器工单与动态专题综述
-│   │   ├── conference_runner.py               # 双场无主席海报会 7 幕状态机（跨进程本体 Fork + 跨界客座学者 + 两步双纪要）与三席算力制衡局
-│   │   ├── effects_consumer.py & telemetry.py # Outbox 快/慢双泳道 60s 租约消费者（含在线 steer 热注入）与遥测/锚点卡导出
+│   │   ├── loop.py & worker_slots.py          # GreatWallDaemon 主调度循环、三桶动态槽位（normal/revise_short/human_reserve）与指数退避熔断
+│   │   ├── cli.py & chief_mcp_server.py & control_api.py # CLI 运维入口、gw mcp-chief 标准 stdio 入口与 127.0.0.1 Bearer Token 轻量控制面
+│   │   ├── driver_router.py                   # 唯一消费 RoleViewSpec 的驱动池、实时 DB 异构模型路由与全院对称反同构避让
+│   │   ├── prompt_builders.py & explorer_runner.py # 1:1 零缩水微观提示词与全生命周期（0% 全卷开局 / 37% 反思 / 62% 脱锚夜科学 / 85% 全程只读双拍传灯）
+│   │   ├── governance_runner.py               # 颠倒双盲审 S1/S2 物理互斥、外藏采编、仪器工单、双路径全景综述与 Stage 3 终签
+│   │   ├── conference_prompts.py & conference_runner.py # 单幕权威推进的双场无主席海报会（原工作树只读 Fork + 两步双纪要）与三席真并发制衡局
+│   │   ├── effects_consumer.py & telemetry.py # Outbox 快/慢双泳道 60s 租约消费者（含在线 steer 热注入与完整综述字段透传）与遥测导出
 │   │   └── process_supervisor.py & memory_guard.py & usage_cooldown.py # Win32 Job Object + PID 三元组零误杀收割、WAL 检查点、4GB 内存护栏与三家 429/403 冷却器
 │   ├── mcp_server/
 │   │   ├── db/                                # SQLite WAL 单写者数据底座（34 纯净业务表 + 2 只读视图 + 5 防篡改触发器 + 幂等热迁移）
@@ -194,7 +196,7 @@ flowchart TB
     end
 
     subgraph MICRO["微观与谱系层（后勤与谱系工程 · 类 GitHub 微仓库 × 匀称节律）"]
-        TREE["只追加学派谱系树 (method_families DAG · 正线演化树 × 独立稿件退修轨双列解耦)<br/>pull_lineage(tree <10KB 永不截断 OPEN 工单与夜科学 / readme 聚合多稿回执 / filter / checkout)<br/>统一空白桌面 + Git 路线 B+（硬链接 · .gitignore · Post-Seal GC）× 伴随自主 Push<br/>前辈会议结账手记自动本地投影 (.greatwall_donors/_wave_<W>_checkout_notes.md)"]
+        TREE["只追加学派谱系树 (method_families DAG · 正线演化树 × 独立稿件退修轨双列解耦)<br/>pull_lineage(tree <10KB 永不截断 OPEN 工单与夜科学 / readme 聚合多稿回执 / filter / checkout)<br/>统一空白桌面 + Git 路线 B+（独立只读输入 · .gitignore · Post-Seal GC）× 伴随自主 Push<br/>前辈会议结账手记自动本地投影 (.greatwall_donors/_wave_<W>_checkout_notes.md)"]
         PAIR["并发探索单元 (独占 worktrees/<node_id>/ · 跨物理窗口自适应时钟 · 双路 Win32 内存防蓝屏)<br/>主线/预备队 (explorer.md)：0% → 37% 博导反思(含 PIVOT_CONSTRUCTIVE_BET) → 62% 双拍脱锚绿洲(24题) → 85% 双拍传灯<br/>独立退修专员 (reviser.md)：修 FIX (直通 S2) / 捞 SALVAGE (重走 S1)，纯叶子零污染"]
         TREE <--> PAIR
     end
@@ -226,6 +228,11 @@ flowchart TB
 - **Stage 3（终局汇编与外部不可变冻结一步终签）**：当全部必答子题达成 `STOPPED_SOLVED`（单篇或组合 `FULL_GOAL`），或已合法进入 `PAUSED_SATURATED` 且拥有 $\ge 1$ 篇当前口径在役 `CORE L3`（或经人类批准部分交付），且在途铲子清零后，断网 `library_chronicler` 仅基于在役 `CORE L3` 胶囊汇编终局五件套并导出至工作区外不可变冻结目录；独立盲审官复跑核验通过、单写者事务核对磁盘 SHA-256 一致后，一步签发 `CLOSED_VERIFIED` 结项。
 
 ### 2.3 八角色最小权限物理隔离矩阵
+
+读权限矩阵要分三步。第一步看角色在内核有哪些工具。第二步看具体会话绑定了谁、在哪个阶段、是否允许挂接 Phase 0 扩展。第三步单独核对宿主的原生文件、终端、网络和个人插件。网关只裁决经过它的调用。静态宿主为保持上下文缓存可能预先声明夜科学工具，真正的调用仍须等到第二拍。启动时看到一个名称、能成功调用、获得可引用证据，分别需要不同的核查。
+
+默认会议可以说明这种分权。封存节点的两场只读分叉各自从原始探索经历出发。席位不能改本地研究代码，却可以通过网关发言。编年官写详纪要和轻导引，第二场只接收轻导引以减少锚定。两位旁观者独立提案，另开会话的终裁官决定如何在预算内分配。缩到零槽仍可恢复，永久归档另受保护期约束。评估制度效果时，应沿“讨论过哪条证据、谁改变了判断、哪个槽实际释放、哪棵树得到下一次实验”逐项核查。
+
 
 全院严格划分为 **8 个职责正交、物理权限隔离的角色**，每个角色仅能看到并调用完成本职所需的窄 MCP 工具集：
 
@@ -261,7 +268,7 @@ flowchart TB
      - **OpenCode V2（`opencode_serve_driver.py`）**：为受管会话拉起专属 `opencode serve --port 0`（绝不撞死用户桌面端默认服务端口），经原生 REST/SSE 完成 `PATCH` 热切只读权限（保留 `execute="allow"` 保 MCP 畅通）、精确读取 `/api/experimental/session/{id}/context/usage` 的窗口占比，并依托共享 `opencode.db` WAL 在进程关闭后跨进程调用原生 `POST /api/session/{id}/fork` 实现秒级无损本体分叉；
      - **Codex（`codex_appserver_driver.py`）**：Windows 自动解包 `codex.CMD` 定位底层原生 `codex.exe` 零孤儿运行，**全院仅常驻 1 个 `codex app-server` 进程与 1 份共享 `CODEX_HOME`**，彻底根除每会话 387 MB 沙箱目录膨胀；探索期采用 `approvalPolicy="on-request"` + `workspaceWrite`（`writableRoots=[cwd]`）配合精准协议回调裁决，只读期瞬切 OS 级单 Turn `readOnly` 沙箱，支持防双算精确上下文水位采集与跨重启原生 `thread/fork`；
      - **Claude（`claude_sdk_driver.py`）**：走官方 `claude -p --output-format stream-json --verbose --strict-mcp-config --setting-sources ""` 并支持 `--resume <id> --fork-session`；**严格强制显式 `ANTHROPIC_API_KEY`（M-18 防封红线）**，未显式提供 API Key 时即使本机存在 `~/.claude` 个人订阅态也一律 Fail-Closed 阻断，杜绝借用个人订阅跑无人值守循环。
-  2. **本地文件只读与 MCP 写库权限解耦 × 逻辑子角色精准映射（`driver_router.py`）**：清晰区分“本地文件系统/Shell 只读（`readonly`）”与“MCP 写数据库工具只读（`mcp_readonly`）”——治理与参谋角色（伴随导师、Stage 1 盲审、编年官、三席制衡局）锁定本地只读防改代码，同时放行其各自授权的落库工具（`submit_node_handoff`、`record_reflection_and_unlock_pull`、`submit_stage1_triage_decision`、`publish_topic_survey`、`submit_conference_verdict`）；仅探索者处于 37%/62% 首拍/85% 首拍只读思考期时才同时锁闭写库 MCP；`portfolio_advisor / portfolio_adjudicator / conference_advisor / reviser` 等细分逻辑角色既支持按子角色独立配置异构模型路由，又自动映射至 8 个规范 MCP 角色保障零 RBAC 漏授。
+  2. **唯一视图真相源 × 本地/MCP 权限解耦 × 全院唯一 420s 静止看门狗（`contracts.py` / `liveness.py` / `driver_router.py`）**：由 `RoleViewSpec` 统一生成四家适配器与 MCP 网关的确定性视图（`NONE / READONLY / WORKSPACE_RW` + `block_mcp_writes`），从源头物理焊死 Stage 1/2 盲审互斥、旁观/终裁互斥与伴随全年 0 会议工具；全院统一采用 420s 流式静止看门狗（在途工具自动续命、零短墙钟硬杀，仅双场海报会 R1 对外聘客座学者保留 900s 宽裕护栏），并实时读取 DB `model_routing_json` 执行全院对称反同构模型避让。
   3. **工业级进程/内存/配额护航与统一 `FACT_LOG` 认知边（`daemon/{process_supervisor,memory_guard,usage_cooldown}.py` & `trace_projection.py`）**：全面内化 `NO_PROXY` 本地回环防代理劫持、科学计算 `OMP/OPENBLAS/MKL/NUMEXPR_NUM_THREADS=2` 防核爆、`128 MiB` 原始字节流 NDJSON 缓冲、Win32 Job Object（`KILL_ON_JOB_CLOSE`）+ `(pid, create_time, cmdline)` 三元组孤儿零误杀收割、后台 `PRAGMA wal_checkpoint(PASSIVE)`、Windows 后代计算树 `4096 MB` 防蓝屏护栏以及三家归一化 429/Quota 冷却器（含 403 `VALIDATION_REQUIRED` 挂起交人类处理且不把探索节点判死）；同时由 `FactLogEdgeRecorder` 将三家原生工具调用与外部科学 MCP 调用统一写入 SQLite `epistemic_edges`，并导出与 DSH 同构的 `.greatwall_trace/{INDEX.md, trace.md}`。
   4. **诚实能力分档与全链路实证（`driver.py` / `cli_doctor.py`）**：**Tier-1（已真机跨宿主深水全链路认证）**正式涵盖 **DeepSeek Harness（DSH）、Antigravity G3（`agy 1.5.30`）、OpenCode V2（`opencode 2.5.1`）与 Codex（`codex-cli 0.177.4`）** 四家主力运行时——已在彻底脱离 DSH 的纯 Python `GreatWallDaemon.run_forever()` 下完成御三家全脱手端到端闭环实战（覆盖 Stage 1 外藏采编 → Stage 2 三强并发、在线便签核销、人工接管归还、硬杀断电槽位自愈、Antigravity `gemini-4-hydrogen` 双线一线探索主力 37% 反思/62% 夜科学/85% 传灯封存与伴随全程单会话原生 `resume` 复用、Codex/Antigravity 颠倒双盲审实跑入库、跨重启断点续跑双场无主席海报会与两步双纪要物理分离、三席制衡 `PENDING_HUMAN_APPROVAL` → `POST /human_stop` 驱动 Antigravity 导出 Stage 3 外部不可变冻结五件套并一步盲审终签 `CLOSED_VERIFIED`）以及 Phase 0 外部 AI4Math MCP 与标准 stdio `gw mcp-chief` 端到端实测；**Tier-2（协议实现与 M-18 防封底线验证就绪，待持有效 API Key 协作者实机长跑）**为 **Claude（`claude_sdk_driver.py`）**。
 
@@ -306,7 +313,7 @@ flowchart TB
 角色 `works_engineer` 定位为实验室的**科研软件工程师（RSE）**，专注做好跨波次复用的通用科研基建——按需编写/封装实验测试脚本、配置 `cli_runner` 与外部社区插件、交付清晰的《工具使用手册》、维修故障并封堵评测作弊漏洞（默认宏观治理不再向仪器科派发拖慢节奏的一次性判别短单，底层的冻结快照对拍引擎仅作为向后兼容机制保留）。在上线检查上，判定器跑正反例回归用例，普通工具与外部插件跑可复现 Smoke Test，不强迫任何学科硬填形式主义表格。
 
 #### 3. 不可变实验记录本（`[Obs-###]`）与四态防错铁律
-所有经由 `run_isolated_eval` 产出的客观运行记录均沉淀在不可变的实验记录本（`observations`，编号 `[Obs-###]`）中，贯穿着四条护航铁律：
+经由 `run_isolated_eval` 的 probe 进入诊断日志，heavy 先排队。正式观测沉淀在不可变的实验记录本（`observations`，编号 `[Obs-###]`）中，贯穿着四条护航铁律：
 1. **“判不了，绝不准判负”的四态物理隔离**：代码崩坏、仪器 Bug 或环境缺包被明确归类为故障态，绝不折算成 0 分或科学路线否定，避免误导探索者放弃正确思路；
 2. **观测瞬间冻结代码快照与四元复合缓存**：每次调用工具瞬间即锁定当时的代码快照（`frozen_code_snapshot_path`），并按输入、工具版本与运行环境做精确指纹留痕；
 3. **硬件级防蓝屏与零僵尸护栏**：隔离执行子进程在 Windows 上默认启用 `win32_job_guard`（3GB 单进程 / 4GB 作业内存硬限 + `KILL_ON_JOB_CLOSE` + 退出原子清树），野脚本申请巨型矩阵即由内核拦回，绝不拖垮宿主机；

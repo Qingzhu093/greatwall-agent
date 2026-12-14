@@ -350,7 +350,7 @@ def dispatch_tool_call(
             bound_rev = str((host_meta or {}).get("bound_review_id") or "").strip()
             if bound_rev:
                 base_kwargs["review_id"] = bound_rev
-        if name in ("get_library_overview", "get_library_entry", "pull_lineage") and eff_role in ("conference_chair", "lineage_companion"):
+        if name in ("get_library_overview", "get_library_entry", "pull_lineage") and eff_role in ("conference_chair", "explorer"):
             bound_conf = str((host_meta or {}).get("bound_conference_id") or "").strip()
             if bound_conf and not str(base_kwargs.get("conference_id") or "").strip():
                 base_kwargs["conference_id"] = bound_conf

@@ -120,7 +120,7 @@ class TestArchitectureContracts(unittest.TestCase):
         for sub_role in ("reviser", "library_verifier_s1", "library_verifier_s2"):
             self.assertTrue((agents_dir / f"{sub_role}.md").is_file(), f"缺少细分角色提示词: {sub_role}.md")
         prompts_dir = ROOT_DIR / "core_python" / "prompts"
-        for p_name in ("companion_pre_spawn.md", "companion_reflect_37.md", "companion_handoff.md", "companion_conference.md"):
+        for p_name in ("companion_pre_spawn.md", "companion_reflect_37.md", "companion_handoff.md"):
             self.assertTrue((prompts_dir / p_name).is_file(), f"缺少伴随分阶段任务书: {p_name}")
 
     def test_4_python_layering_no_reverse_imports(self) -> None:

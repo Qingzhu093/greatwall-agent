@@ -68,15 +68,17 @@ class SessionMcpBinding:
     review_id: str = ""
     conference_id: str = ""
     session_epoch_id: int = 1
-    phase: str = "NORMAL"  # NORMAL | REFLECT_37 | HOLIDAY_BUFFER | HOLIDAY_52 | HANDOFF_SEAL | CONFERENCE_FORK
+    phase: str = "NORMAL"  # NORMAL | REFLECT_37 | REFLECT_37_ASK | HOLIDAY_BUFFER | HOLIDAY_52 | HANDOFF_SEAL | CONFERENCE_FORK | PORTFOLIO_COUNCIL
     readonly: bool = False
+    block_mcp_writes: bool | None = None  # None 时按兼容相位自动推导（仅探索者停码反思/夜科学缓冲/遗嘱期封 MCP 写）
     holiday_bet_mounted: bool = False
     static_holiday_declaration: bool = False
     allowed_tools_override: list[str] | None = None
+    declared_only_tools: set[str] = field(default_factory=set)
     include_phase0_external_tools: bool = True
     tools_revision: int = 1
     notification_queues: list[queue.Queue[dict[str, Any]]] = field(default_factory=list)
-    # 真实工具调用信号台账：供编排器零幻觉验收（如确认已调用 submit_holiday_bet / handoff_to_next_generation / publish_topic_survey）
+    # 真实工具调用信号台账：供编排器零幻觉验收（含精简回执 data 供 37% diagnosis_summary_md 等零查库复用）
     turn_signals: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -314,9 +316,11 @@ class SessionMcpGateway:
                 pass
 
     def _mint_token(self, session_id: str) -> str:
-        nonce = secrets.token_hex(12)
-        sig = hmac.new(self._secret, f"{session_id}:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
-        return f"{nonce}.{sig}"
+        # 根治 #46：单 Daemon 进程内基于 256-bit 进程随机密钥确定性 HMAC 派生令牌：
+        # 既保证 127.0.0.1 外密码学不可伪造且会话注销即失效（404），也确保伴随跨阶段（PRE_SPAWN -> 37% -> 85%）
+        # 注销重登后维持一致令牌，彻底消灭常驻 Codex app-server 复用线程缓存 MCP 连接报 HTTP 401！
+        sig = hmac.new(self._secret, f"gw-mcp-v1:{session_id}".encode("utf-8"), hashlib.sha256).hexdigest()[:36]
+        return f"gw1.{sig}"
 
     def register_session(
         self,
@@ -330,8 +334,10 @@ class SessionMcpGateway:
         session_epoch_id: int = 1,
         phase: str = "NORMAL",
         readonly: bool = False,
+        block_mcp_writes: bool | None = None,
         static_holiday_declaration: bool = False,
         allowed_tools_override: list[str] | None = None,
+        declared_only_tools: list[str] | tuple[str, ...] | set[str] | None = None,
         include_phase0_external_tools: bool = True,
     ) -> dict[str, Any]:
         sid = str(session_id or "").strip()
@@ -339,6 +345,7 @@ class SessionMcpGateway:
             raise ValueError("session_id 不能为空")
         tok = self._mint_token(sid)
         phase_u = str(phase or "NORMAL").strip().upper()
+        eff_ro = bool(readonly or phase_u in ("REFLECT_37", "HOLIDAY_BUFFER", "HANDOFF_SEAL"))
         binding = SessionMcpBinding(
             session_id=sid,
             token=tok,
@@ -349,16 +356,47 @@ class SessionMcpGateway:
             conference_id=str(conference_id or "").strip(),
             session_epoch_id=int(session_epoch_id or 1),
             phase=phase_u,
-            readonly=bool(readonly or phase_u in ("REFLECT_37", "HOLIDAY_BUFFER", "HANDOFF_SEAL")),
+            readonly=eff_ro,
+            block_mcp_writes=block_mcp_writes,
             holiday_bet_mounted=(phase_u == "HOLIDAY_52"),
             static_holiday_declaration=bool(static_holiday_declaration),
             allowed_tools_override=list(allowed_tools_override) if allowed_tools_override is not None else None,
+            declared_only_tools=set(declared_only_tools or ()),
             include_phase0_external_tools=bool(include_phase0_external_tools),
         )
         with self._lock:
             self._sessions[sid] = binding
         url = f"{self.base_url}/mcp/s/{urllib.parse.quote(sid, safe='')}?tok={tok}"
         return {"session_id": sid, "token": tok, "url": url, "stdio_bridge_argv": [sys.executable, "-m", "core_python.mcp_server.session_mcp_gateway", "--bridge-url", url]}
+
+    def register_session_from_view(
+        self,
+        *,
+        session_id: str,
+        workspace_root: str,
+        view: Any,
+        node_id: str = "",
+        review_id: str = "",
+        conference_id: str = "",
+        session_epoch_id: int = 1,
+    ) -> dict[str, Any]:
+        """直接消费唯一真相源 `RoleViewSpec` 注册 Per-Session MCP 端点（零重复手写布尔开关）。"""
+        return self.register_session(
+            session_id=session_id,
+            workspace_root=workspace_root,
+            role=str(view.canonical_role),
+            node_id=node_id,
+            review_id=review_id,
+            conference_id=conference_id,
+            session_epoch_id=session_epoch_id,
+            phase=str(view.phase or "NORMAL"),
+            readonly=bool(view.readonly),
+            block_mcp_writes=bool(view.block_mcp_writes),
+            static_holiday_declaration=bool(view.static_holiday_declaration),
+            allowed_tools_override=list(view.mcp_tools),
+            declared_only_tools=list(view.declared_only_mcp_tools),
+            include_phase0_external_tools=bool(view.include_phase0_external_tools),
+        )
 
     def drain_turn_signals(self, session_id: str) -> list[dict[str, Any]]:
         """取出并清空该会话自上次排空以来的全部真实 MCP 工具调用信号（供编排器零幻觉验收）。"""
@@ -414,10 +452,25 @@ class SessionMcpGateway:
                 binding.readonly = bool(readonly)
             elif phase is not None:
                 binding.readonly = binding.phase in ("REFLECT_37", "HOLIDAY_BUFFER", "HANDOFF_SEAL")
+            if binding.role == "explorer":
+                if phase is not None:
+                    binding.block_mcp_writes = binding.phase in ("REFLECT_37", "HOLIDAY_BUFFER", "HOLIDAY_52", "HANDOFF_SEAL") or bool(binding.readonly)
+                elif readonly is not None and binding.phase != "CONFERENCE_FORK":
+                    binding.block_mcp_writes = bool(readonly)
+            if binding.role == "lineage_companion" and phase is not None:
+                if binding.phase == "REFLECT_37_ASK":
+                    binding.declared_only_tools.add("record_reflection_and_unlock_pull")
+                else:
+                    binding.declared_only_tools.discard("record_reflection_and_unlock_pull")
             if mount_holiday_bet is not None:
                 binding.holiday_bet_mounted = bool(mount_holiday_bet)
             elif phase is not None:
                 binding.holiday_bet_mounted = (binding.phase == "HOLIDAY_52")
+            if binding.role == "explorer":
+                if binding.holiday_bet_mounted and binding.phase == "HOLIDAY_52":
+                    binding.declared_only_tools.discard(_HOLIDAY_TOOL)
+                elif binding.static_holiday_declaration:
+                    binding.declared_only_tools.add(_HOLIDAY_TOOL)
             binding.tools_revision += 1
             notif = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {"revision": binding.tools_revision}}
             for q in list(binding.notification_queues):
@@ -467,6 +520,13 @@ class SessionMcpGateway:
 
         declared_core: list[str] = []
         callable_core: list[str] = []
+        # 区分「本地工作区只读」与「停码思考态阻断 MCP 写库」：
+        # 仅当 block_mcp_writes 显式为 True，或旧调用方未传 block_mcp_writes 且 readonly=True 时拦截写库 MCP
+        eff_block_mcp_writes = (
+            bool(binding.block_mcp_writes)
+            if binding.block_mcp_writes is not None
+            else bool(binding.readonly)
+        )
         for tname in core_names:
             if tname not in _TOOL_DEF_BY_NAME:
                 continue
@@ -476,12 +536,14 @@ class SessionMcpGateway:
                 continue
             if binding.role == "explorer" and tname == _HOLIDAY_TOOL:
                 if not binding.holiday_bet_mounted or binding.phase != "HOLIDAY_52":
-                    # 对不响应活会话 list_changed 的静态 MCP 宿主（如 Codex），保持 tools/list 声明以守护 KV Cache，
-                    # 但从 callable_core 剔除，确保非 HOLIDAY_52 相位调用仍被服务端物理 LOCKED 拦截！
+                    # 对静态 MCP 宿主保持 tools/list 声明以守护 KV Cache，但从 callable_core 剔除，服务端物理 LOCKED 拦截
                     if binding.static_holiday_declaration and binding.phase != "CONFERENCE_FORK":
                         declared_core.append(tname)
                     continue
-            if binding.readonly and tname in READONLY_BLOCKED_MCP_TOOLS:
+            if tname in binding.declared_only_tools:
+                declared_core.append(tname)
+                continue
+            if eff_block_mcp_writes and tname in READONLY_BLOCKED_MCP_TOOLS:
                 if not (
                     (binding.phase == "HOLIDAY_52" and tname == _HOLIDAY_TOOL)
                     or (binding.phase == "CONFERENCE_FORK" and tname in _CONFERENCE_FORK_TOOLS)
@@ -649,11 +711,13 @@ class SessionMcpGateway:
             clean_res = _sanitize_lossless_json(res)
             ok_flag = bool(clean_res.get("ok", False))
             with self._lock:
+                sig_data = clean_res.get("data") if isinstance(clean_res.get("data"), dict) else {}
                 binding.turn_signals.append({
                     "tool": t_name,
                     "ok": ok_flag,
                     "phase": binding.phase,
                     "error_code": str(clean_res.get("error_code") or "") if not ok_flag else "",
+                    "data": sig_data,
                 })
                 if len(binding.turn_signals) > 200:
                     del binding.turn_signals[:-200]

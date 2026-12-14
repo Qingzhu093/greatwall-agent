@@ -648,9 +648,12 @@ def materialize_library_entry_to_sandbox(
         if p.is_file()
     )
     plain_files = sorted(p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file())
+    readme_path = dst / "README.md"
     return {
         "entry_id": str(entry_id),
         "mounted_rel_dir": f".greatwall_library/{safe_dir}",
+        "mounted_abs_dir": str(dst),
+        "readme_abs_path": str(readme_path) if readme_path.is_file() else "",
         "has_capsule_dir": has_capsule_dir,
         "blind_sanitized": bool(blind_sanitized),
         "local_writable": not eff_readonly,

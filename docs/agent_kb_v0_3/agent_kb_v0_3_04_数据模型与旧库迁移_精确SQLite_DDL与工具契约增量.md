@@ -19,7 +19,7 @@
 
 标准初始化生成的 `$PLUGIN_DATA/workspaces/<ws_hash>/greatwall.db` 采用 SQLite WAL 模式，包含：**34 张纯净核心业务表 + 2 个只读视图 + 5 条纯业务硬约束触发器**（已彻底退役历史上对中文检索失效的 2 张 FTS5 虚表与 6 条同步触发器，统一采用类 GitHub 轻索引与中英公式多词子串相关性筛选）。
 
-### 1.1 设施工程与人机总控域（13 张业务表）
+### 1.1 设施工程与人机总控域（14 张业务表）
 
 | 表名 | 主键 | 核心业务列与关键枚举语义 |
 | :--- | :--- | :--- |
@@ -59,7 +59,7 @@
 | **`epistemic_edges`** | `edge_id` | 全院知识与事实溯源边：`source_id`、`target_id`、`edge_track`（`FACT_LOG \| CLAIM_DECLARED`）、`edge_type`（`READ / RETRIEVED / USED_TOOL / MOUNTED_CAPSULE / REQUIRED_PREMISE / INDEPENDENT_SUPPORT / MOTIVATING_REF / INTRA_TREE_MERGE / SUPERSEDES`）、`session_id`、`metadata_json` |
 | **`open_lemma_gaps`** | `gap_id` | 开放悬赏备忘池：`question_id`、`blocked_node_id`（可空）、`blocked_family_id`、`origin_review_id`、`created_by_source`、`formal_statement_md`、`verification_spec_md`、**`gap_tier`**（`NON_BLOCKING` 默认开放备忘 \| `LOAD_BEARING` 经会议/组合终核/总控升格的承重缺口）、`source_entry_id`、`status`（`OPEN \| FULFILLED \| CANCELLED`）、`fulfilled_by_entry_id` |
 
-### 1.4 图书馆与评审工程域（9 张纯净业务表）
+### 1.4 图书馆与评审工程域（8 张纯净业务表）
 
 | 表名 | 主键 | 核心业务列与关键枚举语义 |
 | :--- | :--- | :--- |
@@ -91,6 +91,9 @@
 | **`trg_lineage_session_epoch`** | `lineage_nodes` | **纪元栅栏自动继承**：新节点插入时自动继承 `parse0_contract.epoch_id`，配合运行期校验阻断旧纪元残存会话写库 |
 
 ### 2.3 零新表轻量外置运行契约（不污染 34 张核心业务表）
+
+核对库时按实际表名计数。第一组最后一行合列了 `epoch_archives` 和 `saved_graph_queries`。合计 14 + 6 + 6 + 8 = 34，排除 SQLite 内建的 `sqlite_sequence`。重启恢复时先定位工作区和纪元，再用 `review_id` 连接 `review_queue`、来源节点和收录记录。Stage 1 锁定的匿名清单随稿保存，Stage 2 的文件投影位于 `submission/CLAIMS_TO_VERIFY.md`。同一审稿编号下稿件可能已经修订，不能仅凭目录存在判定可沿用旧稿。宿主显示一轮完成也不能替代裁决回执和数据库终态。
+
 
 为保持 SQLite 核心科研库表长期精干克制，开放科学插件清单、ACP 外部会话索引与动态网关审计采用**原子文件持久化**，零新增 SQLite 表：
 1. **`phase0_ecosystem.json`**（位于 `$PLUGIN_DATA/workspaces/<ws_hash>/` 或工作区配置目录，由 `control_plane/phase0_ecosystem.py` 读写）：登记立项阶段挂载的外部标准科学 `mcp_servers`（含 `stdio/http` 传输、允许暴露的工具名白名单与授权角色）及标准 `agentskills.io` `skill_packs`（`SKILL.md` 目录）；对 `library_verifier`、`library_chronicler`、`external_surveyor` 三类封闭角色实施静态物理剔除，并经 `control_plane/{save_phase0_ecosystem, load_phase0_ecosystem, get_role_ecosystem_grants}` 暴露控制面原语。

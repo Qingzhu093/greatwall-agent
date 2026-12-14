@@ -4,7 +4,7 @@
 1. `SET_TREE_SLOTS`：动态调树并发铲子配额（缩编不强杀，物理豁免退修纯叶子与人类总预备队）；
 2. `PRUNE_BRANCH_TIP`：标记某枝末端 `is_pruned=1`，精准清理 `anchor_node_id=nid` 孤立前沿（零株连），在途慢铲子温和收尾；
 3. `ARCHIVE_FAMILY`：归档停产学派树（严守保护期与开会后新 CORE L3 防误杀），可选捞取最多 2 末端走抢救性盲审；
-4. `OPEN_NEW_TREE`：开辟正交新学派树（严禁复活死树），写入 `protection_waves_left=1` 与种子前沿；
+4. `OPEN_NEW_TREE`：开辟正交新学派树（严禁复活死树），写入 `protection_waves_left=2` 与种子前沿；
 5. `SPAWN_SYNTHESIS`：跨树双供体合体建新树（双亲须不同学派），写 `SYNTHESIS_MERGE` 种子前沿；
 6. `MANAGE_FRONTIER_POOL`：前沿工单池治理（`DROP / REPRIORITIZE / SEED`）；
 7. `RESOLVE_HOLIDAY_BETS`：待决夜科学假说池清算（`PROMOTE_TO_LEAD / DISMISSED`）；
@@ -315,12 +315,6 @@ def preflight_validate_wave_actions(
                 violations.append(f"actions[{idx}] SET_TREE_SLOTS：活跃学派树 {fid!r} 不存在")
                 continue
             new_q = int(action["slot_quota"])
-            prot = int(fam.get("protection_waves_left") or 0)
-            if new_q == 0 and prot > 0:
-                violations.append(
-                    f"actions[{idx}] 保护期拦截：学派树 {fid!r} 尚余 {prot} 波幼苗保护期，严禁 SET_TREE_SLOTS(0) 休耕（保护期内至少保留 1 槽）"
-                )
-                continue
             sim_slots[fid] = new_q
 
         elif kind == "PRUNE_BRANCH_TIP":
@@ -501,12 +495,6 @@ def _exec_set_tree_slots(conn: sqlite3.Connection, conf: sqlite3.Row, action: di
     ).fetchone()
     if fam is None:
         raise FailClosedError(ERR_LOCKED, f"活跃学派树 {fid!r} 不存在")
-    prot = int(fam["protection_waves_left"] or 0)
-    if new_quota == 0 and prot > 0:
-        raise FailClosedError(
-            ERR_LOCKED,
-            f"学派树 {fid!r} 尚余 {prot} 波幼苗保护期，禁止 SET_TREE_SLOTS(0) 休耕（至少保留 1 槽）",
-        )
     old_quota = int(fam["slot_quota"] or 0)
     conn.execute(
         "UPDATE method_families SET slot_quota = ? WHERE question_id = ? AND family_id = ?",
@@ -785,16 +773,44 @@ def execute_wave_phases(
             elif kind == "DISCRIMINATOR":
                 desc = str(action.get("description") or action.get("probe_requirement_md") or "").strip()
                 tgt_nodes = [str(x).strip() for x in (action.get("target_node_ids") or []) if str(x).strip()]
+                missing_artifact_nodes: list[str] = []
+                for tnid in tgt_nodes:
+                    nrow = conn.execute(
+                        "SELECT retained_snapshot_abs_path, candidate_rel_path FROM lineage_nodes WHERE node_id = ?",
+                        (tnid,),
+                    ).fetchone()
+                    has_obs_snap = (
+                        conn.execute(
+                            "SELECT 1 FROM observations WHERE node_id = ? AND COALESCE(frozen_code_snapshot_path, '') != '' LIMIT 1",
+                            (tnid,),
+                        ).fetchone()
+                        is not None
+                    )
+                    snap_ok = bool(nrow and str(nrow["retained_snapshot_abs_path"] or "").strip())
+                    cand_ok = bool(nrow and str(nrow["candidate_rel_path"] or "").strip())
+                    if not (has_obs_snap or snap_ok or cand_ok):
+                        missing_artifact_nodes.append(tnid)
+                eff_desc = desc
+                if missing_artifact_nodes:
+                    eff_desc = (
+                        f"{desc}\n\n[内核前置提示] 节点 {', '.join(missing_artifact_nodes)} 未检出已封存可测快照（可能为纯理论节点）；"
+                        "若无法直接对目标节点快照跑对比，请作为通用分析仪器注册并附带标准对照组校准后清晰说明结案。"
+                    )
                 ticket = submit_works_ticket(
                     conn,
                     question_id=str(conf["question_id"]),
                     ticket_type="DISCRIMINATOR",
                     instrument_id=action.get("instrument_id"),
-                    description=desc,
+                    description=eff_desc,
                     source=f"wave_conference:{conf['conference_id']}",
                     target_node_ids=tgt_nodes,
                 )
-                result = {"ticket_id": ticket["ticket_id"], "description": desc, "target_node_ids": tgt_nodes}
+                result = {
+                    "ticket_id": ticket["ticket_id"],
+                    "description": desc,
+                    "target_node_ids": tgt_nodes,
+                    **({"missing_artifact_nodes": missing_artifact_nodes} if missing_artifact_nodes else {}),
+                }
             elif kind == "PAUSE_FOR_HUMAN":
                 reason = _action_reason(action, json.loads(conf["verdict_json"] or "{}").get("rationale_md", ""))
                 result = set_subproblem_state(

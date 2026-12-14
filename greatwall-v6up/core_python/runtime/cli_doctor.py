@@ -16,8 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..mcp_server.session_mcp_gateway import SessionMcpGateway
-from .acp_driver import AcpSessionDriver
-from .driver import SessionRequest
+from .acp_driver import AcpSessionDriver, SessionRequest
 from .hardening import redact_sensitive_text
 from .sanitizers import SUPPORTED_HARNESSES, build_sanitized_launch_spec, probe_harness_installation
 

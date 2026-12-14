@@ -1,11 +1,14 @@
 """GreatWall v0.5 脱离 DSH 的独立 Python 无头多波编排主循环（`daemon/loop.py`）。
 
-全同步多线程架构（`threading.Event` + `ThreadPoolExecutor` + 进程内直调控制面）：
-1. 启动自愈顺序：获取 `host.lock` → `ManagedProcessRegistry.reap_stale()` 零误杀孤儿收割 →
-   启动 `SessionMcpGateway` + `BackgroundWalCheckpointer` + `ManagedMemoryGuard`；
-2. 完整推进 Stage 1（Parse 0 门禁与种子树）→ Stage 2（三类并发槽位 + 中观双盲审/外藏/仪器/综述 + Outbox 双泳道）→ Stage 3 终签；
-3. 根治 M-14 ①：将 `ProviderCooldownManager.has_any_cooling()` 与节点冷却状态计入 `should_continue_idle_loop`，杜绝 `idleStreak` 误早退；
-4. 支持优雅暂停（`pause`）、恢复（`resume`）、人工接管与归还（`takeover` / `handback`）以及全院优雅停机（`stop`）。
+1:1 零缩水对齐原版 `dsh_plugin/lib/orchestrator.js` + `dispatch_stage{1,2,3}.js` + `worker_slots.js`：
+1. 三桶动态算力流转（`WorkerSlotAllocator`）：独立区分 `normal` / `revise_short` / `human_reserve`，
+   每拍实时对齐 `snap.slot_cap / human_reserve_slots / max_revise_per_family`，并对 `PRE_SPAWN` 按空闲槽位节流（清 #17）；
+2. 单项指数退避熔断（`GovernanceItemCircuitBreaker`，10 分钟半开 + 断网豁免）与精确研讨会 `board_state_json` 指纹，
+   叠加 pending handoff 无遗嘱降级 `CRASH_RECOVERY`（清 #18）；
+3. `pending_surveys` 正确读取 `req_id`（清 #19）、空子题冷启动区分“全树休耕 vs 0 棵树”并纳入熔断（清 #22）；
+4. `run_forever` 完整纳入 `hasPendingHumanWait` 与 `ExplorerNodeCooldowns`（清 #20）；
+5. `pause() / resume()` 完整联动控制面 `pause_node / mark_node_yielded / resume_node / inspect_rulings_draft`（清 #21）；
+6. 探索者开局与 Stage 1 外藏采编透传完整 `snap` 与全卷目标（零 `[:1800]/[:2000]` 截断，清 #5）。
 """
 
 from __future__ import annotations
@@ -46,6 +49,13 @@ from .process_supervisor import (
 )
 from .telemetry import build_chief_anchor_card, export_epoch_telemetry_summary
 from .usage_cooldown import ProviderCooldownManager
+from .worker_slots import (
+    ExplorerNodeCooldowns,
+    GovernanceItemCircuitBreaker,
+    WorkerSlotAllocator,
+    build_wave_conference_fingerprint,
+    select_dispatchable_explorers,
+)
 
 
 RUNNABLE_WAVE_STATUSES: frozenset[str] = frozenset(
@@ -72,6 +82,25 @@ RUNNABLE_WAVE_STATUSES: frozenset[str] = frozenset(
         "ADJUDICATING",
     }
 )
+
+
+def has_pending_human_wait(snap: dict[str, Any] | None) -> bool:
+    """1:1 还原 `orchestrator.js:818-827` 人类审批/人工接管/休眠等待判据（清 #20）。"""
+    if not isinstance(snap, dict) or not snap:
+        return False
+    active_confs = snap.get("active_wave_conferences") or snap.get("active_conferences") or []
+    slot_ledger = snap.get("operator_slot_ledger") if isinstance(snap.get("operator_slot_ledger"), dict) else {}
+    return bool(
+        snap.get("project_paused_all")
+        or (snap.get("pending_proposals") or [])
+        or any(str((a or {}).get("ends_on_kind") or "") != "MANUAL" for a in (snap.get("active_arrangements") or []) if isinstance(a, dict))
+        or int(snap.get("pending_effects_count") or 0) > 0
+        or any(str((op or {}).get("status") or "").upper() == "DRAINING" for op in (snap.get("operation_receipts") or []) if isinstance(op, dict))
+        or (slot_ledger.get("draining") or [])
+        or (slot_ledger.get("hibernated_or_human") or [])
+        or (snap.get("human_paused_nodes") or [])
+        or any(str((c or {}).get("status") or "").upper() == "PENDING_HUMAN_APPROVAL" for c in active_confs if isinstance(c, dict))
+    )
 
 
 class GreatWallDaemon:
@@ -106,6 +135,13 @@ class GreatWallDaemon:
         self.session_store = RuntimeSessionStore(rt_dir / "runtime_sessions.json")
         self.proc_registry = ManagedProcessRegistry(rt_dir / "managed_processes")
         self.cooldowns = ProviderCooldownManager()
+        self.node_cooldowns = ExplorerNodeCooldowns()
+        self.slot_allocator = WorkerSlotAllocator(
+            max_workers=self.quotas.exploration,
+            human_reserve_slots=self.quotas.human_reserve,
+            max_revise_per_family=1,
+        )
+        self.item_breaker = GovernanceItemCircuitBreaker(max_stalled_runs=2, cooldown_sec=600.0)
         self.git_scheduler = GitProcessScheduler(max_concurrency=6)
         self.live_explorers = LiveExplorerRegistry()
 
@@ -135,11 +171,14 @@ class GreatWallDaemon:
             gateway=self.gateway,
             on_log=self._log,
         )
+        self._stop_ev = threading.Event()
+        self._paused_ev = threading.Event()
         self.conference = WaveConferenceRunner(
             workspace_root=self.workspace_root,
             router=self.router,
             gateway=self.gateway,
             governance=self.governance,
+            stop_event=self._stop_ev,
             on_log=self._log,
         )
         self.effects = OutboxEffectsConsumer(
@@ -155,8 +194,6 @@ class GreatWallDaemon:
         self._wal_cp = BackgroundWalCheckpointer(_db_path, interval_sec=2.0)
         self._mem_guard = ManagedMemoryGuard(on_kill=lambda ev: self._log(f"[memory_guard] 精准止损失控计算进程: {ev}"))
 
-        self._stop_ev = threading.Event()
-        self._paused_ev = threading.Event()
         self._state_lock = threading.RLock()
         self._running_jobs: dict[str, concurrent.futures.Future[Any]] = {}
         self._explorer_pool: concurrent.futures.ThreadPoolExecutor | None = None
@@ -166,9 +203,6 @@ class GreatWallDaemon:
         self._last_op_tick_at = 0.0
         self._last_slot_reconcile_at = 0.0
         self._last_wave_check_at = 0.0
-        # 极简单治理项熔断器：item_key -> (fingerprint, stalled_count)，连续 2 次指纹未推进即熔断跳过
-        self._breaker: dict[str, tuple[str, int]] = {}
-        self._breaker_limit = 2
 
     def _cp(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         payload = {"workspace_root": str(self.workspace_root), **(params or {})}
@@ -178,11 +212,9 @@ class GreatWallDaemon:
     def start_services(self) -> None:
         if self._started:
             return
-        # 1. 启动前零误杀收割上一代遗留孤儿进程
         reap = self.proc_registry.reap_stale()
         if reap.get("terminated"):
             self._log(f"[supervisor] 启动清理上一代遗留孤儿进程: {reap}")
-        # 2. 抢占全院统一 host.lock（校验原 PID 是否存活，严防双活实例撞车抢单！）
         self._lock_file.parent.mkdir(parents=True, exist_ok=True)
         if self._lock_file.is_file():
             try:
@@ -206,13 +238,15 @@ class GreatWallDaemon:
         self._wal_cp.start()
         if self._enable_mem_guard:
             self._mem_guard.start()
+        # 线程池留足余量承载 normal + human_reserve + 多树并发 revise_short
         self._explorer_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=self.quotas.exploration + self.quotas.human_reserve + 2, thread_name_prefix="gw-exp"
+            max_workers=max(8, self.quotas.exploration + self.quotas.human_reserve + 6),
+            thread_name_prefix="gw-exp",
         )
         self._support_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=self.quotas.support, thread_name_prefix="gw-sup"
+            max_workers=max(4, self.quotas.support),
+            thread_name_prefix="gw-sup",
         )
-        # 3. 启动冷恢复：回收断电前卡死的重计算任务与残留孤儿槽位
         try:
             rec_jobs = self._cp("control_plane/recover_heavy_jobs", {})
             rec_slots = self._cp("control_plane/operator_slot_recover", {"owner_id": self.instance_id, "live_node_ids": []})
@@ -251,37 +285,72 @@ class GreatWallDaemon:
 
     stop_services = stop
 
-    def pause(self) -> None:
+    def pause(self) -> dict[str, Any]:
+        """1:1 还原 `orchestrator.js:pauseBackground`：暂停调度并联动控制面切入人类接管态（清 #21）。"""
         self._paused_ev.set()
-        self._log("[daemon] 全局进入暂停态（快泳道与人工接管控制照常响应）")
+        target_ids = set(self._active_explorer_job_ids())
+        snap_res = self._cp("control_plane/schedule_snapshot", {})
+        snap = snap_res.get("data") if isinstance(snap_res.get("data"), dict) else {}
+        for n in snap.get("explorers_ready_to_run") or []:
+            if isinstance(n, dict) and n.get("node_id"):
+                target_ids.add(str(n["node_id"]))
+        paused_ids: list[str] = []
+        running_live = set(self.live_explorers.list_node_ids())
+        for nid in sorted(target_ids):
+            res = self._cp(
+                "control_plane/pause_node",
+                {"node_id": nid, "actor_source": "human_ui", "reason": "GLOBAL_PAUSE_HUMAN_TAKEOVER"},
+            )
+            if not res.get("ok"):
+                continue
+            paused_ids.append(nid)
+            if nid not in running_live:
+                self._cp(
+                    "control_plane/mark_node_yielded",
+                    {"node_id": nid, "details": {"reason": "GLOBAL_PAUSE_QUEUED_NODE"}},
+                )
+        self._log(f"[daemon] 全局进入暂停态（已联动控制面暂停 {len(paused_ids)} 个节点，快泳道照常响应）")
+        return {"paused": True, "paused_node_ids": paused_ids}
 
-    def resume(self) -> None:
-        with self._state_lock:
-            self._breaker.clear()
+    def resume(self) -> dict[str, Any]:
+        """1:1 还原 `orchestrator.js:resumeBackground`：逐个恢复暂停节点做 SHA 对账并只读检阅裁决草稿（清 #21）。"""
+        resumed_ids: list[str] = []
+        snap_res = self._cp("control_plane/schedule_snapshot", {})
+        snap = snap_res.get("data") if isinstance(snap_res.get("data"), dict) else {}
+        for n in snap.get("human_paused_nodes") or []:
+            nid = str((n or {}).get("node_id") or "").strip() if isinstance(n, dict) else ""
+            if not nid:
+                continue
+            r = self._cp(
+                "control_plane/resume_node",
+                {"node_id": nid, "actor_source": "human_ui", "cross_branch_note": "GLOBAL_RESUME_FULL_AUTOPILOT"},
+            )
+            if r.get("ok"):
+                resumed_ids.append(nid)
+        draft_res = self._cp("control_plane/inspect_rulings_draft", {})
+        draft_notice = draft_res.get("data") if isinstance(draft_res.get("data"), dict) else None
+        self.item_breaker.reset_all()
+        self.node_cooldowns.reset_all()
         self._paused_ev.clear()
-        self._log("[daemon] 全局已恢复调度（并已重置单项熔断计数）")
+        self._log(f"[daemon] 全局已恢复调度（并已重置单项熔断计数，SHA 对账恢复 {len(resumed_ids)} 个节点）")
+        return {"resumed": True, "resumed_node_ids": resumed_ids, "draft_notice": draft_notice}
 
     def _is_breaker_open(self, key: str, fp: str) -> bool:
-        with self._state_lock:
-            rec = self._breaker.get(key)
-            return bool(rec and rec[0] == fp and rec[1] >= self._breaker_limit)
+        return self.item_breaker.is_broken(key, fp)
 
-    def _record_breaker(self, key: str, fp: str, *, progressed: bool) -> bool:
-        """记录治理任务执行后的推进情况；返回 True 表示本次刚刚触发熔断。"""
-        with self._state_lock:
-            if progressed:
-                self._breaker.pop(key, None)
-                return False
-            prev_fp, cnt = self._breaker.get(key, ("", 0))
-            new_cnt = (cnt + 1) if prev_fp == fp else 1
-            self._breaker[key] = (fp, new_cnt)
-            return new_cnt >= self._breaker_limit
+    def _record_breaker(self, key: str, fp: str, *, progressed: bool, skip_on_transient_network: bool = False) -> bool:
+        res = self.item_breaker.record(
+            key,
+            fp,
+            progressed=progressed,
+            skip_on_transient_network=skip_on_transient_network,
+        )
+        return bool(res.get("newly_broken"))
 
     def is_paused(self) -> bool:
         return self._paused_ev.is_set()
 
     def _active_explorer_job_ids(self) -> list[str]:
-        """合并在跑会话与运行中 exp:* 线程（覆盖 PRE_SPAWN 及伴随封存阶段），防误回收槽位与双线程争抢伴随。"""
         ids = set(self.live_explorers.list_node_ids())
         with self._state_lock:
             for k, fut in self._running_jobs.items():
@@ -289,8 +358,26 @@ class GreatWallDaemon:
                     ids.add(k[4:])
         return sorted(ids)
 
+    def _available_brief_slots(self, snap: dict[str, Any]) -> int:
+        """1:1 还原 `orchestrator.js:getAvailableBriefSlots` 对 `PRE_SPAWN` 按空闲槽节流（清 #17）。"""
+        with self._state_lock:
+            running_briefings = sum(1 for k, f in self._running_jobs.items() if k.startswith("brief:") and not f.done())
+        active_set = set(self._active_explorer_job_ids())
+        ready_waiting_normal = sum(
+            1
+            for n in (snap.get("explorers_ready_to_run") or [])
+            if isinstance(n, dict)
+            and str(n.get("slot_tier") or "") not in ("human_reserve", "revise_short")
+            and str(n.get("node_id") or "") not in active_set
+        )
+        util = snap.get("slot_utilization") if isinstance(snap.get("slot_utilization"), dict) else {}
+        if snap.get("operator_plane") and "free_slots" in util:
+            free = int(util.get("free_slots") or 0)
+        else:
+            free = int(self.slot_allocator.snapshot()["free_normal_slots"])
+        return max(0, free - running_briefings - ready_waiting_normal)
+
     def request_human_stop(self, reason: str = "HUMAN_CLI_STOP") -> dict[str, Any]:
-        """人类收工指令：记录收工并中止在途探索，但保持 Daemon 运行以自动驱动 Stage 3 冻结包导出与盲审一步终签。"""
         res = self._cp("control_plane/record_human_stop", {"note": str(reason or "HUMAN_CLI_STOP")})
         for nid in self.live_explorers.list_node_ids():
             self.live_explorers.cancel_node(nid, reason="HUMAN_STOP")
@@ -319,15 +406,13 @@ class GreatWallDaemon:
             return True
 
     def tick_once(self) -> dict[str, Any]:
-        """执行单次调度节拍（可供主循环循环调用，也可供中杯测试单步精准驱动）。"""
+        """执行单次调度节拍（三桶动态槽位 + 精确熔断指纹 + 完整微/中/宏观编排）。"""
         self._prune_finished_jobs()
         paused = self._paused_ev.is_set()
         now = time.monotonic()
 
-        # 1. 优先消费 Outbox 双泳道（含在线热注入 Steer 与人工接管 DRAIN_AND_STOP_NODE）
         effects_count = self.effects.pump_once(paused=paused)
 
-        # 1.5 定时推进内核 operator_tick（每 1s）与孤儿槽位对账（每 5s）
         if (now - self._last_op_tick_at) >= 1.0:
             self._last_op_tick_at = now
             self._cp("control_plane/operator_tick", {})
@@ -338,18 +423,26 @@ class GreatWallDaemon:
                 {"owner_id": self.instance_id, "live_node_ids": self._active_explorer_job_ids()},
             )
 
-        # 2. 抓取权威调度快照
         snap_res = self._cp("control_plane/schedule_snapshot", {"max_concurrent_workers": self.quotas.exploration})
         snap = snap_res.get("data") if isinstance(snap_res.get("data"), dict) else snap_res
         if not isinstance(snap, dict):
             snap = {}
         self._last_snapshot = snap
+
+        # 动态同步三桶算力配额（Parse 0 / 运行期热更新立即生效，清 #17）
+        if snap.get("operator_plane") or snap.get("slot_cap") is not None:
+            self.slot_allocator.set_limits(
+                max_workers=int(snap["slot_cap"]) if snap.get("slot_cap") else None,
+                human_reserve_slots=int(snap["human_reserve_slots"]) if snap.get("human_reserve_slots") is not None else None,
+                max_revise_per_family=int(snap["max_revise_per_family"]) if snap.get("max_revise_per_family") is not None else None,
+            )
+
         stage = str(snap.get("stage") or "STAGE2_EVOLVE")
         eff_paused = paused or bool(snap.get("project_paused_all"))
 
         dispatched = 0
         if not eff_paused and self._explorer_pool is not None and self._support_pool is not None:
-            # Stage 1 完整推进：并行仪器核查/锻造 + 外藏预建卡 → 种子树补齐 → 零 Token 确定性门禁放行
+            # Stage 1 完整推进：并行仪器锻造 + 外藏全卷多流派预建卡 → 种子树补齐 → 零 Token 门禁放行
             if stage == "STAGE1_PARSE0" and snap.get("parse0_signed"):
                 stage1_busy = False
                 if not snap.get("stage1_works_checked"):
@@ -359,8 +452,16 @@ class GreatWallDaemon:
                     else:
                         w_fp = json.dumps(missing_insts, ensure_ascii=False, sort_keys=True)
                         if not self._is_breaker_open("stage1:works", w_fp):
-                            def _run_s1_works(insts: list[Any] = missing_insts, fp: str = w_fp) -> None:
-                                self.governance.run_works_engineer({"ticket_id": "stage1_init", "missing_initial_instruments": insts})
+                            goal_full = str(snap.get("goal_and_completion_md") or "")
+                            def _run_s1_works(insts: list[Any] = missing_insts, fp: str = w_fp, g: str = goal_full) -> None:
+                                self.governance.run_works_engineer(
+                                    {
+                                        "ticket_id": "stage1_init",
+                                        "is_stage1_init": True,
+                                        "missing_initial_instruments": insts,
+                                        "goal_and_completion_md": g,
+                                    }
+                                )
                                 chk = self._cp("control_plane/mark_stage1_works_checked", {})
                                 ok = bool((chk.get("data") or {}).get("stage1_works_checked"))
                                 self._record_breaker("stage1:works", fp, progressed=ok)
@@ -371,11 +472,18 @@ class GreatWallDaemon:
                 if int(snap.get("external_literature_count") or 0) == 0:
                     s1_fp = "ext_count=0"
                     if not self._is_breaker_open("stage1:surveyor", s1_fp):
-                        def _run_s1_surv(qlist: Any = snap.get("required_questions") or [], goal: str = str(snap.get("goal_and_completion_md") or "")) -> None:
+                        req_qs = snap.get("required_questions") or []
+                        goal_full = str(snap.get("goal_and_completion_md") or "")
+                        def _run_s1_surv(qlist: Any = req_qs, goal: str = goal_full) -> None:
                             self.governance.run_external_surveyor(
-                                {"request_id": "stage1_init", "topic": f"子题 {qlist} 开局多流派学术文献预建卡", "query_md": goal[:2000]}
+                                {
+                                    "req_id": "stage1_init",
+                                    "is_stage1_init": True,
+                                    "required_questions": qlist,
+                                    "goal_and_completion_md": goal,
+                                }
                             )
-                            ns = (self._cp("control_plane/schedule_snapshot", {}).get("data") or {})
+                            ns = self._cp("control_plane/schedule_snapshot", {}).get("data") or {}
                             self._record_breaker("stage1:surveyor", s1_fp, progressed=int(ns.get("external_literature_count") or 0) > 0)
 
                         if self._submit_unique(self._support_pool, "stage1:surveyor", _run_s1_surv):
@@ -385,7 +493,7 @@ class GreatWallDaemon:
                     self._cp("control_plane/ensure_parse0_seed_trees", {})
                     gate = self._cp("control_plane/pass_stage1_parse0_gate", {})
                     if (gate.get("data") or {}).get("passed"):
-                        snap_res2 = self._cp("control_plane/schedule_snapshot", {"max_concurrent_workers": self.quotas.exploration})
+                        snap_res2 = self._cp("control_plane/schedule_snapshot", {"max_concurrent_workers": self.slot_allocator.max_workers})
                         if isinstance(snap_res2.get("data"), dict):
                             snap = snap_res2["data"]
                             self._last_snapshot = snap
@@ -419,42 +527,64 @@ class GreatWallDaemon:
             elif stage == "STAGE2_EVOLVE":
                 active_exp_jobs = set(self._active_explorer_job_ids())
 
-                # 2.1 崩溃/交班恢复 + 离线人类授权提前交班 (`early_handoff_nodes`)
+                # 2.1 崩溃/交班恢复（清 #18：无遗嘱降级 CRASH_RECOVERY + 熔断保护）+ 离线提前交班
                 for pnode in snap.get("pending_handoff_nodes") or []:
                     nid = str(pnode.get("node_id") or "")
                     if not nid or nid in active_exp_jobs:
                         continue
-                    if self._submit_unique(
-                        self._support_pool,
-                        f"recover:{nid}",
-                        lambda n=pnode: self.explorer_runner.run_handoff_with_companion(
-                            n,
-                            mode=str(n.get("pending_handoff_mode") or "CRASH_RECOVERY"),
-                            explorer_summary_md=str(n.get("explorer_summary_md") or ""),
-                            interrupt_reason=str(n.get("pending_handoff_reason") or "restart_recovery"),
-                        ),
-                    ):
+                    rfp = f"{pnode.get('pending_handoff_mode')}:{pnode.get('updated_at') or ''}"
+                    if self._is_breaker_open(f"recover:{nid}", rfp):
+                        continue
+                    persisted_sum = str(pnode.get("explorer_summary_md") or "").strip()
+                    p_mode = str(pnode.get("pending_handoff_mode") or "").strip().upper()
+                    eff_mode = "HANDOFF_SEAL" if (p_mode == "HANDOFF_SEAL" and persisted_sum) else "CRASH_RECOVERY"
+                    eff_reason = (
+                        "host_restart_before_summary_persisted"
+                        if (p_mode == "HANDOFF_SEAL" and not persisted_sum)
+                        else str(pnode.get("pending_handoff_reason") or "host_restart_recovery")
+                    )
+                    def _run_rec(
+                        n: dict[str, Any] = pnode,
+                        m: str = eff_mode,
+                        sm: str = persisted_sum,
+                        rs: str = eff_reason,
+                        k: str = f"recover:{nid}",
+                        f_p: str = rfp,
+                    ) -> None:
+                        r = self.explorer_runner.run_handoff_with_companion(
+                            n, mode=m, explorer_summary_md=sm, interrupt_reason=rs
+                        )
+                        self._record_breaker(k, f_p, progressed=bool(r.get("ok")))
+
+                    if self._submit_unique(self._support_pool, f"recover:{nid}", _run_rec):
                         dispatched += 1
 
                 for enode in snap.get("early_handoff_nodes") or []:
                     nid = str(enode.get("node_id") or "")
                     if not nid or nid in active_exp_jobs:
                         continue
-                    def _run_early(n: dict[str, Any] = enode) -> None:
-                        sm = str(n.get("explorer_summary_md") or "").strip() or "（人类已显式授权提前交班封存，请以工作树工件与正式观测为准）"
+                    efp = f"early:{nid}:{enode.get('control_generation') or 1}:{enode.get('updated_at') or ''}"
+                    if self._is_breaker_open(f"early:{nid}", efp):
+                        continue
+                    def _run_early(n: dict[str, Any] = enode, k: str = f"early:{nid}", f_p: str = efp) -> None:
+                        sm = str(n.get("explorer_summary_md") or "").strip() or "（人类已从暂停接管态显式授权提前交班封存，请以工作树工件与最新正式观测收据为准）"
                         self._cp(
                             "control_plane/record_pending_handoff",
                             {"node_id": str(n["node_id"]), "mode": "HANDOFF_SEAL", "explorer_summary_md": sm, "reason": "EARLY_HANDOFF_AUTHORIZED"},
                         )
-                        self.explorer_runner.run_handoff_with_companion(
+                        r = self.explorer_runner.run_handoff_with_companion(
                             n, mode="HANDOFF_SEAL", explorer_summary_md=sm, interrupt_reason="EARLY_HANDOFF_AUTHORIZED"
                         )
+                        self._record_breaker(k, f_p, progressed=bool(r.get("ok")))
 
                     if self._submit_unique(self._support_pool, f"early:{nid}", _run_early):
                         dispatched += 1
 
-                # 2.15 PRE_SPAWN 伴随整备（单独走 support_pool 落盘 save_spawn_guidance，写完由内核自动推入 explorers_ready_to_run）
+                # 2.15 PRE_SPAWN 伴随整备（清 #17：按空闲槽位节流，避免无谓抢跑排队节点）
+                avail_brief_slots = self._available_brief_slots(snap)
                 for bnode in snap.get("explorers_needing_briefing") or []:
+                    if avail_brief_slots <= 0:
+                        break
                     nid = str(bnode.get("node_id") or "")
                     if not nid or nid in active_exp_jobs:
                         continue
@@ -467,8 +597,9 @@ class GreatWallDaemon:
 
                     if self._submit_unique(self._support_pool, f"brief:{nid}", _run_brief):
                         dispatched += 1
+                        avail_brief_slots -= 1
 
-                # 2.2 中观颠倒双盲审：`pending_reviews` 内按 `review_status` 精准分流 Stage 1 初筛 vs Stage 2 盲化实跑
+                # 2.2 中观颠倒双盲审（Stage 1 初筛 vs Stage 2 盲化实跑，瞬态断网豁免熔断）
                 for item in snap.get("pending_reviews") or []:
                     rid = str(item.get("review_id") or "")
                     rst = str(item.get("review_status") or "").strip().upper()
@@ -478,26 +609,51 @@ class GreatWallDaemon:
                     if rst in ("STAGE1_TRIAGE", "STAGE1_BLIND") and not self._is_breaker_open(f"s1:{rid}", rfp):
                         def _run_s1(it: dict[str, Any] = item, k: str = f"s1:{rid}", f_p: str = rfp) -> None:
                             r = self.governance.run_stage1_triage(it)
-                            self._record_breaker(k, f_p, progressed=bool(r.get("ok")))
+                            self._record_breaker(
+                                k, f_p, progressed=bool(r.get("ok")), skip_on_transient_network=bool(r.get("transient_network"))
+                            )
 
                         if self._submit_unique(self._support_pool, f"s1:{rid}", _run_s1):
                             dispatched += 1
                     elif rst in ("STAGE2_BLIND_VERIFY", "STAGE2_UNBLIND") and not self._is_breaker_open(f"s2:{rid}", rfp):
                         def _run_s2(it: dict[str, Any] = item, k: str = f"s2:{rid}", f_p: str = rfp) -> None:
                             r = self.governance.run_stage2_blind_verify(it)
-                            self._record_breaker(k, f_p, progressed=bool(r.get("ok")))
+                            self._record_breaker(
+                                k, f_p, progressed=bool(r.get("ok")), skip_on_transient_network=bool(r.get("transient_network"))
+                            )
 
                         if self._submit_unique(self._support_pool, f"s2:{rid}", _run_s2):
                             dispatched += 1
 
-                # 2.25 空子题冷启动会 + 非强制波次开会检查 + 宏观双场无主席海报会推进
+                # 2.25 空子题冷启动会（清 #22：区分全树休耕 vs 0 棵树 + 纳入熔断保护）+ 宏观双场海报会
+                all_fams = snap.get("method_families") if isinstance(snap.get("method_families"), list) else []
                 for csq in snap.get("questions_needing_cold_start_conference") or []:
                     q_str = str(csq or "").strip()
-                    if q_str and not self._is_breaker_open(f"cold_wave:{q_str}", f"cold:{q_str}"):
-                        self._cp(
-                            "control_plane/open_wave_conference",
-                            {"question_id": q_str, "force": True, "human_agenda_md": f"子题 {q_str} 当前无活跃学派树，请作为冷启动研讨会评估开新树/复苏或收敛。"},
+                    cs_key = f"cold_wave:{q_str}"
+                    cs_fp = f"cold:{q_str}"
+                    if not q_str or self._is_breaker_open(cs_key, cs_fp):
+                        continue
+                    dormant = [
+                        f for f in all_fams
+                        if isinstance(f, dict)
+                        and str(f.get("question_id") or "") == q_str
+                        and str(f.get("family_status") or "ACTIVE").upper() == "ACTIVE"
+                    ]
+                    if dormant:
+                        fam_names = ", ".join(str(f.get("family_id") or "") for f in dormant)
+                        agenda_txt = (
+                            f"子题 {q_str} 当前所有既有学派树（{fam_names}）均处于休耕状态（活跃槽位为 0），"
+                            "请按研讨会流程评估是否恢复既有树槽位（SET_TREE_SLOTS）、开辟新正交树（OPEN_NEW_TREE）或优雅止盈收敛（CONVERGE_SUBPROBLEM）。"
                         )
+                    else:
+                        agenda_txt = f"子题 {q_str} 当前尚无活跃学派树，请作为 0 末端冷启动脉冲研讨会直入 ADJUDICATING 开拓首批 2–3 棵正交学派树（OPEN_NEW_TREE）。"
+                    res_cold = self._cp(
+                        "control_plane/open_wave_conference",
+                        {"question_id": q_str, "force": True, "human_agenda_md": agenda_txt},
+                    )
+                    opened = bool(res_cold.get("ok") and (res_cold.get("data") or {}).get("conference_id"))
+                    self._record_breaker(cs_key, cs_fp, progressed=opened)
+
                 if not snap.get("human_stop_active") and not (snap.get("active_wave_conferences") or []) and (now - self._last_wave_check_at) >= 15.0:
                     self._last_wave_check_at = now
                     for rq in snap.get("required_questions") or []:
@@ -505,29 +661,70 @@ class GreatWallDaemon:
 
                 runnable_confs = [
                     c for c in (snap.get("active_wave_conferences") or [])
-                    if str(c.get("status") or "").strip().upper() in RUNNABLE_WAVE_STATUSES
+                    if isinstance(c, dict) and str(c.get("status") or "").strip().upper() in RUNNABLE_WAVE_STATUSES
                 ]
                 for conf in runnable_confs:
                     cid = str(conf.get("conference_id") or "")
-                    cfp = f"{cid}:{conf.get('status')}:{len(conf.get('posts') or [])}"
                     if not cid:
                         continue
-                    if self._is_breaker_open(f"conf:{cid}", cfp):
+                    # 清 #18：精确解析 board_state_json 完整指纹，并仅在永久熔断时才中止会议
+                    cfp = build_wave_conference_fingerprint(conf)
+                    ckey = f"conf:{cid}"
+                    if self.item_breaker.is_permanently_tripped(ckey, cfp):
                         self._cp("control_plane/fail_wave_conference", {"conference_id": cid, "reason": "CIRCUIT_BREAKER_STALLED"})
                         continue
-                    def _run_conf(c: dict[str, Any] = conf, k: str = f"conf:{cid}", f_p: str = cfp) -> None:
-                        r = self.conference.run_conference(c)
-                        if self._record_breaker(k, f_p, progressed=bool(r.get("ok"))):
+                    if self._is_breaker_open(ckey, cfp):
+                        continue
+
+                    def _run_conf(c: dict[str, Any] = conf, k: str = ckey, f_p: str = cfp) -> None:
+                        r = self.conference.advance_conference(c)
+                        after_row = self.conference._read_conference_row(str(c.get("conference_id") or ""))
+                        after_fp = build_wave_conference_fingerprint(after_row) if after_row else f_p
+                        progressed = bool(r.get("ok")) or (after_fp != f_p)
+                        rec_info = self.item_breaker.record(k, f_p, progressed=progressed)
+                        if rec_info.get("permanently_tripped"):
                             self._cp("control_plane/fail_wave_conference", {"conference_id": str(c.get("conference_id") or ""), "reason": "CIRCUIT_BREAKER_STALLED"})
 
-                    if self._submit_unique(self._support_pool, f"conf:{cid}", _run_conf):
+                    if self._submit_unique(self._support_pool, ckey, _run_conf):
                         dispatched += 1
 
-                # 2.3 外藏采编 (`pending_surveys`) 与仪器科（工单 + 熔断抢修 + 待复核队列）
-                for req in snap.get("pending_surveys") or []:
-                    qid = str(req.get("request_id") or req.get("id") or "")
-                    if qid and self._submit_unique(self._support_pool, f"surv:{qid}", lambda r=req: self.governance.run_external_surveyor(r)):
+                # 2.3 外藏采编（清 #19：正确读取 req_id）与仪器科队列
+                pending_surveys = [r for r in (snap.get("pending_surveys") or []) if isinstance(r, dict)]
+                active_surv_reqs: list[tuple[str, str, dict[str, Any]]] = []
+                for req in pending_surveys:
+                    rid = str(req.get("req_id") or req.get("request_id") or req.get("id") or "").strip()
+                    if not rid:
+                        continue
+                    sfp = f"req:{rid}:{req.get('status') or 'PENDING'}"
+                    if not self._is_breaker_open(f"survey:{rid}", sfp):
+                        active_surv_reqs.append((rid, sfp, req))
+                if active_surv_reqs:
+                    req_ids = [x[0] for x in active_surv_reqs]
+                    first_req = active_surv_reqs[0][2]
+                    def _run_surv_batch(
+                        rids: list[str] = req_ids,
+                        sample: dict[str, Any] = first_req,
+                        tracked: list[tuple[str, str, dict[str, Any]]] = active_surv_reqs,
+                    ) -> None:
+                        res = self.governance.run_external_surveyor(
+                            {
+                                **sample,
+                                "req_id": rids[0],
+                                "req_ids": rids,
+                            }
+                        )
+                        ns = self._cp("control_plane/schedule_snapshot", {}).get("data") or {}
+                        still_ids = {
+                            str(x.get("req_id") or x.get("request_id") or x.get("id") or "")
+                            for x in (ns.get("pending_surveys") or [])
+                            if isinstance(x, dict)
+                        }
+                        for r_id, s_fp, _ in tracked:
+                            self._record_breaker(f"survey:{r_id}", s_fp, progressed=(r_id not in still_ids or bool(res.get("ok"))))
+
+                    if self._submit_unique(self._support_pool, "survey:pending", _run_surv_batch):
                         dispatched += 1
+
                 works_bundle = {
                     "open_works_tickets": snap.get("open_works_tickets") or [],
                     "unhealthy_instruments": snap.get("unhealthy_instruments") or [],
@@ -536,8 +733,8 @@ class GreatWallDaemon:
                 if any(works_bundle.values()):
                     w_fp = json.dumps(
                         [
-                            [t.get("ticket_id") for t in works_bundle["open_works_tickets"]],
-                            [i.get("instrument_id") for i in works_bundle["unhealthy_instruments"]],
+                            [t.get("ticket_id") for t in works_bundle["open_works_tickets"] if isinstance(t, dict)],
+                            [i.get("instrument_id") for i in works_bundle["unhealthy_instruments"] if isinstance(i, dict)],
                             len(works_bundle["pending_revalidation"]),
                         ],
                         ensure_ascii=False,
@@ -550,11 +747,11 @@ class GreatWallDaemon:
                         if self._submit_unique(self._support_pool, "works:queue", _run_wq):
                             dispatched += 1
 
-                # 2.35 自动按树配额补槽（`reconcile_tree_spawns`）并检查 Stage 3 结项导出门禁
+                # 2.35 自动按树配额补槽与 Stage 3 导出门禁
                 if not snap.get("human_stop_active") and int(snap.get("open_frontier_leads_count") or 0) > 0:
                     rec_sp = self._cp("control_plane/reconcile_tree_spawns", {})
                     if (rec_sp.get("data") or {}).get("spawned_nodes"):
-                        snap_res3 = self._cp("control_plane/schedule_snapshot", {"max_concurrent_workers": self.quotas.exploration})
+                        snap_res3 = self._cp("control_plane/schedule_snapshot", {"max_concurrent_workers": self.slot_allocator.max_workers})
                         if isinstance(snap_res3.get("data"), dict):
                             snap = snap_res3["data"]
                             self._last_snapshot = snap
@@ -579,28 +776,54 @@ class GreatWallDaemon:
                         if self._submit_unique(self._support_pool, "stage3:export", _run_s3_exp):
                             dispatched += 1
 
-                # 2.4 探索者槽位派发（仅派已完成 PRE_SPAWN 的 explorers_ready_to_run；区分 normal / human_reserve / revise_short）
-                active_exp_count = len(self._active_explorer_job_ids())
-                for node in snap.get("explorers_ready_to_run") or []:
+                # 2.4 三桶独立探索槽位派发（清 #17, #5：绝不让退修挤占主线，并透传完整 snap 零截断！）
+                dispatchable = select_dispatchable_explorers(
+                    snap,
+                    running_ids=active_exp_jobs,
+                    slot_allocator=self.slot_allocator,
+                    cooling_node_ids=self.node_cooldowns.cooling_node_ids(),
+                )
+                eff_cap = self.slot_allocator.max_workers
+                snap_copy = dict(snap)
+                for node in dispatchable:
                     nid = str(node.get("node_id") or "")
                     if not nid or nid in active_exp_jobs:
                         continue
-                    is_rev = bool(node.get("is_revise_leaf")) or str(node.get("node_status") or "") == "ACTIVE_REVISING"
-                    is_human_prio = bool(node.get("is_human_reserve") or node.get("operator_named"))
-                    cap = (self.quotas.exploration + self.quotas.human_reserve + (2 if is_rev else 0)) if (is_human_prio or is_rev) else self.quotas.exploration
-                    if active_exp_count >= cap:
+                    with self._state_lock:
+                        brief_fut = self._running_jobs.get(f"brief:{nid}")
+                        if brief_fut is not None and not brief_fut.done():
+                            continue
+                    tier = self.slot_allocator.acquire(node)
+                    if not tier:
                         continue
-                    node_with_goal = {**node, "_snapshot_goal_md": str(snap.get("goal_and_completion_md") or "")}
-                    if self._submit_unique(
-                        self._explorer_pool,
-                        f"exp:{nid}",
-                        lambda n=node_with_goal: self.explorer_runner.run_explorer_node(n, stop_event=self._stop_ev),
-                    ):
-                        active_exp_jobs.add(nid)
-                        active_exp_count += 1
-                        dispatched += 1
 
-        # 3. 导出同构遥测摘要
+                    def _run_explorer_worker(
+                        n: dict[str, Any] = node,
+                        s_ref: dict[str, Any] = snap_copy,
+                        cap_v: int = eff_cap,
+                        node_id_v: str = nid,
+                    ) -> dict[str, Any]:
+                        try:
+                            res = self.explorer_runner.run_explorer_node(
+                                n, stop_event=self._stop_ev, snap=s_ref, slot_cap=cap_v
+                            )
+                            if res.get("ok"):
+                                self.node_cooldowns.record_success(node_id_v)
+                            else:
+                                self.node_cooldowns.record_failure(node_id_v)
+                            return res
+                        except Exception:
+                            self.node_cooldowns.record_failure(node_id_v)
+                            raise
+                        finally:
+                            self.slot_allocator.release(node_id_v)
+
+                    if self._submit_unique(self._explorer_pool, f"exp:{nid}", _run_explorer_worker):
+                        active_exp_jobs.add(nid)
+                        dispatched += 1
+                    else:
+                        self.slot_allocator.release(nid)
+
         export_epoch_telemetry_summary(
             self.workspace_root,
             snapshot=snap,
@@ -617,32 +840,47 @@ class GreatWallDaemon:
             "active_jobs": len(self._running_jobs),
             "active_explorers": self.live_explorers.list_node_ids(),
             "has_cooling": self.cooldowns.has_any_cooling(),
+            "has_node_cooling": self.node_cooldowns.has_any_cooling(),
+            "has_pending_human_wait": has_pending_human_wait(snap),
+            "slots": self.slot_allocator.snapshot(),
         }
 
     def run_forever(self, *, max_idle_streak: int = 0) -> None:
-        """运行常驻主循环；若 `max_idle_streak > 0` 则连续空闲超限自动优雅退场（测试/批跑模式）。"""
+        """运行常驻主循环（清 #20：将 `hasPendingHumanWait` 与 `has_node_cooling` 纳入防早退判断）。"""
         self.start_services()
         idle_streak = 0
         try:
             while not self._stop_ev.is_set():
                 st = self.tick_once()
+                if st["stage"] == "CLOSED_VERIFIED":
+                    self._log("[daemon] 课题已达到 CLOSED_VERIFIED，优雅结案退出")
+                    break
                 if max_idle_streak > 0 and not self._paused_ev.is_set():
-                    keep = should_continue_idle_loop(
-                        active_workers=st["active_jobs"],
-                        pending_jobs=st["dispatched"],
-                        pending_effects=st["effects_handled"],
-                        has_provider_cooling=st["has_cooling"],
-                        has_node_cooling=False,
-                        idle_streak=idle_streak,
-                        max_idle_streak=max_idle_streak,
-                    )
-                    if st["active_jobs"] == 0 and st["dispatched"] == 0 and st["effects_handled"] == 0 and not st["has_cooling"]:
-                        idle_streak += 1
-                    else:
+                    if st["has_pending_human_wait"]:
                         idle_streak = 0
-                    if not keep:
-                        self._log(f"[daemon] 连续 {idle_streak} 拍无待办且无冷却，自然结案退出")
-                        break
+                    else:
+                        keep = should_continue_idle_loop(
+                            active_workers=st["active_jobs"],
+                            pending_jobs=st["dispatched"],
+                            pending_effects=st["effects_handled"],
+                            has_provider_cooling=st["has_cooling"],
+                            has_node_cooling=st["has_node_cooling"],
+                            idle_streak=idle_streak,
+                            max_idle_streak=max_idle_streak,
+                        )
+                        if (
+                            st["active_jobs"] == 0
+                            and st["dispatched"] == 0
+                            and st["effects_handled"] == 0
+                            and not st["has_cooling"]
+                            and not st["has_node_cooling"]
+                        ):
+                            idle_streak += 1
+                        else:
+                            idle_streak = 0
+                        if not keep:
+                            self._log(f"[daemon] 连续 {idle_streak} 拍无待办且无冷却，自然结案退出")
+                            break
                 self._stop_ev.wait(self.poll_interval_sec)
         finally:
             self.stop()
@@ -655,6 +893,7 @@ class GreatWallDaemon:
             "mcp_gateway_url": self.gateway.base_url if self._started else "",
             "active_explorers": self.live_explorers.list_node_ids(),
             "active_jobs": sorted(self._running_jobs.keys()),
+            "slots": self.slot_allocator.snapshot(),
             "cooldowns": self.cooldowns.snapshot(),
             "anchor_card_md": build_chief_anchor_card(
                 self._last_snapshot,

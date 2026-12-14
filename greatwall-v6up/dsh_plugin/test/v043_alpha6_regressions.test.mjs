@@ -91,11 +91,12 @@ test('alpha.6-2: 37% 科研导师研讨支持 2 轮追问并自然收口解锁�
   assert.ok(!expPrompts[0].includes('450'), '探索者答辩提示不得再含 450 字硬截断催促')
 })
 
-test('alpha.6-3: 伴随分阶段任务书与 HANDOFF 三段（MAIN/REVISE/CRASH）精准加载', () => {
-  for (const phase of ['PRE_SPAWN', 'REFLECT_37', 'CONFERENCE']) {
+test('alpha.6-3: 伴随分阶段任务书与 HANDOFF 三段（MAIN/REVISE/CRASH）精准加载（且老版 CONFERENCE 已物理退役）', () => {
+  for (const phase of ['PRE_SPAWN', 'REFLECT_37']) {
     const md = loadCompanionPhaseTemplate(phase)
     assert.ok(md.length >= 200, `${phase} 模板为空或过短`)
   }
+  assert.equal(loadCompanionPhaseTemplate('CONFERENCE'), '', '老版伴随参会模板必须已物理退役')
   const mainSec = loadCompanionHandoffSection('MAIN')
   const revSec = loadCompanionHandoffSection('REVISE')
   const crashSec = loadCompanionHandoffSection('CRASH')
@@ -192,7 +193,7 @@ test('alpha.6-6: 跨层接缝回归（模板零{{}}泄露 + DSH Schema 放宽 no
   const { loadCompanionPhaseTemplate, loadCompanionHandoffSection } = await import('../lib/host/companion_prompt_loader.js')
   const { registerScopedMcpTools } = await import('../lib/clock_and_turn_gap.js')
 
-  // 1) 全部 4 阶段伴随模板渲染后硬断言零 {{...}} 与零 <!-- END_SECTION -->
+  // 1) 全部 3 阶段伴随模板（PRE_SPAWN / REFLECT_37 / HANDOFF 三段）渲染后硬断言零 {{...}} 与零 <!-- END_SECTION -->
   const vars = {
     branch_id: 'fam_spec:root',
     node_id: 'node_abc_1',
@@ -206,7 +207,6 @@ test('alpha.6-6: 跨层接缝回归（模板零{{}}泄露 + DSH Schema 放宽 no
   const renderedAll = [
     loadCompanionPhaseTemplate('PRE_SPAWN', { vars }),
     loadCompanionPhaseTemplate('REFLECT_37', { vars }),
-    loadCompanionPhaseTemplate('CONFERENCE', { vars }),
     loadCompanionHandoffSection('MAIN', { vars }),
     loadCompanionHandoffSection('REVISE', { vars }),
     loadCompanionHandoffSection('CRASH', { vars }),
@@ -216,7 +216,7 @@ test('alpha.6-6: 跨层接缝回归（模板零{{}}泄露 + DSH Schema 放宽 no
     assert.ok(!/\{\{[^}]+\}\}/.test(txt), `发现未渲染占位符: ${txt.match(/\{\{[^}]+\}\}/g)}`)
     assert.ok(!/<!--\s*END_SECTION/i.test(txt), '残留 END_SECTION 注释标记')
   }
-  assert.ok(renderedAll[4].includes('revises_review_id="rev_007"'))
+  assert.ok(renderedAll[3].includes('revises_review_id="rev_007"'))
 
   // 2) 绑定 nodeId 时，注册给 DSH 的工具 Schema required 必须剔除 node_id
   const registered = []

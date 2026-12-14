@@ -31,9 +31,9 @@ from core_python.mcp_server.control_plane.external_mcp_client import StdioMcpCli
 from core_python.mcp_server.control_plane.phase0_ecosystem import save_phase0_ecosystem
 from core_python.mcp_server.control_plane_dispatch import dispatch_control_call
 from core_python.mcp_server.session_mcp_gateway import SessionMcpGateway
-from core_python.runtime.acp_driver import AcpSessionDriver
+from core_python.runtime.acp_driver import AcpSessionDriver, SessionRequest
 from core_python.runtime.cli_doctor import inspect_harness
-from core_python.runtime.driver import DriverCapabilities, SessionRequest, build_conference_fork_strategy
+from core_python.runtime.contracts import LocalAccessLevel, resolve_role_view
 from core_python.runtime.hardening import (
     IncrementalJsonLineBuffer,
     OrphanProcessLedger,
@@ -487,23 +487,20 @@ for line in sys.stdin:
                 self.assertFalse(out_c.ok)
                 self.assertTrue(out_c.stop_reason.startswith("cancelled"))
 
-        # 4) 海报会 Fork 策略：支持 Fork 保留 systemPrompt，不支持自动降级快照
-        strat_fork = build_conference_fork_strategy(
-            DriverCapabilities(harness="claude", supports_fork=True),
-            parent_session_id="s1",
-            conference_brief_md="议题 A",
-        )
-        self.assertEqual(strat_fork["mode"], "NATIVE_FORK_KV_PRESERVED")
-        self.assertTrue(strat_fork["preserve_system_prompt"])
-
-        strat_deg = build_conference_fork_strategy(
-            DriverCapabilities(harness="antigravity", supports_fork=False),
-            parent_session_id="s1",
-            conference_brief_md="议题 A",
-            explorer_summary_md="遗嘱直觉",
-        )
-        self.assertEqual(strat_deg["mode"], "SNAPSHOT_DEGRADED_READONLY")
-        self.assertIn("遗嘱直觉", strat_deg["initial_prompt_md"])
+        # 4) 唯一视图真相源 RoleViewSpec：海报会只读 Fork 与 S1/S2 盲审工具互斥
+        part_view = resolve_role_view("conference_participant")
+        self.assertEqual(part_view.canonical_role, "explorer")
+        self.assertEqual(part_view.local_access, LocalAccessLevel.READONLY)
+        self.assertIn("submit_conference_statement", part_view.mcp_tools)
+        self.assertNotIn("run_isolated_eval", part_view.mcp_tools)
+        s1_view = resolve_role_view("library_verifier", stage="S1")
+        s2_view = resolve_role_view("library_verifier", stage="S2")
+        self.assertEqual(s1_view.local_access, LocalAccessLevel.NONE)
+        self.assertEqual(s2_view.local_access, LocalAccessLevel.WORKSPACE_RW)
+        self.assertIn("submit_stage1_triage_decision", s1_view.mcp_tools)
+        self.assertNotIn("submit_stage2_verify_verdict", s1_view.mcp_tools)
+        self.assertIn("submit_stage2_verify_verdict", s2_view.mcp_tools)
+        self.assertNotIn("submit_stage1_triage_decision", s2_view.mcp_tools)
 
     def test_4_hardening_defenses_sleep_git_snap_utf8_redaction_and_doctor(self) -> None:
         # 1. OS 合盖休眠顺延超时（wall 跳跃 120s 而 monotonic 仅走 1s）
@@ -697,7 +694,7 @@ for line in sys.stdin:
         from core_python.mcp_server.session_mcp_gateway import SessionMcpGateway, _TOOL_DEF_BY_NAME
         from core_python.runtime.claude_sdk_driver import ClaudeApiKeyRequiredError, ClaudeSdkDriver
         from core_python.runtime.hardening import build_hardened_env
-        from core_python.runtime.session_interface import SessionSpec
+        from core_python.runtime.contracts import SessionSpec
 
         env = build_hardened_env(base_env={"HTTP_PROXY": "http://127.0.0.1:7890"})
         self.assertIn("127.0.0.1", env["NO_PROXY"])

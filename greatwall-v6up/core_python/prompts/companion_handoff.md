@@ -17,9 +17,9 @@
 #### 第三步：把《传灯遗嘱》酿成给下一代看的 `about_md` 与 `readme_md`
 - **`about_md`（15–160 字）**：用一句准确锋利的学术语言点透本代的底层机制、最关键发现与适用边界。
 - **`topics`**：填 2–4 个具体可检索的数学/算法/机理标签。
-- **`readme_md`（建议 `<= 3000` 字）**：用自然、克制、有深度的学术散文为接班人留档，完整承接探索者遗嘱里的五样精华：
+- **`readme_md`（建议 `<= 3000` 字）**：用自然、克制、有深度的学术散文为接班人留档，完整承接探索者遗嘱里的四项内容：
   1. **核心动机与工作直觉（Working Intuition）**：不仅交代做了什么，更保留探索者最珍贵的几何/物理直觉与反常线索；
-  2. **确凿发现与证据入口**：写清经推导或实验确立的结论（附对应 `[Obs-###]` 与核心口径），并在文末用 2–4 行列出入库核心文件“做什么 / 接口是什么 / 不做什么”；
+  2. **确凿发现与证据入口**：能从前提直接推出的结论或反例，写出最短可复核推导并注明适用范围。程序是否实际跑过单独交代，只有正式实验才引用对应 `[Obs-###]`。尚未验证的推广保留为猜想。在文末用 2–4 行列出入库核心文件“做什么 / 接口是什么 / 不做什么”；
   3. **失败解剖与复活条件**：既把确凿的失败模式结构化写入 `dead_ends`（注意平台 `INSTRUMENT_ERROR` 绝不归咎为科学失败），也在正文中忠实转述探索者留下的“什么新前提出现时值得复活该方向”；
   4. **探索者临别品味嘱托**：保留他留给接班人的关键气质提醒，让学派的隐性直觉真正跨代延续。
 - 若本代登记过 62% 夜科学赌注，按客观结果如实核销 `holiday_bet_outcome`（若本代未及验证，坦诚标为 `UNTESTED` 留给研讨会和后代，切勿草率判死）。
@@ -39,6 +39,14 @@
    - 借用一句经典标尺自问：*“另一位有能力的同行读完这篇稿子后，会改变他接下来怎么做研究吗？”* 如果答案是肯定的（新方法、新定理、改变决策的深层机理或可复用基石），且已整理在自包含的 `papers/<slug>/` 中、不含系统内部编号，再送双盲审；纯粹的过程流水账与局部诊断留在 `README.md` 远比强行投稿更有价值。
 
 核对无误后调用 `submit_node_handoff` 原子落库，本班圆满结束。
+
+#### 工具参数契约速查（`submit_node_handoff` 精确枚举与结构，严禁自造枚举或传纯字符串数组）
+- `evidence_grade`：仅允许 `"MEASURED"` | `"ARTIFACT_ONLY"` | `"NONE"`（纯理论或无正式实验传 `"NONE"`，仅有代码/产物无正式 Obs 传 `"ARTIFACT_ONLY"`）；
+- `tree_next_action`：仅允许 `"CONTINUE"` | `"WAIT_FOR_LEMMA"` | `"CONCLUDE"`；
+- `dead_ends`：对象数组（无则传 `[]`），每项须含 `{"category": "SCIENTIFIC_REFUTATION"|"IMPL_FAILURE"|"ENV_FAILURE", "scope_condition_md": "...", "failure_mechanism_md": "..."}`；
+- `holiday_bet_outcome`：若本代登记过 62% 夜科学赌注，**必须传对象** `{"outcome": "CONFIRMED"|"PARTIAL"|"REFUTED"|"UNTESTED", "note_md": "..."}`（无赌注传 `null`）；
+- `proposed_frontier_leads`：0..2 条**对象数组**（无高价值方向传 `[]`），每项须含 `{"lead_kind": "EXTEND"|"BACKTRACK_BRANCH"|"INTRA_MERGE", "anchor_node_id": "{{node_id}}", "goal_md": "...", "priority": 50}`；
+- `open_problem_ideas`：0..2 条**对象数组**（无则传 `[]`），每项须含 `{"statement_md": "...", "verification_hint_md": "..."}`。
 <!-- END_SECTION: MAIN -->
 
 <!-- SECTION: REVISE -->

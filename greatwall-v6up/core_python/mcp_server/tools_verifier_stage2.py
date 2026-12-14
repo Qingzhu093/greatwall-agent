@@ -301,7 +301,11 @@ def tool_submit_stage2_verify_verdict(
     if vv == "VERIFIED_FULL":
         if not (7 <= rigor_score <= 10):
             raise FailClosedError(ERR_INVALID_INPUT, f"VERIFIED_FULL 要求 rigor_score ∈ [7, 10]（实收 {rigor_score}）")
-        if any(it.get("is_verified") is False for it in normalized_ledger_items):
+        missing = set(s1_claim_ids) - {it["claim_id"] for it in normalized_ledger_items}
+        if missing:
+            raise FailClosedError(ERR_INVALID_INPUT, f"VERIFIED_FULL 缺少待验主张的核验记录：{sorted(missing)}")
+        # 兼容旧账本的明确 VERIFIED 判定，缺失判定不能算作核验成功。
+        if any(it.get("is_verified", it.get("verdict") == "VERIFIED") is not True for it in normalized_ledger_items):
             raise FailClosedError(ERR_INVALID_INPUT, "VERIFIED_FULL 要求 ledger_items 全部核心主张 is_verified=true；仅局部成立请改判 VERIFIED_NARROWED")
     elif vv == "VERIFIED_NARROWED":
         if not (6 <= rigor_score <= 10):

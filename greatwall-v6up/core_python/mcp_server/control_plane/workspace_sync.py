@@ -51,6 +51,7 @@ _FORBIDDEN_SHARED_NAMES = frozenset(
         "node_modules",
         "__pycache__",
         ".dsh",
+        ".greatwall_runtime",
         ".pytest_cache",
         ".mypy_cache",
     }
@@ -119,25 +120,29 @@ def discover_public_input_entries(
     return found
 
 
-def _link_or_copy_readonly_file(src: str | Path, dst: str | Path) -> str:
-    """只读公共资产同步优先走同卷硬链接（零额外磁盘占用），跨卷或异常自动安全回退 copy2。"""
-    src_p = Path(src)
-    dst_p = Path(dst)
+def _copy_readonly_file(src: str | Path, dst: str | Path) -> str:
+    """源文件保持独立可编辑，工作树及盲审区各自冻结所见内容。"""
+    src_p, dst_p = Path(src), Path(dst)
     dst_p.parent.mkdir(parents=True, exist_ok=True)
-    if dst_p.exists() or dst_p.is_symlink():
-        try:
-            os.chmod(dst_p, stat.S_IWRITE | stat.S_IREAD)
-        except OSError:
-            pass
+    if dst_p.is_symlink():
+        dst_p.unlink()
+    elif dst_p.exists():
+        if src_p.resolve() == dst_p.resolve():
+            raise ValueError("公开输入源与挂载目标不能相同")
         try:
             dst_p.unlink()
-        except OSError:
-            pass
-    try:
-        os.link(src_p, dst_p)
-        return str(dst_p)
-    except OSError:
-        return str(shutil.copy2(src_p, dst_p))
+        except PermissionError:
+            # Windows requires clearing the read-only flag for replacement.
+            old_mode = src_p.stat().st_mode if dst_p.samefile(src_p) else None
+            dst_p.chmod(stat.S_IWRITE | stat.S_IREAD)
+            try:
+                dst_p.unlink()
+            finally:
+                if old_mode is not None:
+                    src_p.chmod(old_mode)
+    shutil.copy2(src_p, dst_p)
+    dst_p.chmod(dst_p.stat().st_mode & ~0o222)
+    return str(dst_p)
 
 
 def sync_public_inputs_to_worktree(
@@ -183,13 +188,13 @@ def sync_public_inputs_to_worktree(
                         continue
                     out_fp = dst / rel_sub
                     out_fp.parent.mkdir(parents=True, exist_ok=True)
-                    _link_or_copy_readonly_file(fp, out_fp)
+                    _copy_readonly_file(fp, out_fp)
                     mounted.append(out_fp.relative_to(tgt_base).as_posix())
             elif src.is_file():
                 if src.suffix.lower() == ".pyc":
                     continue
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                _link_or_copy_readonly_file(src, dst)
+                _copy_readonly_file(src, dst)
                 mounted.append(dst.relative_to(tgt_base).as_posix())
         except OSError:
             continue
@@ -204,7 +209,7 @@ def sync_public_inputs_to_worktree(
             out_fp = dst_rulings / rel_sub
             out_fp.parent.mkdir(parents=True, exist_ok=True)
             try:
-                _link_or_copy_readonly_file(fp, out_fp)
+                _copy_readonly_file(fp, out_fp)
                 mounted.append(out_fp.relative_to(tgt_base).as_posix())
             except OSError:
                 continue
@@ -271,7 +276,7 @@ def sync_approved_public_inputs(
         out_fp = dst_rulings / rel_sub
         out_fp.parent.mkdir(parents=True, exist_ok=True)
         try:
-            _link_or_copy_readonly_file(fp, out_fp)
+            _copy_readonly_file(fp, out_fp)
             mounted.append(out_fp.relative_to(tgt_base).as_posix())
         except OSError:
             continue
@@ -369,7 +374,7 @@ def sync_public_instruments_and_skills_to_worktree(
                 inst_out_dir.mkdir(parents=True, exist_ok=True)
                 dst1 = inst_out_dir / safe_name
                 try:
-                    _link_or_copy_readonly_file(src_fp, dst1)
+                    _copy_readonly_file(src_fp, dst1)
                     local_mirror_rel = dst1.relative_to(tgt_base).as_posix()
                     synced.append(local_mirror_rel)
                 except OSError:
@@ -408,7 +413,7 @@ def sync_public_instruments_and_skills_to_worktree(
                         skills_out_dir.mkdir(parents=True, exist_ok=True)
                         dst_sk = skills_out_dir / Path(v_rel).name
                         try:
-                            _link_or_copy_readonly_file(src_sk, dst_sk)
+                            _copy_readonly_file(src_sk, dst_sk)
                             synced.append(dst_sk.relative_to(tgt_base).as_posix())
                         except OSError:
                             pass

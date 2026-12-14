@@ -507,8 +507,8 @@ class TestV044Alpha1DualPosterConference(unittest.TestCase):
         assert opened is not None
         self.assertEqual(opened["status"], "SESSION1_R1_POSTERS")
 
-    def test_4_protection_waves_blocks_set_tree_slots_zero(self) -> None:
-        # 两波幼苗保护期内严禁 SET_TREE_SLOTS(0) 休耕；保护期归 0 后允许正常休耕
+    def test_4_protection_waves_blocks_archive_but_allows_fallow(self) -> None:
+        # 同一棵幼苗树不能永久归档，但可以保留身份并归还槽位。
         _seed_sealed_family(self.conn, self.ws, qid="Q1", family_id="fam_old", node_id="node_q1_old", slot_quota=2)
         _seed_sealed_family(self.conn, self.ws, qid="Q1", family_id="fam_young", node_id="node_q1_young", slot_quota=1)
         with self.conn:
@@ -525,28 +525,29 @@ class TestV044Alpha1DualPosterConference(unittest.TestCase):
                 workspace_root=str(self.ws),
                 conference_id=cid,
                 verdict_payload={
-                    "actions": [{"type": "SET_TREE_SLOTS", "family_id": "fam_young", "slot_quota": 0}],
-                    "communique_public_md": "试图在保护期内清零幼苗树。",
+                    "actions": [{"type": "ARCHIVE_FAMILY", "family_id": "fam_young", "reason_md": "拟永久归档"}],
+                    "communique_public_md": "试图在保护期内归档幼苗树。",
                 },
-                rationale_md="测试保护期硬拦截 SET_TREE_SLOTS(0)。",
+                rationale_md="测试保护期硬拦截 ARCHIVE_FAMILY。",
             )
         self.assertIn("保护期拦截", str(err.exception))
 
-        # 保护期归 0 后再试则正常放行
-        with self.conn:
-            self.conn.execute("UPDATE method_families SET protection_waves_left = 0 WHERE family_id = 'fam_young'")
         ok = submit_wave_verdict_decision(
             self.conn,
             workspace_root=str(self.ws),
             conference_id=cid,
             verdict_payload={
                 "actions": [{"type": "SET_TREE_SLOTS", "family_id": "fam_young", "slot_quota": 0}],
-                "communique_public_md": "保护期满后允许可逆休耕。",
+                "communique_public_md": "保护期内允许可逆休耕。",
                 "tree_mandates": {"fam_old": "维持主线推进。"},
             },
-            rationale_md="保护期已满，正常休耕。",
+            rationale_md="保留身份，归还主线槽位。",
         )
         self.assertEqual(ok["status"], "COMPLETED")
+        row = self.conn.execute(
+            "SELECT family_status, slot_quota FROM method_families WHERE family_id='fam_young'"
+        ).fetchone()
+        self.assertEqual(tuple(row), ("ACTIVE", 0))
 
     def test_5_paper_capsule_auto_omits_large_archive_attachments(self) -> None:
         from core_python.mcp_server.control_plane.paper_capsule import collect_paper_dir_submission

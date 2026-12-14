@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_start = sub.add_parser("start", help="启动脱离 DSH 的独立 Python 无头多波编排器")
     p_start.add_argument("--workspace", required=True, help="课题工作区根目录")
-    p_start.add_argument("--pool", default="", help="可选逗号分隔模型池，如 antigravity,opencode,codex")
+    p_start.add_argument("--pool", default="", help="逗号分隔候选池，如 codex:gpt-6-luna#low,antigravity:gemini-4-neon-low,opencode:provider/model#high")
     p_start.add_argument("--max-idle-streak", type=int, default=0, help=">0 时连续空闲超限自动退场")
 
     for name in ("status", "pause", "resume", "stop"):
@@ -141,6 +141,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res.get("ok") else 1
 
     if args.cmd == "start":
+        ws_resolved = Path(args.workspace).resolve()
+        repo_root = Path(__file__).resolve().parents[2]
+        if ws_resolved == repo_root or repo_root in ws_resolved.parents:
+            print(
+                f"[gw][WARNING] 工作区 {ws_resolved} 位于 GreatWall 源码仓库子树 ({repo_root}) 内，"
+                "建议将课题/实测工作区放在独立外部目录以避免污染源码 Git 工作树！",
+                file=sys.stderr,
+                flush=True,
+            )
         pool = parse_model_candidates([x.strip() for x in args.pool.split(",") if x.strip()]) if args.pool else None
         daemon = GreatWallDaemon(args.workspace, model_pool=pool)
         api = LocalControlApiServer(daemon)

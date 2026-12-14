@@ -53,8 +53,6 @@
       "save_spawn_guidance",
       "record_reflection_and_unlock_pull",
       "submit_node_handoff",
-      "submit_conference_statement",
-      "read_conference_posts",
       "submit_works_ticket"
     ],
     "external_surveyor": [

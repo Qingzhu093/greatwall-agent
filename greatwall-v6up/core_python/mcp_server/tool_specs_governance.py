@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .db_schema import ALLOWED_AUTHORITY_LEVELS, ALLOWED_INSTRUMENT_ROLES, ALLOWED_TOOL_KINDS
 from .tool_specs_common import _ARRANGEMENT_SCHEMA, _CHIEF_OPERATIONS, _schema, _spec
 
 GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
@@ -71,7 +72,19 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                     "properties": {
                         "arrangement_id": {"type": "string"},
                         "family_id": {"type": "string"},
-                        "mode": {"type": "string"},
+                        "mode": {
+                            "type": "string",
+                            "enum": [
+                                "set_slots",
+                                "set_mandate",
+                                "archive",
+                                "reactivate",
+                                "unlock_subproblem",
+                                "trigger_composite_audit",
+                                "manage_lemma_gap",
+                            ],
+                            "description": "family_manage 子模式（set_slots|set_mandate|archive|reactivate）或 subproblem_govern 子模式。",
+                        },
                         "slot_quota": {"type": "integer"},
                         "mandate_md": {"type": "string"},
                         "salvage_audit": {"type": "boolean"},
@@ -95,13 +108,37 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                             "type": ["object", "null"],
                             "properties": {
                                 "drop_action_indices": {"type": "array", "items": {"type": "integer"}},
-                                "patch_actions": {"type": "array", "items": {"type": "object"}},
-                                "extra_tree_mandates": {"type": "object"},
+                                "patch_actions": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "index": {"type": "integer"},
+                                            "type": {"type": "string"},
+                                            "family_id": {"type": "string"},
+                                            "slot_quota": {"type": "integer"},
+                                            "node_id": {"type": "string"},
+                                            "goal_md": {"type": "string"},
+                                            "priority": {"type": "integer"},
+                                            "reason": {"type": "string"},
+                                        },
+                                        "additionalProperties": True,
+                                    },
+                                },
+                                "extra_tree_mandates": {
+                                    "type": "object",
+                                    "additionalProperties": {"type": "string"},
+                                    "description": "按 family_id 映射追加的战略委任状文本。",
+                                },
                                 "extra_communique_note_md": {"type": "string"},
                             },
                         },
                         "question_id": {"type": "string"},
-                        "question_goals_by_id": {"type": "object"},
+                        "question_goals_by_id": {
+                            "type": "object",
+                            "additionalProperties": {"type": "string"},
+                            "description": "按子题 ID 映射的单子题独立完整目标与完成判据 Markdown。",
+                        },
                         "sub_op": {"type": "string"},
                         "composite_entry_ids": {"type": "array", "items": {"type": "string"}},
                         "gap_action": {"type": "string"},
@@ -124,14 +161,94 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                         "goal_and_completion_md": {"type": "string"},
                         "subquestions": {"type": "array", "items": {"type": "string"}},
                         "question_order": {"type": "array", "items": {"type": "string"}},
-                        "seed_families": {"type": "array", "items": {"type": "object"}},
-                        "initial_instruments": {"type": "array", "items": {"type": "object"}},
+                        "seed_families": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "question_id": {"type": "string"},
+                                    "family_id": {"type": "string"},
+                                    "mechanism_signature": {"type": "string"},
+                                    "orthogonal_contrast": {"type": "string"},
+                                    "slot_quota": {"type": "integer"},
+                                    "seed_goal_md": {"type": "string"},
+                                    "initial_lead_goal_md": {"type": "string"},
+                                },
+                                "additionalProperties": True,
+                            },
+                        },
+                        "initial_instruments": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "instrument_id": {"type": "string"},
+                                    "question_id": {"type": "string"},
+                                    "instrument_role": {"type": "string", "enum": ["", *sorted(ALLOWED_INSTRUMENT_ROLES)]},
+                                    "tool_kind": {"type": "string", "enum": ["", *sorted(ALLOWED_TOOL_KINDS)]},
+                                    "instrument_rel_path": {"type": "string"},
+                                    "authority_level": {"type": "string", "enum": sorted(ALLOWED_AUTHORITY_LEVELS)},
+                                    "description": {"type": "string"},
+                                },
+                                "additionalProperties": True,
+                            },
+                        },
                         "autonomy_mode": {"type": "string"},
                         "max_concurrent_workers": {"type": "integer"},
                         "max_revise_per_family": {"type": "integer"},
                         "human_reserve_slots": {"type": "integer"},
-                        "total_budget": {"type": "object"},
-                        "model_routing_policy": {"type": "object"},
+                        "total_budget": {
+                            "type": "object",
+                            "properties": {
+                                "token_budget": {"type": "integer"},
+                                "question_token_budget": {"type": "integer"},
+                                "max_waves": {"type": "integer"},
+                                "wall_clock_sec": {"type": "integer"},
+                            },
+                            "additionalProperties": True,
+                        },
+                        "model_routing_policy": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {"type": "boolean"},
+                                "default_strategy": {"type": "string"},
+                                "seed": {"type": "string"},
+                                "model_pool": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "id": {"type": "string"},
+                                            "provider": {"type": "string"},
+                                            "harness": {"type": "string"},
+                                            "model": {"type": "string"},
+                                            "weight": {"type": "number"},
+                                            "physical_window": {"type": "integer"},
+                                            "reasoning_effort": {"type": "string"},
+                                            "tags": {"type": "array", "items": {"type": "string"}},
+                                            "enabled": {"type": "boolean"},
+                                        },
+                                        "additionalProperties": True,
+                                    },
+                                },
+                                "role_policies": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                        "type": "object",
+                                        "additionalProperties": True,
+                                    },
+                                },
+                                "window_safety": {
+                                    "type": "object",
+                                    "properties": {
+                                        "default_cap_tokens": {"type": "integer"},
+                                        "min_handoff_reserve_tokens": {"type": "integer"},
+                                    },
+                                    "additionalProperties": True,
+                                },
+                            },
+                            "additionalProperties": True,
+                        },
                         "delivery_spec_md": {"type": "string"},
                         "shared_inputs_rel_paths": {"type": "array", "items": {"type": "string"}},
                     },
@@ -198,7 +315,19 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             {
                 "action_type": {"type": "string", "enum": ["AMEND_RULING_DRAFT", "AUTHORIZE_PARTIAL_DELIVERY", "ADVANCE_EPOCH", "APPROVE_WAVE_VERDICT"]},
                 "target_id": {"type": "string"},
-                "payload": {"type": "object", "default": {}},
+                "payload": {
+                    "type": "object",
+                    "default": {},
+                    "properties": {
+                        "executive_diff_md": {"type": "string"},
+                        "goal_and_completion_md": {"type": "string"},
+                        "conference_id": {"type": "string"},
+                        "question_id": {"type": "string"},
+                        "delivery_mode": {"type": "string"},
+                        "summary_md": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
                 "rationale_md": {"type": "string"},
                 "human_action_question": {"type": "string", "default": ""},
             },
@@ -348,8 +477,14 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             {
                 "delivery_mode": {"type": "string"},
                 "formal_paper_md": {"type": "string"},
-                "selected_l3_ids_by_question": {"type": "object"},
-                "remaining_gaps_by_question": {"type": "object"},
+                "selected_l3_ids_by_question": {
+                    "type": "object",
+                    "additionalProperties": {"type": "array", "items": {"type": "string"}},
+                },
+                "remaining_gaps_by_question": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
                 "reproduction_candidate_nodes": {"type": "array", "items": {"type": "string"}},
             },
             ["delivery_mode", "formal_paper_md", "selected_l3_ids_by_question", "remaining_gaps_by_question", "reproduction_candidate_nodes"],
@@ -367,7 +502,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     ),
     _spec(
         name="read_conference_posts",
-        roles=("conference_chair", "lineage_companion", "explorer", "library_chronicler"),
+        roles=("conference_chair", "explorer", "library_chronicler"),
         access="read",
         description="[conference_chair / 参会学者 / library_chronicler] 按 section（ALL|ACADEMIC|PORTFOLIO）、帖号列表或轮次分批无损精读研讨会发言全文（单次 <36KB，彻底解决 50KB 截断）。",
         input_schema=_schema(
@@ -378,6 +513,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "round_no": {"type": ["integer", "null"], "default": None},
                 "offset": {"type": "integer", "default": 0},
                 "limit": {"type": "integer", "default": 6},
+                "caller_node_id": {"type": "string", "default": ""},
             },
             ["conference_id"],
         ),
@@ -423,8 +559,16 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "actions": {"type": "array", "items": {"type": "object"}},
                 "rationale_md": {"type": "string"},
                 "communique_public_md": {"type": "string", "default": ""},
-                "tree_mandates": {"type": "object", "default": {}},
-                "node_takeaways": {"type": "object", "default": {}},
+                "tree_mandates": {
+                    "type": "object",
+                    "default": {},
+                    "additionalProperties": {"type": "string"},
+                },
+                "node_takeaways": {
+                    "type": "object",
+                    "default": {},
+                    "additionalProperties": {"type": "string"},
+                },
                 "human_review_notes_md": {"type": "string", "default": ""},
                 "ambiguous_spec_alert_md": {"type": "string", "default": ""},
             },

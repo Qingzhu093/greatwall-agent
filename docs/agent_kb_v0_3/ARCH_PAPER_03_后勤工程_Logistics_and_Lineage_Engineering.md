@@ -101,6 +101,11 @@
 
 ## 第 4 章：统一空白工作台、伴随 `PRE_SPAWN` 按需 `Clone` 与退修纯叶子装配
 
+检查一次交接时，先从空白桌面倒推下一代如何复现。tree 找到分叉，readme 确认假设和适用范围，filter 缩小主题，checkout 取回文件。这里的 Push 指伴随选取资产后由内核封存，Clone 指生成工作副本。节点本地 Git 用于对比工作进度，没有中央远端，不能用远端提交次数衡量交接质量。
+
+例如“发现即锁定”的算法被一个三点图否定，主页应写出两条路径、严格的距离差、失败发生的那一步和允许重新松弛后尚未解决的复杂度。保留最小输入与可复现实现，剔除噪声日志和重复父本。没有可靠新方向时显式交空前沿即可，兄弟节点仍可继续。
+
+
 遵循 **The Bitter Lesson** 与「远端不可变原件 × 本地自由工作台」第一性原理，[`tree_worktree_prep.py`](../../greatwall-v6up/core_python/mcp_server/control_plane/tree_worktree_prep.py) 彻底废除系统越俎代庖自动盲扫 `tools/*.py`、历史硬链接只读抽屉与五套碎片化预拷贝特判，将全部 6 类派生场景收束为极简统一模型：
 
 | 派生类型 | 内核开局桌面 | 新一代全新伴随（`0% PRE_SPAWN`）自主策展 | 探索者上岗后 |
@@ -116,7 +121,7 @@
 > 当上一波脉冲研讨会落幕、本树（或跨树合体树的双亲两棵树）派生新一代探索节点并进入 `PRE_SPAWN` 时，内核通过 `wave_poster_state.project_wave_checkout_notes_to_worktree` 自动将本树/双亲全部亲历者在两场学术会写下的**完整无损《结账手记》**投影为工作台本地只读文件 `.greatwall_donors/_wave_<W>_checkout_notes.md`。`get_companion_context(PRE_SPAWN)` 的 MCP JSON 返回体本身绝不塞入数万字全文，仅返回轻量目录索引（`session_no / node_id / family_id / post_no / chars / 220 字摘要`）与该本地相对路径（`latest_wave_takeaways.checkout_notes_rel_path`）。伴随导师按需用原生 `read` 翻阅完整手记，把会议中暴露的反常现象、核心分歧、死墙复活条件与跨树接口真正写进开局医嘱并告知探索者桌面入口，彻底兼得“跨代信息零截断”与“永不触发 DSH 50 KB Spill”。
 >
 > **本地轻 Git 工作台（路线 B+）× 写锁外单次自主 `Push` 快照 × Post-Seal GC**：
-> 1. **单节点本地轻 `git init` 与防污染 `.gitignore`（零中央裸库、零 `origin`）**：工作树开局装配完毕后，若本机存在 `git`，内核仅在该节点自己的 `worktrees/<node_id>/` 内初始化本地 Git 仓库（`.gitignore` 默认屏蔽 `inputs / tools / .greatwall_* / __pycache__ / runs`，彻底阻止 `git add -A` 把仪器科脚本反复打进 `.git`）并提交初始基线 Commit，**绝不配置任何 `remote`**；只读公共输入与公共仪器统一收口 `inputs/`（取消 `tools/shared_probes/` 双份重复拷贝），同卷优先使用硬链接 `os.link` 极大节省磁盘空间；
+> 1. **单节点本地轻 `git init` 与防污染 `.gitignore`（零中央裸库、零 `origin`）**：工作树开局装配完毕后，若本机存在 `git`，内核仅在该节点自己的 `worktrees/<node_id>/` 内初始化本地 Git 仓库（`.gitignore` 默认屏蔽 `inputs / tools / .greatwall_* / __pycache__ / runs`，彻底阻止 `git add -A` 把仪器科脚本反复打进 `.git`）并提交初始基线 Commit，**绝不配置任何 `remote`**；只读公共输入与公共仪器统一收口 `inputs/`（取消 `tools/shared_probes/` 双份重复拷贝），工作区原件与节点只读副本独立拷贝，以免同卷硬链接共享只读属性，或后续修改原件改变既有输入。大数据需按同时在用的工作树数量估算占用；
 > 2. **跨路径指纹去噪清单、跨父代目录级 Diff 与 Post-Seal GC**：`worktree_inventory` 对比父节点快照 SHA-256（支持跨路径识别标注 `UNCHANGED_COPY_OF:<parent_rel>`，叠加本地 `git status` 标注 `[NEW] / [MODIFIED] / [UNCHANGED]`）；85% 交班封存时，伴随自主核定 `curated_packages`（解除 `MEASURED` 强绑官方 `Obs` 与脱节 `artifact_dirty_since_last_obs` 硬锁），内核在写锁外一次性铸造不可变快照 `snapshots/<node_id>/`、计算跨父代目录级 Diff，并在快照校验落盘后自动执行 `cleanup_worktree_post_seal` 清理工作树临时垃圾，稳健遏制磁盘膨胀。
 
 ---
@@ -159,7 +164,7 @@ sequenceDiagram
     EXP-->>HOST: 亲笔撰写四栏科研遗嘱（核心洞见 / 死胡同 / Top-1 主杠杆与机会成本 / 降级技术债）
     HOST->>COMP: resume 伴随 (mode=HANDOFF_SEAL) 传入遗嘱与黑匣子轨迹
     COMP->>DB: 核查磁盘与 [Obs-###]，调 submit_node_handoff 封存微仓库、排班前沿与异步送审
-    Note over COMP,DB: briefing_sealed_at 落盘，触发器永久锁死微仓库正文；<br/>伴随保留会话记忆待命，随时以零写权只读工作区参会态出席双大区真自由研讨会
+    Note over COMP,DB: briefing_sealed_at 落盘，触发器永久锁死微仓库正文；<br/>默认每场从封存探索者独立只读分叉，伴随在下一代开局查阅结账手记
 ```
 
 ### 5.1 为什么是 `0% → 37% → 62% → 85%`？（三段匀称比例 `37% : 25% : 23%`）
@@ -224,7 +229,7 @@ sequenceDiagram
 1. **决定 A（谱系演化去向 `tree_next_action` 与「归档权不下放」铁律）**：
    - **`CONTINUE`**：按实写入 **`0..2` 条**下一步前沿（`EXTEND / BACKTRACK_BRANCH / INTRA_MERGE`，绝不凑数；显式传 `[]` 表示本支路已走完或证伪，若导致本树无在跑主线且无剩余 `OPEN` 主线工单，自动将本树 `slot_quota` 降为 `0` 进入可逆休耕待命）；同时可选通过 `open_problem_ideas` 向开放悬赏备忘池登记非阻塞开放构想（默认 `gap_tier = 'NON_BLOCKING'`）；
    - **`WAIT_FOR_LEMMA`**：仅挂起**当前这一条树杈**，并将卡住它的科学前提写入 `open_lemma_gaps`；
-     - **开放悬赏备忘池分级制度**：一线交班写入的缺口默认归入 `NON_BLOCKING`（开放备忘，供全院跨树参考而不强锁树态）；唯有经研讨会主席 `MANAGE_LEMMA_GAP` 升格、组合终核（`COMPOSITE_FULL_GOAL`）缺胶水引理或人类/总控显式批示的定理级缺口才获颁 **`LOAD_BEARING`（承重缺口）**；
+     - **开放悬赏备忘池分级制度**：一线交班写入的缺口默认归入 `NON_BLOCKING`（开放备忘，供全院跨树参考而不强锁树态）；唯有经算力终裁官（旧模式为主席）`MANAGE_LEMMA_GAP` 升格、组合终核（`COMPOSITE_FULL_GOAL`）缺胶水引理或人类/总控显式批示的定理级缺口才获颁 **`LOAD_BEARING`（承重缺口）**；
      - **「单树杈 vs 整棵树」粒度律**：只有当全树既无其他在途铲子、也无其他 `OPEN` 前沿时，整棵树才转为 `BLOCKED`；
      - **正门队列唤醒**：一旦他树新 `CORE L3` 核销该承重缺口，内核彻底摒弃旁路复用旧目录，而是向对应学派树写入高优正门前沿 `add_frontier_lead(created_by_source='gap_fulfilled', priority=240)` 并由 `reconcile_tree_frontier_spawns` 按槽位守恒建洁净新工作树点火唤醒；
    - **`CONCLUDE`**：终结**当前这一条树杈**；**归档权严守归研讨会与人类（绝不下放给单节点伴随！）**——即使本树已无其他在途主线与剩余 `OPEN` 主线前沿，单节点伴随也**绝不自动触发永久 `ARCHIVE_FAMILY`**，统一仅自动将该树主线 `slot_quota` 降为 `0`（进入可逆休耕待命态，完整保留资产与异步退修短槽资格），待研讨会算力区统筹去留；若整个子题所有活跃树均已自然挖空休耕（`sum(slot_quota) == 0` 且在途主线为 `0`）且本子题在途盲审队列与退修短槽均已落定（若仍有在途审稿或退修叶则等待其结案/放弃重投后立即复查），内核自然直接召开正常波次研讨会共议下一步算力远征！
@@ -237,7 +242,7 @@ sequenceDiagram
 
 ## 第 8 章：跨树信息隔离真值表（单代探索 vs 合体全代 vs 参会态）
 
-以节点微仓库封存时间戳 `briefing_sealed_at` 为不可逆物理分水岭，全院跨树拉取权限严格服从以下五档真值表：
+以节点微仓库封存时间戳 `briefing_sealed_at` 为不可逆物理分水岭，全院跨树拉取权限严格服从以下权限真值表：
 
 | 角色 × 运行态 × 节点类型 | 权限档位 | 本树 `pull_lineage` | 工具手册与外藏 `[R###]` | 避坑雷达 `[L2]` | 本树条目与显式 `requires` | 外树 `CORE L3`、全馆轻索引与多篇专题综述 `[SURVEY-###]` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |

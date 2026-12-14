@@ -4,6 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from .db.enums import (
+    ALLOWED_DEAD_END_CATEGORIES,
+    ALLOWED_EVIDENCE_GRADES,
+    ALLOWED_HOLIDAY_OUTCOMES,
+    ALLOWED_LEAD_KINDS,
+    ALLOWED_TREE_NEXT_ACTIONS,
+    ALLOWED_VERDICT_3STATE,
+)
 from .tool_specs_common import _schema, _spec
 
 RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
@@ -152,13 +160,13 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
     ),
     # ========================================================================
-    # 2. lineage_companion（5 个：战略寄语、外部专家双镜头反思、微仓库封存、参会发言）
+    # 2. lineage_companion（4 个核心阶段工具：开局定调、37%反思、85%交班封存，老版伴随参会已物理退役）
     # ========================================================================
     _spec(
         name="get_companion_context",
         roles="lineage_companion",
         access="read",
-        description="[lineage_companion] 按阶段获取紧凑隔离视图（PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL 含类 git status 分层工作台清单 worktree_inventory / CRASH_RECOVERY / CONFERENCE_PARTICIPANT）。",
+        description="[lineage_companion] 按阶段获取紧凑隔离视图（PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL 含类 git status 分层工作台清单 worktree_inventory / CRASH_RECOVERY）。",
         input_schema=_schema(
             {
                 "branch_id": {"type": "string"},
@@ -196,7 +204,10 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "node_id": {"type": "string"},
                 "selected_categories": {"type": "array", "items": {"type": "string"}, "default": []},
                 "turns": {"type": "array", "items": {"type": "object"}},
-                "verdict_3state": {"type": "string"},
+                "verdict_3state": {
+                    "type": "string",
+                    "enum": sorted(ALLOWED_VERDICT_3STATE),
+                },
                 "diagnosis_summary_md": {"type": "string", "default": ""},
             },
             ["node_id", "turns", "verdict_3state"],
@@ -217,14 +228,20 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "about_md": {"type": "string"},
                 "topics": {"type": "array", "items": {"type": "string"}},
                 "readme_md": {"type": "string"},
-                "evidence_grade": {"type": "string"},
+                "evidence_grade": {
+                    "type": "string",
+                    "enum": sorted(ALLOWED_EVIDENCE_GRADES),
+                },
                 "obs_ids": {"type": "array", "items": {"type": "string"}, "default": []},
                 "dead_ends": {
                     "type": "array",
                     "default": [],
                     "items": _schema(
                         {
-                            "category": {"type": "string"},
+                            "category": {
+                                "type": "string",
+                                "enum": sorted(ALLOWED_DEAD_END_CATEGORIES),
+                            },
                             "scope_condition_md": {"type": "string"},
                             "failure_mechanism_md": {"type": "string"},
                             "topics": {"type": "array", "items": {"type": "string"}, "default": []},
@@ -238,13 +255,20 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "candidate_rel_path": {"type": ["string", "null"], "default": None},
                 "is_empty_crash": {"type": "boolean", "default": False},
                 "tool_pain_point": {"type": ["string", "null"], "default": None},
-                "tree_next_action": {"type": "string", "default": "CONTINUE"},
+                "tree_next_action": {
+                    "type": "string",
+                    "enum": sorted(ALLOWED_TREE_NEXT_ACTIONS),
+                    "default": "CONTINUE",
+                },
                 "proposed_frontier_leads": {
                     "type": ["array", "null"],
                     "default": None,
                     "items": _schema(
                         {
-                            "lead_kind": {"type": "string"},
+                            "lead_kind": {
+                                "type": "string",
+                                "enum": sorted(ALLOWED_LEAD_KINDS),
+                            },
                             "anchor_node_id": {"type": ["string", "null"], "default": None},
                             "secondary_node_ids": {"type": "array", "items": {"type": "string"}, "default": []},
                             "target_review_id": {"type": ["string", "null"], "default": None},
@@ -269,7 +293,16 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 },
                 "barrier_proof_md": {"type": ["string", "null"], "default": None},
                 "holiday_bet_outcome": {
-                    **_schema({"outcome": {"type": "string"}, "note_md": {"type": "string"}}, ["outcome", "note_md"]),
+                    **_schema(
+                        {
+                            "outcome": {
+                                "type": "string",
+                                "enum": sorted(ALLOWED_HOLIDAY_OUTCOMES),
+                            },
+                            "note_md": {"type": "string"},
+                        },
+                        ["outcome", "note_md"],
+                    ),
                     "type": ["object", "null"],
                     "default": None,
                 },
@@ -301,7 +334,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     ),
     _spec(
         name="submit_conference_statement",
-        roles=("lineage_companion", "explorer", "conference_chair"),
+        roles=("explorer", "conference_chair"),
         access="write",
         concludes_turn=True,
         description="[参会学者 / 客座学者 / 算力建议官] 在脉冲研讨会提交发言（海报 POSTER / 逛摊笔记 VISIT_NOTE / 反共识结账 CHECKOUT / 独立算力建议 PORTFOLIO_ADVICE，兼容旧双大区 speech_act；倡导 <=4000 字）。",
@@ -396,7 +429,15 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "review_id": {"type": "string"},
                 "question_id": {"type": "string", "default": ""},
                 "verify_verdict": {"type": "string"},
-                "ledger_items": {"type": ["array", "null"], "items": {"type": "object"}, "default": None},
+                "ledger_items": {
+                    "type": ["array", "null"], "default": None,
+                    "description": "按待验编号逐项记录。VERIFIED_FULL 必须覆盖全部主张且逐项 is_verified=true。",
+                    "items": {"type": "object", "properties": {
+                        "claim_id": {"type": "string"}, "claim": {"type": "string"},
+                        "evidence_location_and_quote": {"type": "string"},
+                        "sandbox_check_cmd_or_note": {"type": "string"}, "is_verified": {"type": "boolean"},
+                    }, "required": ["claim", "evidence_location_and_quote"]},
+                },
                 "rigor_score": {"type": ["integer", "null"], "default": None},
                 "l3_entry_kind": {"type": ["string", "null"], "default": None},
                 "goal_coverage": {"type": ["string", "null"], "default": None},
