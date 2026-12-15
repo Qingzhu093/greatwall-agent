@@ -100,17 +100,18 @@ flowchart TB
 2. **Per-Session 隔离动态 HTTP/SSE MCP 网关（`session_mcp_gateway.py`）**：
    - 仅绑定 `127.0.0.1` 随机端口，经 `register_session_from_view()` 为每个存活 Agent 会话签发独立随机 Bearer Token 并绑定其 `(role, node_id, review_id, conference_id, view)`；
    - **绑定感知 Schema 自适配（`_adapt_tool_schema_for_binding`）**：在 `tools/list` 阶段自动剔除已由宿主绑定的 `node_id / review_id / conference_id` 必填项并在 `tools/call` 时透明注入，杜绝模型反复报参数缺失；
-   - **动态热挂载与 `static_holiday_declaration` 双锁**：既支持推送 `notifications/tools/list_changed`，也面向静态工具列表宿主从建会首拍起静态声明 `submit_holiday_bet` 保 KV Cache，在非 `HOLIDAY_52` 相位由网关执行期物理返回 `LOCKED`；每次合法调用同时记入 `turn_signals`（含精简回执 `data`），作为编排器验收真实落盘的唯一客观凭证；
+   - **动态热挂载与 `static_holiday_declaration` 全只读相位双锁**：既支持推送 `notifications/tools/list_changed`，也面向静态工具列表宿主在建会首拍静态声明 `submit_holiday_bet`，并在探索者只读相位（37%/62%/85%，非 `CONFERENCE_FORK`）对核心写工具与 `run_isolated_eval` 同样保持 Schema 静态声明以守住 KV Cache、防止客户端缓存抹丢评测工具，在非允许相位由网关执行期物理返回 `LOCKED`；每次合法调用同时记入 `turn_signals`（含精简回执 `data`），作为编排器验收真实落盘的唯一客观凭证；
    - **透明聚合 Phase 0 外部科学 MCP 与封闭角色物理剔除**：对开放角色自动代理 `phase0_ecosystem.json` 中登记的外部科学 MCP 工具（如只读 `SymPy`）；对 `library_verifier`、`library_chronicler`、`external_surveyor` 物理屏蔽全部外部插件；全量审计写入 `gateway_rpc_audit.jsonl`。
 3. **四家防腐适配器物理分家（`core_python/runtime/adapters/{antigravity,opencode,codex,claude}/`）**：
    - 绝不自写 OAuth、绝不篡改 `HOME`/`USERPROFILE`，各家独有的进程托管、权限回调与凭证同步物理隔离在各自子目录，公共只读探针收敛于 `env_probe.py`：
      - **Antigravity G3（`adapters/antigravity/`）**：走未修改官方 `agy acp`（要求 `>= 1.5.1`，`--gemini-dir`、`--app-data-dir antigravity-acp`、`--include-default-customizations=false --disable-telemetry`）+ 官方 6 钩子（`hook_entry.py` 经薄入口 `gw_agy_hook.py` 实现 0ms 读写锁与零毒化水位刹停）；`set_model` 针对瞬态 `-32602` 内置最多 3 次退避重试且绝不静默降级；跨进程海报会只读 Fork 保持已封存原探索者的 `worktree_abs_path` 与独立 `--gemini-dir` 深拷贝 `.db/.db-wal/.db-shm/.meta` + `brain/<uuid>/`，实现零 Protobuf 改写的 S1/S2 双次无损本体只读 Fork；
-     - **OpenCode V2（`adapters/opencode/`）**：专属 `opencode serve --port 0`（不撞桌面端端口），仅透传用户自定义 `providers`（绝不透传私有 `mcp/skills/plugins`），由 `RoleViewSpec` 生成权限表并在 `set_readonly()` 时同步 `PATCH /api/session/{id}` 与内存权限回调，依托共享 `opencode.db` WAL 实现跨进程原生 `POST /api/session/{id}/fork`；
-     - **Codex（`adapters/codex/`）**：Windows 自动解包 `codex.CMD` 定位底层原生 `codex.exe`，全院永久仅常驻 1 个 `codex app-server` 与 1 份共享 `CODEX_HOME`（彻底消灭 387MB/会话膨胀，支持非管理员 copy 模式单调回写 `auth.json`）；严格区分 `NONE`（硬拒一切命令与文件修改）、`READONLY`（OS 级 `readOnly` 沙箱 + 硬拒 `fileChange`）与 `WORKSPACE_RW`，完整捕获 `reasoning` 思考流落盘至 `.greatwall_trace/`，并在 `set_readonly()` 时即时切换下回合沙箱策略；
+     - **OpenCode V2（`adapters/opencode/`）**：专属 `opencode serve --port 0`（不撞桌面端端口），仅透传用户自定义 `providers`（绝不透传私有 `mcp/skills/plugins`），由 `RoleViewSpec` 生成权限表（其中 `works_engineer` 放行受控 `external_directory` 以便读写 `evaluators/`，而盲审官物理硬拒）并在 `set_readonly()` 时同步 `PATCH /api/session/{id}` 与内存权限回调，依托共享 `opencode.db` WAL 实现跨进程原生 `POST /api/session/{id}/fork`；
+     - **Codex（`adapters/codex/`）**：Windows 自动解包 `codex.CMD` 定位底层原生 `codex.exe`，全院永久仅常驻 1 个 `codex app-server` 与 1 份共享 `CODEX_HOME`（彻底消灭 387MB/会话膨胀，支持非管理员 copy 模式单调回写 `auth.json`）；严格区分 `NONE`（硬拒一切命令与文件修改）、`READONLY`（OS 级 `readOnly` 沙箱 + 硬拒 `fileChange` + 基于原生 AST `commandActions` 放行伴随纯读/硬拒写盘，探索者停码思考相位全拒 Shell）与 `WORKSPACE_RW`（`approvalPolicy="never"` + `danger-full-access` 根治 Windows 沙箱静默拒写），完整捕获 `reasoning` 与 `commentary` 思考流落盘至 `.greatwall_trace/`，并在 `thread/resume` 遇已归档线程时自动执行 `thread/unarchive` 自愈续传；
      - **Claude（`adapters/claude/`）**：走官方 `claude -p --output-format stream-json`，强制显式 `ANTHROPIC_API_KEY`（M-18 防封底线，未配置时即使本机有 `~/.claude` 个人订阅态也一律 Fail-Closed 阻断），支持 `--resume <id> --fork-session`。
 4. **全院唯一流式静止看门狗与零孤儿清树（`core_python/runtime/liveness.py` & `hardening.py`）**：
    - 1:1 回归原版 DSH `transient_retry.js` 极简原则：全院唯一采用 **`TurnLivenessPolicy(idle_timeout_sec=420.0)`** 流式静止看门狗，**废除一切 240s 分档、整轮短墙钟硬杀与 7200s 僵尸天顶**；只要持续收到文本、思考片段、工具进展或存在未闭合的在途工具（如隔离评测、长脚本运行、MCP 调用），静止计时器自动清零续命；唯一受控例外是双场海报会 R1 仅对外聘客座学者施加原版 `900s` 长尾宽裕推进护栏（一线探索者仅受 420s 静止看门狗约束）；
-   - 四家驱动 `cancel()` 均等待在途回合在 `cancel_settle_sec=10s` 内落定终态后再返回；Windows 子进程一律挂接 `win32_job_guard`（`KILL_ON_JOB_CLOSE` + 退出原子清树）并在重启时经 `(pid, create_time, cmdline)` 三元组零误杀收割孤儿进程。
+   - 四家驱动 `cancel()` 均等待在途回合在 `cancel_settle_sec=10s` 内落定终态后再返回；Windows 子进程一律挂接 `win32_job_guard`（`KILL_ON_JOB_CLOSE` + 退出原子清树）并在重启时经 `(pid, create_time, cmdline)` 三元组零误杀收割孤儿进程；
+   - **跨重启持久化限流冷却与派发前拦截（`daemon/usage_cooldown.py` & `loop.py`）**：将四家 429/Quota 冷却状态原子持久化至 `.greatwall_runtime/provider_cooldowns.json`，内置跨平台自然语言重置时刻解析器（`parse_reset_hint_epoch_sec`，含跨日英文日期/12h/24h/相对时长，过期时间戳自动退回指数退避防风暴）；主调度循环在节点派发前主动筛除已绑定模型正处于全局冷却的节点，杜绝反复轰炸限流接口，遇 403 `VALIDATION_REQUIRED` 则挂起对应 Provider 交由人类处理且不判死节点。
 5. **跨平台无损轨迹投影与持久会话定位（`runtime/trace_projection.py` & `session_store.py`）**：
    - 统一提取并脱敏四家思考流（`agent_thought`）与工具输出正文，按与 DSH `blackbox_projection.js` 同构格式导出 `.greatwall_trace/{INDEX.md, trace.md}` 供 37% 伴随与总控按行号抽读，同时经 `FactLogEdgeRecorder` 沉淀认知边；`RuntimeSessionStore` 持久化跨进程/跨重启会话定位引用，支撑伴随跨阶段原生 `resume` 保 KV Cache 与封存后数小时无损本体 Fork。
 
@@ -175,7 +176,7 @@ DSH 宿主平台本身存在若干物理限制，其中最典型的是：**单�
 | | `max_concurrent_workers` / `hard_cap` / `human_reserve_slots` / `max_revise_per_family` | Parse 0 显式入库（硬上限 `10`） | **三桶并发唯一真相源落 `parse0_contract` + `subproblem_runtime_state` + `method_families`**；Parse 0 显式声明并按纯数学守恒 Fail-Closed 校验，零静默砍槽/抬槽 |
 | | `wave_conference_mode` / `advisor_count` / `portfolio_advisor_count` / `r1_advisor_timeout_sec` | `"dual_poster_council"` / `2` / `2` / `900` | 默认双场无主席海报学术会 × 三席独立旁观算力制衡局（2 位首轮异步客座理论学者 + 2 位独立旁观算力顾问 + 1 位无状态终裁官；R1 单席宽裕超时与 $\ge 80\%$ 优雅推进） |
 | | `wave_conference_branch_multiplier` / `min_completed_nodes` / `trigger_nodes` | `2` / `2` / `null` | 按活跃主攻槽位自然数触发脉冲（`max(min_completed_nodes, active_main_slots * multiplier)`，亦支持显式 `trigger_nodes` 覆写与全树自然休耕直接开会） |
-| **多模型异构路由与硬件护栏** | `model_routing`（`parse0_contract.model_routing_json` 优先覆盖） | `enabled: false`（模板开箱零副作用） | 支持 **6 种正交策略**（`FIXED_BY_ROLE / UNIFORM_RANDOM / WEIGHTED_RANDOM / CONDITIONAL_HETEROGENEOUS / PER_FAMILY_STICKY / ROUND_ROBIN`），Parse 0 声明或运行期 `chief_operate(set_model_routing)` 热修改；启动核验 `llm.listModels()`、跨物理窗口自适应时钟（128k–1M）、节点出生固化至 `lineage_nodes.assigned_model_json` 防 `resume` 漂移；`role_model_overrides` 回归 `{}` 仅作兼容回退 |
+| **多模型异构路由与硬件护栏** | `model_routing`（`parse0_contract.model_routing_json` 优先覆盖） | `enabled: false`（模板开箱零副作用） | 支持 **6 种正交策略**（`FIXED_BY_ROLE / UNIFORM_RANDOM / WEIGHTED_RANDOM / CONDITIONAL_HETEROGENEOUS / PER_FAMILY_STICKY / ROUND_ROBIN`，其中 `UNIFORM_RANDOM` 在健康候选池内严格等概率无条件抽样，反同构避让专属 `CONDITIONAL_HETEROGENEOUS`），Parse 0 声明或运行期 `chief_operate(set_model_routing)` 热修改；启动核验线上可用模型、跨物理窗口自适应时钟（128k–1M）、节点出生固化至 `lineage_nodes.assigned_model_json` 防 `resume` 漂移；`role_model_overrides` 回归 `{}` 仅作兼容回退 |
 | | `transient_retry_delays_sec` / `job_object_process_mem_mb` | `[15, 30, 60]` / `3584` | 网络 `TRANSPORT` 瞬断进退避重连绝不误杀节点进崩溃抢救；Windows 双路内存护栏（`isolated_runner` 内置 Win32 `Job Object` + `dsh_plugin` 守护进程/桌面端受管内存守卫） |
 
 - **幂等能力挂载（`capability_mount.js` + `agent_session_host.js`）**：无论是首次 `create` 还是从磁盘 `resume` 既有会话，宿主都会提前在 `_setupHandledAgentIds` 与 `MOUNTED_AGENT_CTXS (WeakSet)` 中登记归属，阻止全局监听器抢跑重复注入提示词或重复注册 MCP 工具。
@@ -190,7 +191,7 @@ DSH 宿主平台本身存在若干物理限制，其中最典型的是：**单�
 | :--- | :--- | :--- |
 | **常驻总控 `gw_chief`** | `gw-chief-<ws_hash>` | 常驻侧栏长会话，跨重启自动 `resume`，负责接听人类自然语言指令 |
 | **探索者 `explorer`** | `gw-exp-<node_id>`<br>*(参会只读 Fork：`gw-fork-...`)* | 与单代节点 1:1 绑定；独立拆分 `explorer.md`（主线/预备队 `0%→37%→62% 双拍→85% 双拍`）与 `reviser.md`（盲审退修纯叶子轻快修完即交班）；封存后先 `handle.dispose()` 再 `archiveSession()`；召开双场海报学术会时由 `session_fork.js` 对封存会话做零污染只读 `Fork`（不扰后台新代，散场即销毁临时 Fork） |
-| **伴随导师 `lineage_companion`** | `gw-comp-<node_id>` | 与单代节点 1:1 绑定，严格禁止跨代复用（防认知污染）；顶部永久固定精简 `lineage_companion.md` 保住 95%+ KV Cache，4 阶段任务书作为首轮 `User Message` 追加 |
+| **伴随导师 `lineage_companion`** | `gw-comp-<node_id>` | 与单代节点 1:1 绑定，严格禁止跨代复用（防认知污染）；顶部永久固定精简 `lineage_companion.md` 保住 95%+ KV Cache，3 份阶段任务书（`PRE_SPAWN / REFLECT_37 / HANDOFF`）作为首轮 `User Message` 追加；全年 0 会议工具 |
 | **宏观治理只读沙箱角色** (`conference_advisor` / `portfolio_advisor` / `portfolio_adjudicator` / 兼容 `conference_chair`) | `gw-adv-<cid>-s<1\|2>-<aid>`<br>`gw-council-<cid>-<aid>`<br>`gw-chair-<cid>-adjudicator` | 共享 `greatwall-db-only` 只读沙箱预设与外置只读工作区 `conference_sandboxes/<conf_id>/`（挂载只读 `inputs/`、`.greatwall_lineage/` 全量演化树投影与原生 `read/glob/grep`），由宿主按阶段精确裁剪工具子集；每场独立、散会即归档 |
 | **无状态治理角色** (`library_verifier` / `library_chronicler` / `external_surveyor` / `works_engineer`) | 按工作区短哈希 + 审稿/综述/工单 ID 现建一次性会话（如 `gw_ver_<wsTag>_<reviewId>`、`gw-chron-<cid>-s1min`） | 每单新建干净空白会话（特别地，颠倒双盲审的 Stage 1 与 Stage 2 强制分属**两个完全独立的空白会话**且带工作区哈希防跨区碰撞；双场中间两份纪要由同一 `gw-chron-<cid>-s1min` 会话两步接力），用完立即销毁并归档 |
 
@@ -231,6 +232,8 @@ stateDiagram-v2
 <workspace_root>/                              # 科研工作区（人类与总控可读）
 ├── inputs/                                    # 原始公开输入数据（对探索者只读）
 ├── evaluators/                                # 自造科研仪器、共享代码库与插件适配脚本（仅 works_engineer 可写）
+├── works_bench/                               # 仪器工程师物理隔离工作台（自动只读投影 ./inputs/，零跨目录触碰 worktrees/）
+├── .greatwall_runtime/                        # 无头守护进程本地运行态（provider_cooldowns.json / acp_sessions.json / traces/ / neutral_cwd/）
 ├── skills/                                    # 历史共享工具只读兼容目录（v0.4.3 起共享工具统一走 instruments 注册）
 └── worktrees/<node_id>/                       # 每个探索节点完全独立的可写工作台（除 inputs/ 外全可自由读写）
     ├── inputs/                                # [只读] 公开题面、输入数据与仪器手册挂载
@@ -253,7 +256,7 @@ $PLUGIN_DATA/workspaces/<ws_hash>/             # 外置隔离资产区（探索�
 
 ### 5.2 双向沙箱守卫的六条物理铁律（`read_isolated_sandbox.js`）
 
-本节六条描述 DSH 的调用拦截。无头多 Harness 模式不再复制脆弱的正则命令守卫，而是由唯一真相源 `RoleViewSpec`（`contracts.py`）向各家防腐适配器映射确定性视图边界：OpenCode 允许承载 MCP 的 `execute`，按 `RoleViewSpec` 禁用原生写/读/网操作并同步至权限回调；Codex 按 `NONE / READONLY / WORKSPACE_RW` 分别执行全拒、OS 级 `readOnly` 沙箱与受限工作区可写；Antigravity 由官方 `PreToolUse` 钩子实时执行 0ms 读写锁。两者均不靠网关清单声称进程无法读取宿主目录——科研工作区与数据目录必须放在平台源码仓库之外（`gw start` 会在误落入源码子树时发出警告），任何一次读到上级项目的复验须单列并换干净环境复查。
+本节六条描述 DSH 的调用拦截。无头多 Harness 模式不再复制脆弱的正则命令守卫，而是由唯一真相源 `RoleViewSpec`（`contracts.py`）向各家防腐适配器映射确定性视图边界：OpenCode 允许承载 MCP 的 `execute`，按 `RoleViewSpec` 禁用原生写/读/网操作并同步至权限回调（仅对 `works_engineer` 放行 `external_directory`）；Codex 按 `NONE / READONLY / WORKSPACE_RW` 分别执行全拒、OS 级 `readOnly` 沙箱 + 原生 AST `commandActions` 读放行/写硬拒，以及 `approvalPolicy="never" + danger-full-access`（根治 Windows 沙箱静默拒写）；Antigravity 由官方 `PreToolUse` 钩子实时执行 0ms 读写锁。两者均不靠网关清单声称进程无法读取宿主目录——科研工作区与数据目录必须放在平台源码仓库之外（`gw start` 会在误落入源码子树时发出警告），任何一次读到上级项目的复验须单列并换干净环境复查。
 
 **如何读无头超时与活跃度看门狗**。无头模式全面回归原版 DSH 极简哲学，由 `core_python/runtime/liveness.py` 统一实行单根流式静止看门狗（`idle_timeout_sec = 420.0` 秒，即 7 分钟）：只要流式通道持续收到思考片段、正文增量、工具启停事件，或当前存在未闭合的在途工具（如隔离评测、长耗时脚本或 MCP 调用），静止计时器即自动清零续命，绝不凭固定短墙钟误杀正在深入推理的科研会话；长探索依靠 `37% / 62% / 85%` 认知上下文水位自然收口（百分比衡量上下文占用，不能换算为分钟）。全院唯一的显式宽裕时间护栏是双场海报会 R1 仅针对外聘客座学者设置的 `900s`（`ADVISOR_R1_GRACE_WAIT_SEC`）长尾宽裕推进机制，用于在个别客座学者卡顿而其余席位已交齐 $\ge 80\%$ 时稳健推进会议。
 
@@ -354,14 +357,14 @@ Python 内核修改数据库后，不在写事务内直接跨进程拉起或取�
 | **DSH 会话宿主、端口抽象与沙箱守卫** | `dsh_plugin/lib/orchestrator/runtime_port.js`<br>`dsh_plugin/lib/agent_session_host.js`<br>`dsh_plugin/lib/host/model_routing.js`<br>`dsh_plugin/lib/host/session_fork.js`<br>`core_python/mcp_server/control_plane/model_routing.py`<br>`dsh_plugin/lib/host/session_registry_ops.js`<br>`dsh_plugin/lib/host/capability_mount.js`<br>`dsh_plugin/lib/clock_and_turn_gap.js`<br>`dsh_plugin/lib/read_isolated_sandbox.js`<br>`dsh_plugin/lib/runtime/transient_retry.js` | `createDshRuntimePort`、`resolveHostSessionModelAndWindow`、`computeEffectiveWindow`、`forkSealedExplorerSessionForConference`、`attachAndNameSessionOp`、`MOUNTED_AGENT_CTXS`、`GENTLE_EXIT_PREFIXES`、`configureClockThresholds`、`isShellMutatingReadonlyDir`、`createSandboxCallEvaluator` |
 | **控制服务、路由与指挥舱前端** | `dsh_plugin/lib/control_service.js`<br>`dsh_plugin/lib/console_routes.js`<br>`dsh_plugin/client_src/` | `host.lock`、`getOrCreateReadonlyBridge`、`GreatwallConsoleBody` |
 
-### 8.2 现行代码基线与 `v0.5.0-alpha.2` 诚实对齐清单
+### 8.2 现行代码基线与 `v0.5.0-alpha.3` 诚实对齐清单
 
 > [!NOTE]
-> **现行 `v0.5.0-alpha.2` 已完成代码对齐与待真机压测边界**：
-> 1. **已完成代码对齐与离线确定性验证**：
->    - **防腐架构收口**：确立 `contracts.py`（唯一 `RoleViewSpec` + 7 方法 `HarnessSessionDriver`）与 `liveness.py`（全院唯一 420s 流式静止看门狗，彻底移除整轮短墙钟与退役双轨 `driver.py / session_interface.py`），并将 Antigravity / OpenCode / Codex / Claude 四家驱动与去污启动器物理分家至 `core_python/runtime/adapters/<harness>/`；物理退役伴随导师的老版参会权；
->    - **顶层科研灵魂 1:1 零缩水还原**：纯 Python 无头编排栈（`core_python/daemon/`）已与原版 DSH 顶层设计 100% 像素级对齐——涵盖三桶动态算力（`WorkerSlotAllocator`）、实时 DB 异构模型路由与全院对称反同构避让、0% 子题全卷零截断开局、37% 完整模板 + 完整 `INDEX.md` + 解锁诊断回喂、62% 脱锚心理学双拍夜科学、85% 全程只读双拍传灯与先封存再释槽、双盲审 S1/S2 物理互斥、双路径会后全景四要素综述、单幕权威推进的双场无主席海报会（一线原工作树只读 Fork + 同会话两步 `publish_topic_survey` 双纪要 + 三席真并发制衡与 0 末端冷启动）、以及修复 `gw mcp-chief` 宿主身份透传与补齐活跃节点尾部脉搏工具；
->    - **合规边界与工业护航**：统一 `host.lock` 防双活、Win32 Job Object + PID 三元组零误杀收割、后台 WAL 检查点、4GB 内存护栏、三家 429/403 冷却器、Codex 思考流落盘与 `NONE/READONLY` 严隔离、Antigravity `-32602` 重试防静默降级、以及 Claude 显式 `ANTHROPIC_API_KEY` 强制防封阻断均已由全量自动化回归套件钉死；
-> 2. **待开展的真实长程验证与后续演进**：
->    - 本次 `v0.5.0-alpha.2` 深度重构后，需在源码仓库外部独立工作区开展**三家真实模型过程显微镜抽检**（逐项核查 37% 诊断回喂、62% 脱锚质量、85% 全程只读双拍、Codex 思考流落盘、Antigravity S1/S2 双次同 cwd 只读 Fork、两步双纪要与三席背靠背并发实效）；
->    - 后续在复杂建模与纯理论证明大题上开展 10+ 小时无人值守压测；由持有效 `ANTHROPIC_API_KEY` 的协作者补齐 Claude 真机长跑验证；按需提供可选的容器级强隔离后端（Docker / WSL2 / OpenSandbox），并在内核与无头编排经受住长程检验后再围绕科研决策流重构独立工作台 UI。
+> **现行 `v0.5.0-alpha.3` 已完成代码对齐与待真机压测边界**：
+> 1. **已完成代码对齐、R1 11 小时实测热修与全仓提示词重铸**：
+>    - **防腐架构收口**：确立 `contracts.py`（唯一 `RoleViewSpec` + 7 方法 `HarnessSessionDriver`）与 `liveness.py`（全院唯一 420s 流式静止看门狗，彻底移除整轮短墙钟与退役双轨 `driver.py / session_interface.py`），并将 Antigravity / OpenCode / Codex / Claude 四家驱动与去污启动器物理分家至 `core_python/runtime/adapters/<harness>/`；物理退役伴随导师的老版参会权（全年 10 工具、0 会议工具）；
+>    - **顶层科研灵魂 1:1 零缩水还原与 4 层提示词重铸**：纯 Python 无头编排栈（`core_python/daemon/`）已与原版 DSH 顶层设计全面对齐；并在 `v0.5.0-alpha.3` 完成全仓 15 份角色宪章、3 份伴随阶段任务书、30 条夜科学题库（27+3）、11 维元反思题库（`S01–S11`）、全部微/中/宏观运行时消息与 42 个 MCP 工具 Schema 描述的重铸——彻底实行「上篇朴素科研品味（0 工具名 / 0 大字报横幅 / 0 硬命令墙）× 下篇客观物理边界与工具心智地图」物理二分，清零 v0.4.0 考古黑话与 2 处赛题特定词泄漏；
+>    - **R1 11 小时四家大杯通宵实测热修与工业护航**：经 Antigravity Neon + Codex 6.2 Sol + OpenCode DSF + Step-5 长程大杯实战淬炼并落库热修——跨重启持久化冷却账本 `provider_cooldowns.json` 与派发前拦截已冷却绑定模型、`UNIFORM_RANDOM` 回归纯无条件等概率随机、探索者只读相位核心工具静态 Schema 双锁保 KV Cache 与防客户端缓存丢工具、Codex `WORKSPACE_RW` 根治 Windows 沙箱静默拒写及归档线程 `thread/unarchive` 自动恢复；叠加统一 `host.lock`、Win32 Job Object + PID 三元组零误杀收割、后台 WAL 检查点、4GB 内存护栏、Antigravity `-32602` 重试与 Claude 显式 `ANTHROPIC_API_KEY` 强制阻断，均已由 **Python 109 项（108 passed, 1 skipped）+ Node 95/95** 全量自动化回归钉死；
+> 2. **待开展的后续长程对照与演进边界**：
+>    - 需在 `v0.5.0-alpha.3` 重铸后的新提示词体系上开展新一轮跨学科等预算对照与过程显微镜抽检，定量评估新品味宪章对 37% 反思、62% 夜科学、双盲审与双场海报会的实际改善；
+>    - 由持有效 `ANTHROPIC_API_KEY` 的协作者补齐 Claude 原生驱动的真机长跑认证；按需提供可选的容器级强隔离后端（Docker / WSL2 / OpenSandbox），并在内核与无头编排经受住更多跨领域长程检验后再围绕科研决策流重构独立工作台 UI。

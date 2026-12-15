@@ -57,7 +57,7 @@
 | :--- | :--- | :---: |
 | **执行层紧绑单一 DSH 宿主，无法独立运行或原生接入主流编程 Agent Harness** | 在 `core_python/daemon/` 建成零 DSH 依赖的纯 Python 独立无头编排守护进程（`GreatWallDaemon` + `127.0.0.1` Bearer Token 控制面 + Outbox 双泳道 + Win32 Job Object/PID 三元组防误杀收割 + 4GB 内存护栏 + 三家 429/403 冷却器），并配合 Per-Session 动态 HTTP/SSE MCP 网关与 7 方法统一原生四家驱动栈：**Antigravity G3**（官方 `agy acp` + 官方 6 钩子 0ms 读写锁/零毒化水位刹停/同 `cwd` 深拷贝 `.db` 本体 Fork）、**OpenCode V2**（专属 `opencode serve --port 0` + PATCH 热切只读 + 跨进程原生 Fork）、**Codex**（Windows 原生 `codex.exe` 解包 + 全院单常驻 `codex app-server` 彻底消灭 387MB/会话复制 + OS 级单 Turn `readOnly` + 跨重启原生 `thread/fork`）、**Claude**（`stream-json` + M-18 强制显式 `ANTHROPIC_API_KEY` 防封强阻断） | ✅ 已落地（DSH / Antigravity G3 / OpenCode V2 / Codex 四家 Tier-1 实机跨宿主认证；Claude Tier-2 就绪） |
 | **开源科学 MCP / Skill / CLI 难以零摩擦接入，且重型分类门禁易令仪器科复杂度失控** | 放弃繁琐四维官僚分类门禁，落地零新表轻量 **`phase0_ecosystem.json`** 声明体系：立项阶段统一登记外部标准科学 MCP、标准 `agentskills.io` `SKILL.md` 与 `cli_runner` 命令行适配器，随仓提供只读 **`SymPy` 符号代数 MCP 插件**，并经外部标准 AI4Math stdio MCP 实机验证：授权探索者经单网关自动调用并写入 `FACT_LOG` `USED_TOOL` 认知边，同时对 `library_chronicler` / `external_surveyor` / 盲审 Stage 1 物理隔离 | ✅ 已落地并经端到端真机验真 |
-| **跨 Harness 深水实战暴露的协议/状态机/权限断层（本地只读与 MCP 写库混淆、`pending_reviews` S1/S2 队列分流、单读泵尾通知竞态、双场海报会 7 幕状态机等）** | 经御三家小杯全链路实测、零 DSH 跨平台异构中杯实战与 Codex S1→S2 盲审复测逐一显微镜排障并根治：解耦 `readonly` 与 `mcp_readonly`、补齐逻辑子角色至 8 规范 MCP 角色映射、按 `review_status` 分流 Stage 1/2 盲审、补全 `dual_poster_council` 7 幕状态机与真实席位 ID（`advisor_alpha/beta`, `council_alpha/beta`）、修复 ACP 单读泵尾通知排空竞态，全部沉淀进回归套件 | ✅ 已落地并经跨宿主中杯与全量回归验真 |
+| **跨 Harness 深水实战暴露的协议/状态机/权限断层、R1 11 小时大杯热修与提示词重铸** | 经御三家小杯、异构中杯与 **R1 11 小时四家大杯通宵实测**逐一显微镜排障并沉淀至 `v0.5.0-alpha.3`：收口唯一 `RoleViewSpec` 与按厂商物理分家防腐适配器栈；落地跨重启持久化 `provider_cooldowns.json` 与派发前拦截、纯无条件 `UNIFORM_RANDOM`、只读相位核心工具静态 Schema 双锁保 KV Cache、Codex `WORKSPACE_RW` 免静默拒写及归档线程 `thread/unarchive` 自愈；并完成全仓 4 层提示词与 30 条夜科学题库（27+3）的「朴素科研品味 × 物理环境工具」彻底二分重铸，清零 2 处赛题特定词泄漏与历史考古黑话 | ✅ 已落地并经 Python 109 项 + Node 95 项全量回归验真 |
 
 ---
 
@@ -68,7 +68,7 @@
 | 优先级 | 阶段定位 | 核心目标（先立后破，绝不贪大求全） |
 | :---: | :--- | :--- |
 | **P0** | **超长程跨学科无人值守大杯压测 + Claude API-Key 真机认证 + 可选容器强隔离** | 在已落地的零 DSH 纯 Python `GreatWallDaemon` 与四家 Tier-1 驱动（DSH / Antigravity G3 / OpenCode V2 / Codex）基础上，开展 10+ 小时跨学科多波次无人值守大杯实战检验长期稳健性；由持有效 `ANTHROPIC_API_KEY` 的协作者补齐 `claude_sdk_driver.py` 真机长跑认证；面向不可信代码场景提供可选的 Docker / WSL2 / OpenSandbox 容器级强隔离后端。 |
-| **P1** | **等预算受控对照实验 + 4 处提示词克制打磨 + 四大机制之问** | 在零工程事故基线下、相同时间与 Token 预算内，跨学科定量验证多学派科研共同体相对单智能体裸跑的净收益并勇于做减法；吸收 `v0.5.0` 显微镜审计暴露的 4 处提示词细节（抑制审稿官越界代搜、口头海报会思考收口提示、工具参数微注）；系统审计 37%/62%/双场海报会与超大规模扩展机理。 |
+| **P1** | **等预算受控对照实验 + 新提示词实效审计 + 四大机制之问** | 在零工程事故基线下、相同时间与 Token 预算内，跨学科定量验证多学派科研共同体相对单智能体裸跑的净收益并勇于做减法；在 `v0.5.0-alpha.3` 全仓提示词重铸基础上开展跨学科对照检验，系统审计 37%/62%/双场海报会与超大规模扩展机理。 |
 | **P2** | **仪器科学演进（*Harness²*）× 双轨知识库 + 上下文减负** | 在守住“Phase 0 极简开放接入 + 四态隔离 + 不可变实验记录本”的前提下，审慎评估“中央科学图书馆 × 跨课题工程演化经验库”双轨分离与轻量局部轨迹对比（Mini-Probe），以及 `ObservationPack` 大输出延迟折叠。 |
 | **P3** | **跨学科科学插件库扩充、异构模型群深配比与后置科研工作台 UI** | 围绕 AI4Math（Lean 4、定理库、符号/数值求解器）与 AI4Science（化学/生物/物理仿真 MCP 与 `SKILL.md`）扩充即插即用插件生态；深化跨模型家族分工配比；待内核与独立 Daemon 完全定型后，再围绕真实 PI 科研决策流重建优雅的独立科研工作台界面。 |
 
