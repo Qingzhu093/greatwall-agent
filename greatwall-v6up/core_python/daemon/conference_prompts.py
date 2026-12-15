@@ -73,9 +73,9 @@ def build_poster_r1_message(
         if len(body) > 24000:
             body = f"{body[:24000]}\n\n（正文超长，仅保留前 24,000 字）"
         parts.append(
-            "### 第一场研讨会轻导引（请彻底绕开以下已充分讨论的方向，开辟全新空间）\n"
-            "第一场已经充分展开的大类脉络均已由详尽备忘录归档交算力小局统筹，请不要在下面这些方向里重复打转、重新对账或续修局部悬案；"
-            "请借这一场干净窗口，把全部精力投向真正能动手落成**新在线算法、新状态/时间表示或新动作集原型**的构造构想、尚未开采的外藏 `[R###]` 与沉睡的夜科学/开放线索：\n\n"
+            "### 第一场研讨会轻导引（请绕开以下已充分讨论的方向，开辟全新空间）\n"
+            "第一场已经充分展开的大类脉络均已由详尽备忘录归档交算力小局统筹，不必在下面这些方向里重复打转、重新对账或续修局部悬案；"
+            "请借这一场干净窗口，把精力投向真正能落地为**全新核心构造、新问题表征或新机制原型**的思路、尚未开采的外藏 `[R###]` 与沉睡的夜科学/开放线索：\n\n"
             + body
         )
     q_block = _format_open_questions(questions)
@@ -184,7 +184,7 @@ def build_session1_memo_chronicler_prompt(
         [
             f"**{qid} 第 {wave_no} 波第一场学术研讨会（`{cid}`）**已全部完成 R1 海报、R2 逛摊与 R3 反共识结账。",
             f'请作为零立场测绘官，先调用 `read_conference_posts(conference_id="{cid}", section="ACADEMIC", offset=0, limit=6)` 分批无损精读第一场全部帖文（R1 帖号 `{json.dumps(list(r1_nos or []))}`、R2 帖号 `{json.dumps(list(r2_nos or []))}`、R3 帖号 `{json.dumps(list(r3_nos or []))}`）。',
-            "接下来你需要分两步完成两份面向不同读者的文稿。**本轮先写第一份：《第一场研讨会详尽备忘录》**（面向全院图书馆永久档案与稍后落槌的独立算力小局）：请按你宪章第 4 节，放心把第一场沉淀下来的核心机制分解、互斥竞争解释、具体实测边界与反常悬案、跨派火花，以及一线对夜科学/`OPEN` 池的体检意见一五一十记全，确保算力小局不遗漏任何硬事实（严禁替双方裁判或劝和；篇幅倡导精炼凝实控制在 **3,000–6,000 字**、避免超过 8,000 字造成后续探索者读卷上下文拥挤）。",
+            "接下来需要分两步完成两份面向不同读者的文稿。**本轮先写第一份：《第一场研讨会详尽备忘录》**（面向全院图书馆永久档案与稍后落槌的独立算力小局）：把第一场沉淀下来的核心机制分解、互斥竞争解释、具体实测边界与反常悬案、跨派火花，以及一线对夜科学/`OPEN` 池的体检意见如实记全，不替双方裁判或劝和（篇幅建议凝实控制在 **3,000–6,000 字**，避免冗长拥挤）。",
             f'完成后，请调用 `publish_topic_survey(question_id="{qid}", topic_slug="wave_{wave_no}_session1_memo", title="第 {wave_no} 波第一场学术研讨会详尽备忘录", one_line_summary=..., body_md=..., cited_entry_ids=[...], survey_kind="POST_CONFERENCE_SYNTHESIS", conference_id="{cid}")` 归档第一份备忘录（`cited_entry_ids` 仅填真实馆藏编号或 `[]`）。落盘后我将立刻请你接着撰写第二份精简轻导引。',
         ]
     )
@@ -193,10 +193,10 @@ def build_session1_memo_chronicler_prompt(
 def build_session2_brief_chronicler_prompt(*, cid: str, qid: str, wave_no: int) -> str:
     return "\n\n".join(
         [
-            f"第一份《第一场研讨会详尽备忘录》已安全归档并留给独立算力小局审阅。现在请彻底放下保留细节的顾虑，为即将走进**第 {wave_no} 波第二场互补学术研讨会**的一线与客座学者单写**第二份文稿：《第二场互补交流轻导引》**（约 **750 字**，干净克制、无上下文可读懂）。",
-            "写作请严格遵循「前简后阔」两段结构：\n"
-            "1. **第一场已充分讨论并已归档的大类方向（约 350 字）**：用 4–5 条高度凝练的一两句话点清大类方向即可——**刻意不贴公式、不写局部数字、不列具体反常悬案细节或争论原话**（那些已全部留在备忘录里；在第二场重提细碎悬案会把学者重新吸回旧账修补）；\n"
-            "2. **尚未触碰的空白空间与未动外藏轮廓（约 400 字）**：简明点出书架上零阅读的外藏 `[R###]` 编号与核心大意、第一场几乎没碰过的底层维度（如时间/状态表示/动作集合/全局结构等）以及沉睡的夜科学方向轮廓，绝不替第二场指定题目，把干净开阔的舞台留给第二场去造全新的在线算法原型。",
+            f"第一份《第一场研讨会详尽备忘录》已归档留给独立算力小局审阅。现在请放下保留细节的顾虑，为即将走进**第 {wave_no} 波第二场互补学术研讨会**的一线与客座学者单写**第二份文稿：《第二场互补交流轻导引》**（约 **750 字**，干净克制、无上下文可读懂）。",
+            "写作遵循「前简后阔」两段结构：\n"
+            "1. **第一场已充分讨论并已归档的大类方向（约 350 字）**：用 4–5 条凝练的一两句话点清大类方向即可——刻意不贴公式、不写局部数字、不列具体反常悬案细节或争论原话（那些已留在备忘录里，在第二场重提细碎悬案容易把学者重新吸回旧账修补）；\n"
+            "2. **尚未触碰的空白空间与未动外藏轮廓（约 400 字）**：简明点出书架上零阅读的外藏 `[R###]` 编号与核心大意、第一场几乎没碰过的底层维度（如问题表征、对偶视角、核心假设或全局耦合结构）以及沉睡的夜科学方向轮廓，不替第二场指定题目，把干净开阔的舞台留给第二场去孵化真正换底的新构造或新理论原型。",
             f'完成后，请调用 `publish_topic_survey(question_id="{qid}", topic_slug="wave_{wave_no}_session1_brief", title="第 {wave_no} 波第二场互补交流轻导引", one_line_summary=..., body_md=..., cited_entry_ids=[...], survey_kind="POST_CONFERENCE_SYNTHESIS", conference_id="{cid}")` 落盘；入库后系统将自动开启第二场互补研讨会。',
         ]
     )
@@ -264,7 +264,8 @@ def build_portfolio_adjudicator_message(
     if human_agenda.strip():
         parts.append(f"**人类研究者 / 总控特别议题**：\n{human_agenda.strip()}")
     parts.append(
-        f'核对完毕后，一次性调用 `submit_conference_verdict(conference_id="{cid}", actions=[...], communique_public_md=..., rationale_md=..., tree_mandates={{...}}, node_takeaways={{...}}, human_review_notes_md=...)` 正式签发《资助公报》（严格满足总槽位守恒、两波幼苗保护期内禁止永久归档、可调至零槽休耕与有槽必有单；若人类修订了目标或本波调整了各树方向，请务必在 `tree_mandates` 中同步刷新对应保留树的战略委任状以防旧章程残留；凡含 `CONVERGE_SUBPROBLEM` 将自动挂起待人类研究者审批）。\n'
-        '【工具契约要点】所有算力调槽（`SET_TREE_SLOTS`）、开树/合体、前沿注入（`MANAGE_FRONTIER_POOL`）与夜科学赌注裁决（`RESOLVE_HOLIDAY_BETS`）**必须作为结构化对象写入 `actions` 数组才会物理生效**（仅写在 `communique_public_md` 文本中不会改变数据库）；且公报一次签发即锁定终态，须将精炼完整公报正文与 `actions` 一次性提交，严禁用“见下”等占位符分两次调用。'
+        f'核对完毕后，一次性调用 `submit_conference_verdict(conference_id="{cid}", actions=[...], communique_public_md=..., rationale_md=..., tree_mandates={{...}}, node_takeaways={{...}}, human_review_notes_md=...)` 签发《资助公报》。'
+        "请注意：所有算力调槽（`SET_TREE_SLOTS`）、开树/合体、前沿队列调整（`MANAGE_FRONTIER_POOL`）与夜科学裁决（`RESOLVE_HOLIDAY_BETS`）须写入结构化 `actions` 数组才会物理生效（仅写在正文文本中不改变数据库）；"
+        "请保持总槽位守恒与有槽必有单，两波幼苗保护期内不永久归档（可设为 0 槽休耕）；若本波调整了各树方向或目标有更新，在 `tree_mandates` 中同步刷新保留树的战略委任状；含 `CONVERGE_SUBPROBLEM` 时将自动挂起待人类研究者终批。公报一次签发即锁定终态，请将完整正文与 `actions` 一次性提交。"
     )
     return "\n\n".join(parts)

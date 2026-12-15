@@ -1,7 +1,7 @@
 {
   "name": "dsh-greatwall-v6up",
-  "version": "0.5.0-alpha.2",
-  "description": "GreatWall Agent v0.5.0-alpha.2：零 DSH 依赖纯 Python 独立无头多 Harness 编排守护进程（Antigravity G3 / OpenCode V2 / Codex / Claude）× 双场无主席海报学术研讨会 × 极简开放科学工具生态（Phase 0 MCP/Skill/CLI）× Per-Session 动态 MCP 网关 × Python Single-Writer 42 窄工具引擎。",
+  "version": "0.5.0-alpha.3",
+  "description": "GreatWall Agent v0.5.0-alpha.3：零 DSH 依赖纯 Python 独立无头多 Harness 编排守护进程（Antigravity G3 / OpenCode V2 / Codex / Claude）× 双场无主席海报学术研讨会 × 极简开放科学工具生态（Phase 0 MCP/Skill/CLI）× Per-Session 动态 MCP 网关 × Python Single-Writer 42 窄工具引擎。",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",

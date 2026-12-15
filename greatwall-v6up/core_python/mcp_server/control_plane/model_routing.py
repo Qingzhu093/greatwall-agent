@@ -673,15 +673,10 @@ def resolve_session_model_route(
             return None
 
     elif strategy == "UNIFORM_RANDOM":
-        preferred = [m for m in candidates if model_identity_key(m) not in avoid_keys] if avoid_keys else candidates
-        eff_set = preferred if preferred else candidates
-        idx = min(len(eff_set) - 1, max(0, int(rand_fn() * len(eff_set))))
-        picked = eff_set[idx]
-        routing_reason = (
-            f"uniform_random+hetero(avoided={len(avoid_keys)},pool={len(eff_set)}/{len(candidates)})"
-            if (preferred and avoid_keys)
-            else f"uniform_random(pool={len(candidates)})"
-        )
+        # 完全随机：严格在健康候选池内等概率无条件抽样，不叠加反同构避让条件（有条件避让归 CONDITIONAL_HETEROGENEOUS）
+        idx = min(len(candidates) - 1, max(0, int(rand_fn() * len(candidates))))
+        picked = candidates[idx]
+        routing_reason = f"uniform_random(pool={len(candidates)})"
 
     elif strategy == "WEIGHTED_RANDOM":
         preferred = [m for m in candidates if model_identity_key(m) not in avoid_keys] if avoid_keys else candidates

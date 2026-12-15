@@ -99,14 +99,9 @@ class GovernanceRunner:
         try:
             self._gw.drain_turn_signals(sid)
             prompt = (
-                f"### Stage 1 编辑部价值横评（零沙箱 · 零原生工具 · 纯 MCP 分页）\n"
-                f"- review_id: `{review_id}` | question_id: `{qid}`\n\n"
-                f'请执行审稿单 `{review_id}` ({qid}) 的 Stage 1 编辑部价值横评：先调 `get_triage_manuscript_and_peers(review_id="{review_id}")`'
-                "（若 `paper_has_more=true` 请按 `next_paper_offset` 翻页读全；同时对照 `peer_core_l3_catalog / peer_l2_catalog / peer_surveys`，"
-                "如需展开精读请调 `get_library_overview / get_library_entry`）。按 Assume-True 原则暂假设文内数据与计算无误，专注评估科学价值与增量——"
-                "若确有实质突破送核心审（`CORE_L3`），若属扎实的本树阶段性推进或重要反例送树级审（`TREE_VERIFIED`），"
-                "若即便数字全真也只是复述已知、边角微调或自我审计则果断退稿（`REJECT_LOW_VALUE / REJECT_DUPLICATE`）；"
-                "最后调 `submit_stage1_triage_decision` 锁定裁决（每份放行稿都须附 1–3 条匿名 `claims_to_verify`）。"
+                f"请执行审稿单 `{review_id}`（子题 `{qid}`）的 Stage 1 编辑部价值横评：\n"
+                f'1. 调用 `get_triage_manuscript_and_peers(review_id="{review_id}")` 读全来稿（若 `paper_has_more=true` 按 `next_paper_offset` 翻页）并对照同题现有馆藏；必要时用 `get_library_overview / get_library_entry` 核实查重。\n'
+                "2. 完成价值与增量判断后，调用 `submit_stage1_triage_decision` 提交裁决并结束本会话。"
             )
             res = drv.run_turn(handle, prompt, liveness=self._liveness)
             sigs = self._gw.drain_turn_signals(sid)
@@ -114,7 +109,7 @@ class GovernanceRunner:
             if not submitted and res.ok:
                 drv.run_turn(
                     handle,
-                    "系统尚未收到成功的 `submit_stage1_triage_decision` 提交，请立即调用该工具完成 Stage 1 裁决落盘。",
+                    "当前还未收到 `submit_stage1_triage_decision` 的成功回执，请调用该工具完成 Stage 1 裁决落盘。",
                     liveness=self._liveness,
                 )
                 sigs2 = self._gw.drain_turn_signals(sid)
@@ -166,14 +161,9 @@ class GovernanceRunner:
         try:
             self._gw.drain_turn_signals(sid)
             prompt = (
-                "### Stage 2 独立空白真双盲沙箱目录（作者/学派/源树与 Stage 1 评分分档已物理盲化；允许只读查脱敏已发表馆藏与工具手册）\n"
-                f"- sandbox_abs_path: `{sandbox_dir}`\n\n"
-                f'请对审稿单 `{review_id}` ({qid}) 执行 Stage 2 真双盲沙箱实证验真：先调 `get_blind_verify_sandbox(review_id="{review_id}")`，'
-                "逐条核验 `claims_to_verify`（退修重投请重点核对 `previous_revision_requests` 与 `submission/INCREMENTAL_DIFF.md`；"
-                "若稿件引用了已发表 L3/L2/R### 前置定理，可调 `get_library_overview / get_library_entry` 只读核查其成立域是否被越界使用）。"
-                "只在当前沙箱内读写验算，禁止查阅上级项目或平台源码。独立复跑校验完毕后，调 `submit_stage2_verify_verdict` 给出实证裁决："
-                "`VERIFIED_FULL / VERIFIED_NARROWED`（直接过审）、`NEEDS_CRITICAL_FIX`（指出 1–3 条硬伤退回定向修补）、"
-                "或 `REFUTED`（主结论证伪入 L2；若废稿中确含独立严密且有单独价值的局部引理/反例/方法，直接把打捞目标写进 `salvage_target_md` 字段，系统会自动派独立打捞单，无需再调其他工具）。"
+                f"请对审稿单 `{review_id}`（子题 `{qid}`）执行 Stage 2 双盲沙箱实证验真（沙箱路径：`{sandbox_dir}`）：\n"
+                f'1. 调用 `get_blind_verify_sandbox(review_id="{review_id}")` 获取待验命题与上下文，在当前双盲沙箱内独立复算核查（如需核验稿件引用的前置馆藏，用脱敏 `get_library_overview / get_library_entry` 查阅）。\n'
+                "2. 核验完成后，调用 `submit_stage2_verify_verdict` 提交证据账本与最终裁决。"
             )
             res = drv.run_turn(handle, prompt, liveness=self._liveness)
             transient_net = res.stop_reason in ("timeout", "idle_timeout", "network_error", "stream_idle_timeout", "transient_error")
@@ -182,7 +172,7 @@ class GovernanceRunner:
             if not submitted and res.ok:
                 drv.run_turn(
                     handle,
-                    "系统尚未收到成功的 `submit_stage2_verify_verdict` 裁决提交，请立即调用该工具完成 Stage 2 裁决！",
+                    "当前还未收到 `submit_stage2_verify_verdict` 的成功回执，请调用该工具完成 Stage 2 裁决落盘。",
                     liveness=self._liveness,
                 )
                 sigs2 = self._gw.drain_turn_signals(sid)
@@ -241,31 +231,29 @@ class GovernanceRunner:
                 req_qs = task.get("required_questions") or []
                 full_goal = str(task.get("goal_and_completion_md") or task.get("query_md") or "").strip()
                 prompt = (
-                    f"### 公开研究课题背景（全卷原文）\n{full_goal}\n\n"
-                    f"Stage 1 开局外藏多流派建设：请围绕子题 `{json.dumps(req_qs, ensure_ascii=False)}` 的公开学术背景，"
-                    "优先调用受控学术检索工具 `query_academic_sources`（检索 OpenAlex / arXiv / Crossref / Wikipedia 并用 `arxiv_id` 提取开放全文公式），"
-                    "覆盖「经典基础界/不可能定理 + 至少 3 条互不正交的现代方法流派代表作」。"
-                    "严守『单卡对应单一权威文献、忠实摘录原文前提与算子公式、严禁自编未验证公式』，"
-                    "调用 `publish_external_literature_card` 逐张发布外藏参考卡（`[R001], [R002], ...`）。"
+                    f"### 公开研究课题背景\n{full_goal}\n\n"
+                    f"本次为 Stage 1 开局外藏建设，目标子题为 `{json.dumps(req_qs, ensure_ascii=False)}`。"
+                    '请先调用 `get_survey_requests(question_id="ALL")` 核对最新裁决与时间线边界，'
+                    "再使用 `query_academic_sources` 检索一手权威文献（覆盖经典基础界限及至少三条彼此正交的代表性学术流派），"
+                    "调用 `publish_external_literature_card` 逐张建卡入库。"
                 )
             else:
                 req_ids = task.get("req_ids") if isinstance(task.get("req_ids"), list) else [req_id]
                 topic_q = str(task.get("topic_query") or task.get("query_md") or task.get("topic") or "").strip()
                 reason = str(task.get("reason") or "").strip()
                 deepen = str(task.get("deepen_ref_id") or "").strip()
-                detail_lines = [f"- 待采编外部查新单：`{json.dumps(req_ids, ensure_ascii=False)}`"]
+                detail_lines = [f"- 待办查新单：`{json.dumps(req_ids, ensure_ascii=False)}`"]
                 if topic_q:
                     detail_lines.append(f"- 检索主题：{topic_q}")
                 if reason:
                     detail_lines.append(f"- 查新动因：{reason}")
                 if deepen:
-                    detail_lines.append(f"- 深化已有参考卡：`{deepen}`")
+                    detail_lines.append(f"- 深化已有文献卡：`{deepen}`")
                 prompt = (
-                    "### 外藏文献查新响应任务\n"
+                    "### 外部文献查新任务\n"
                     + "\n".join(detail_lines)
-                    + "\n\n请先调 `get_survey_requests(question_id=\"ALL\")` 读取全部待办查新单详情，再调用 `query_academic_sources` 检索真实权威来源："
-                    "找到真实来源则调 `publish_external_literature_card(outcome=\"CARD_PUBLISHED\", ...)` 入库 `[R###]`；"
-                    "客观无解则调 `publish_external_literature_card(outcome=\"UNAVAILABLE_REPORT\", ...)` 诚实结案，严禁造伪卡。"
+                    + '\n\n请先调用 `get_survey_requests(question_id="ALL")` 核对详情与时间线红线，再检索一手权威来源并通过 '
+                    "`publish_external_literature_card` 逐张发布文献卡（如确无公开文献或越界则提交 `UNAVAILABLE_REPORT` 结案）。"
                 )
             res = drv.run_turn(handle, prompt, liveness=self._liveness)
             sigs = self._gw.drain_turn_signals(sid)
@@ -273,7 +261,7 @@ class GovernanceRunner:
             if not published and res.ok:
                 drv.run_turn(
                     handle,
-                    "系统尚未收到成功的 `publish_external_literature_card` 结案回执，请立即调用该工具入库参考卡或提交 `UNAVAILABLE_REPORT` 结案。",
+                    "当前还未收到 `publish_external_literature_card` 的成功回执，请调用该工具发布文献卡或提交 `UNAVAILABLE_REPORT` 结案。",
                     liveness=self._liveness,
                 )
                 sigs2 = self._gw.drain_turn_signals(sid)
@@ -407,32 +395,24 @@ class GovernanceRunner:
             is_on_demand = survey_kind == "ON_DEMAND_TOPIC"
 
             if is_on_demand:
-                seed_hint = f"；种子条目参考：`{json.dumps(seed_entries, ensure_ascii=False)}`" if seed_entries else ""
+                seed_hint = f"；建议重点精读种子条目：`{json.dumps(seed_entries, ensure_ascii=False)}`" if seed_entries else ""
                 writing_guidance = (
-                    f"本次为【第二类 · 按需专题综述】（焦点：{focus_md or topic_slug}{seed_hint}）。"
-                    "请围绕该具体科学子问题深度对读相关在役 L3 / L2 / 外藏 `[R###]` 与已有综述，"
-                    "澄清不同推导路径的精确前提边界、等价归约与未闭合缺口；严守纯客观测绘、零路线指令。"
+                    f"本次任务为**按需专题综述**（焦点：{focus_md or topic_slug}{seed_hint}）。"
+                    "请围绕该科学子问题精读相关馆藏、外藏与已有综述，梳理不同路线的精确成立边界、等价关联与未闭合缺口。"
                 )
             else:
                 writing_guidance = (
-                    "本次为【第一类 · 研讨会后自动全景地形图】（面向 37%+ 前线探索者的《全域机理地形图与跨学派等价字典》，"
-                    "严禁写成给管理层看的“第 N 波会议汇报/流水账”！不要在开头罗列会议号、帖子数或“L3 从 X 篇涨到 Y 篇”）。"
-                    "请专门写透单篇 L3 目录看不出来的四件事："
-                    "①【跨学派等价字典】不同学派私有术语/符号实际对应的共同数学量与等价转换关系；"
-                    "②【已锁死可复用积木】哪些常数、定理界、判据与胶囊代码已被严格证实可直接拿来拼装（标注精确条目编号）；"
-                    "③【L2 证伪禁区的精确成立前提】哪些死路仅在特定假设下失效，防止后人误判全局死路；"
-                    "④【距原题完整闭合尚缺的关键拼图】按在役 L3 与未解承重缺口客观标出空白矿脉（含外藏 `[R###]` 尚未被探索的线索）。"
-                    "严守纯客观测绘、零路线指令。"
+                    "本次任务为**会后全景机理地形图**（写给刚解锁全馆的一线探索者，不写成给管理层看的会议流水账）。"
+                    "请重点写透单篇目录看不出来的四块内容：跨学派概念翻译与等价对应、已确立可直接复用的底座与代码接口、"
+                    "`[L2]` 反例的精确失效边界，以及对照原始题面尚缺的关键拼图与未探外藏线索。"
                 )
                 if focus_md:
                     writing_guidance += f"\n补充焦点：{focus_md}"
 
             prompt = (
-                f'请先调用 `get_chronicler_snapshot(question_id="{qid}"{conf_arg})` 获取已发布专题综述目录、待办按需请求、本波 Delta、全量无截断紧凑索引与外藏 `[R###]` 覆盖度矩阵；'
-                f'随后按需调用 `read_chronicler_items(question_id="{qid}", kind="L3"|"L2"|"R"|"GAP"|"SURVEY", ids=[...])` 分批精读关键条目全文（如需精读研讨会帖流请调 `read_conference_posts`）。'
-                f'最后调用 `publish_topic_survey(question_id="{qid}", topic_slug="{topic_slug}", survey_kind="{survey_kind}", title="...", one_line_summary="...", body_md="...", cited_entry_ids=[...]{conf_arg}{req_arg}, trigger_reason="{trigger}")` '
-                "发布本篇独立专题综述（倡导 1,500–8,000 字，宽松防爆熔断 24,000 字；不同专题多篇并存互不覆盖，标题与一句话摘要将自动进入图书馆轻索引）：\n"
-                + writing_guidance
+                f"{writing_guidance}\n\n"
+                f'请先调用 `get_chronicler_snapshot(question_id="{qid}"{conf_arg})` 拉取全局底图，再调用 `read_chronicler_items`（必要时配合 `read_conference_posts`）分批精读原文，'
+                f'完成后调用 `publish_topic_survey(question_id="{qid}", topic_slug="{topic_slug}", survey_kind="{survey_kind}", ...{conf_arg}{req_arg}, trigger_reason="{trigger}")` 发布本篇综述。'
             )
             res = drv.run_turn(handle, prompt, liveness=self._liveness)
             sigs = self._gw.drain_turn_signals(sid)
@@ -440,7 +420,7 @@ class GovernanceRunner:
             if not published and res.ok:
                 drv.run_turn(
                     handle,
-                    f'系统尚未收到成功的 `publish_topic_survey(question_id="{qid}", topic_slug="{topic_slug}", ...)` 调用，请立即调用该工具将综述正式发布落库！',
+                    f'当前还未收到 `publish_topic_survey(question_id="{qid}", topic_slug="{topic_slug}", ...)` 的成功回执，请调用该工具将综述发布落库。',
                     liveness=self._liveness,
                 )
                 sigs2 = self._gw.drain_turn_signals(sid)
@@ -466,10 +446,10 @@ class GovernanceRunner:
         try:
             self._gw.drain_turn_signals(sid)
             prompt = (
-                f"【Stage 3 终稿外部不可变冻结五件套导出 · delivery_mode={delivery_mode}】\n"
+                f"### Stage 3 终稿冻结交付包导出（`delivery_mode={delivery_mode}`）\n"
                 + (f"### 盲审终核退修意见\n{extra_note}\n\n" if extra_note else "")
-                + '请先调用 `get_chronicler_snapshot(question_id="ALL")` 对齐全部 L3 精确成立边界与 L2 反例前提，'
-                f'修正总报告后必须调用 `export_stage3_final_delivery(delivery_mode="{delivery_mode}", ...)` 导出全新不可变冻结包！'
+                + '请先调用 `get_chronicler_snapshot(question_id="ALL")` 与 `read_chronicler_items` 核对全部入选 L3 的精确成立边界与 L2 反例前提，'
+                f'完成总报告后调用 `export_stage3_final_delivery(delivery_mode="{delivery_mode}", ...)` 导出不可变冻结包。'
             )
             res = drv.run_turn(handle, prompt, liveness=self._liveness)
             sigs = self._gw.drain_turn_signals(sid)
@@ -477,7 +457,7 @@ class GovernanceRunner:
             if not exported and res.ok:
                 drv.run_turn(
                     handle,
-                    f'系统尚未收到成功的 `export_stage3_final_delivery` 调用，请立即调用该工具导出冻结包（delivery_mode="{delivery_mode}"）！',
+                    f'当前还未收到 `export_stage3_final_delivery` 的成功回执，请调用该工具导出冻结包（delivery_mode="{delivery_mode}"）。',
                     liveness=self._liveness,
                 )
                 sigs2 = self._gw.drain_turn_signals(sid)
@@ -512,11 +492,10 @@ class GovernanceRunner:
         try:
             self._gw.drain_turn_signals(sid)
             prompt = (
-                f"### 独立只读冻结包终核沙箱\n- sandbox_abs_path: `{sandbox_dir}`\n\n"
-                f'Stage 3 冻结包终核：请先调 `get_blind_verify_sandbox(review_id="{audit_rev_id}")`，'
-                f"在隔离沙箱内核对不可变冻结包 (`{delivery_id}`) 未夸大任何 L3 范围且复现脚本一致后，"
-                f'调用 `submit_stage2_verify_verdict(review_id="{audit_rev_id}", question_id="ALL", verify_verdict="VERIFIED_FULL" 或 "NEEDS_CRITICAL_FIX")`——'
-                "`VERIFIED_FULL` 将直接一步原子结项 `CLOSED_VERIFIED`！"
+                f"### Stage 3 冻结交付包终核（沙箱路径：`{sandbox_dir}`）\n"
+                f'请先调用 `get_blind_verify_sandbox(review_id="{audit_rev_id}")`，'
+                f"在隔离沙箱内核验冻结包（`{delivery_id}`）是否忠实于各入选 L3 边界且复现脚本一致，"
+                f'完成后调用 `submit_stage2_verify_verdict(review_id="{audit_rev_id}", question_id="ALL", verify_verdict="VERIFIED_FULL" 或 "NEEDS_CRITICAL_FIX")` 提交终签。'
             )
             res = drv.run_turn(handle, prompt, liveness=self._liveness)
             sigs = self._gw.drain_turn_signals(sid)
@@ -524,7 +503,7 @@ class GovernanceRunner:
             if not submitted and res.ok:
                 drv.run_turn(
                     handle,
-                    "系统尚未收到 `submit_stage2_verify_verdict` 提交，请立即调用该工具完成 Stage 3 终签！",
+                    "当前还未收到 `submit_stage2_verify_verdict` 的成功回执，请调用该工具完成 Stage 3 终签。",
                     liveness=self._liveness,
                 )
                 sigs2 = self._gw.drain_turn_signals(sid)

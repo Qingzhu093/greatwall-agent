@@ -24,7 +24,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         long_running=True,
-        description="[explorer] 统一三档仪器隔离调用：probe（诊断不记 Obs）/ official（正式凭证）/ heavy（冻结快照异步幂等取回）；可调 get_library_entry('INST:<id>') 查阅仪器手册。",
+        description="调用隔离科研仪器：probe 快速调试（不记正式观测）；official/heavy 签发正式观测 [Obs-###]（heavy 异步幂等取回）；调用前可先查 INST:<id> 手册。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -43,7 +43,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="submit_holiday_bet",
         roles="explorer",
         access="write",
-        description="[explorer] 62% 夜科学只读漫游唯一写入入口，登记可证伪非线性构想并恢复实验。",
+        description="62% 夜科学休假第二回合解锁：记录一条灵感来源、可检验猜想与最小检验思路。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -58,7 +58,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_library_overview",
         roles=("explorer", "lineage_companion", "conference_chair", "library_verifier"),
         access="read",
-        description="[全院统一类 GitHub 轻索引入口] 自动维护的超轻馆藏目录（<12KB，绝不倾倒综述正文）：0–37% 无报错返回判据、活跃工具名录与外藏 [R###]；37%+/参会/审稿返回完整三书架与多篇专题综述 [SURVEY-###] 索引；支持按 scope 翻页、展开 SUPERSEDED 与中英公式多词 filter_text 筛选；Stage 2 审稿调用时物理剥离作者/学派血统。",
+        description="拉取全院图书馆轻索引目录：0–37% 返回子题目标、活跃仪器与外藏 [R###]；37%+/参会/盲审返回在役 CORE L3、L2 反例、开放悬赏与专题综述索引；支持按 scope、offset 与 filter_text 翻页筛选（Stage 2 自动脱敏）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -79,7 +79,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles=("explorer", "lineage_companion", "conference_chair", "library_verifier"),
         access="read",
         needs_workspace_root=True,
-        description="[馆藏单点 Pull / 全院统一工作区 Clone 视图] 按编号拉取 L3-### / L2-### / R### / SURVEY-### 或 'INST:<instrument_id>'，原生附带 1-hop related_entries：探索者与配对伴随独立拷贝至 .greatwall_library/<ID>/（本地可写，远端不可变）；研讨会主席与参会伴随统一落盘只读副本至各自只读工作区 .greatwall_library/<ID>/ 用原生 read/glob/grep 检阅；Stage 2 盲审落盘双盲脱敏只读副本；仅无沙箱角色（如 Stage 1 初筛）返无损分页纯文本视图。",
+        description="按编号拉取 L3-### / L2-### / R### / SURVEY-### 或 INST:<id>（附 1-hop 关联索引）：有工作区/沙箱的角色会独立拷贝至本地 .greatwall_library/<ID>/（远端不可变），无沙箱角色（如 Stage 1 审稿）返回分页纯文本。",
         input_schema=_schema(
             {
                 "entry_id": {"type": "string"},
@@ -96,7 +96,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="request_literature_survey",
         roles=("explorer", "lineage_companion", "conference_chair"),
         access="write",
-        description="[explorer/lineage_companion/conference_chair] 提交脱敏外部学术查新单或深化指定 [R###] 卡（deepen_ref_id），严禁夹带院内节点或分支私有标识。",
+        description="提交脱敏外部学术查新请求，或传 deepen_ref_id 深化指定 [R###] 卡片（勿夹带院内节点或分支编号）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -112,7 +112,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="request_topic_survey",
         roles=("explorer", "lineage_companion", "conference_chair", "gw_chief"),
         access="write",
-        description="[explorer(37%+)/lineage_companion/conference_chair/gw_chief] 路径 A 按需发起一篇针对特定科学子领域的异步专题综述请求，完成后生成独立 [SURVEY-###] 并自动浮现于图书馆轻索引。",
+        description="按需委托知识测绘官围绕指定科学子问题撰写一篇独立专题综述 [SURVEY-###]。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -129,7 +129,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles=("explorer", "lineage_companion", "conference_chair"),
         access="read",
         needs_workspace_root=True,
-        description="[explorer/lineage_companion/conference_chair] 两层干净学派演化树 Pull：mode='tree'（<10KB 多叉演化树图+硬徽章+Packages+完整 OPEN 工单池<=20条+本树待决夜科学假说）| 'readme'（单节点微仓库干净主页）| 'filter'（按机制 topic 跨分叉筛选）| 'checkout'（探索者与配对伴随拷贝至本工作树 .greatwall_donors/<nid>/ 可写；参会伴随与研讨会主席享全院跨树只读视野，checkout 落盘只读副本至各自工作区 .greatwall_donors/<nid>/ 并用原生 read/glob/grep 核真，远端原件物理不可变）。",
+        description="浏览或检出学派演化树资产：tree（树图、OPEN 线索与待决夜科学）| readme（单节点微仓库主页）| filter（按机制关键词筛选）| checkout（独立拷贝节点微仓库至本地 .greatwall_donors/<nid>/，远端不可变）。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string", "default": ""},
@@ -148,7 +148,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="handback_to_chief",
         roles="explorer",
         access="write",
-        description="[explorer] 越界转办：人类直连本子节点对话提出跨树或全局调度诉求时，原样转交 gw-chief 统筹。",
+        description="当人类在当前节点窗口提出跨学派或全局调度诉求时，原样转交 gw_chief 处理。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -166,7 +166,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_companion_context",
         roles="lineage_companion",
         access="read",
-        description="[lineage_companion] 按阶段获取紧凑隔离视图（PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL 含类 git status 分层工作台清单 worktree_inventory / CRASH_RECOVERY）。",
+        description="按阶段获取伴随导师结构化上下文（PRE_SPAWN / REFLECT_37 / HANDOFF_SEAL / CRASH_RECOVERY，封存阶段附工作区增量清单 worktree_inventory）。",
         input_schema=_schema(
             {
                 "branch_id": {"type": "string"},
@@ -181,7 +181,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="lineage_companion",
         access="write",
         concludes_turn=True,
-        description="[lineage_companion] 开局战略聚焦寄语（focus_guidance_md <=600 字：聚焦核心科学问题、立树机制基因与正交思想边界，绝不堆砌流水账），公示在途探索声明。",
+        description="保存本节点开局笔记（focus_guidance_md，建议 <=600 字）与同树兄弟防撞车声明（active_claim_md）。",
         input_schema=_schema(
             {
                 "branch_id": {"type": "string"},
@@ -198,7 +198,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="lineage_companion",
         access="write",
         concludes_turn=True,
-        description="[lineage_companion] 在完成真实外部专家视角苏格拉底问答后记录反思诊断结论，解锁 37%+ 跨树馆藏（本节点固定抽中的 2 个反思维度由内核自动固化绑定）。",
+        description="记录 37% 反思对话与诊断纪要，并解锁探索者对全院图书馆的查阅权限（抽中的 2 个反思维度由内核自动绑定）。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -219,7 +219,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[lineage_companion] 85% HANDOFF_SEAL 节点微仓库自主 Push 封存：先审阅内置类 git status 清单 worktree_inventory（按需定向 glob/read，禁根目录 glob('**/*')），通过 curated_packages 自主核定入库清单，落盘唯一 README.md、登记死胡同、按实填报 0..2 条 proposed_frontier_leads（无高价值方向直接传 [] 绝不硬凑；本树自然挖空仅降槽休耕 slot_quota=0，归档权归研讨会/人类）并按需异步送审。",
+        description="85% 封存节点微仓库：核定 curated_packages 入库清单、撰写 about_md/topics/readme_md、登记死胡同边界、按需提交 0–2 条下一代前沿线索与异步送审稿件。",
         input_schema=_schema(
             {
                 "node_id": {"type": "string"},
@@ -337,7 +337,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles=("explorer", "conference_chair"),
         access="write",
         concludes_turn=True,
-        description="[参会学者 / 客座学者 / 算力建议官] 在脉冲研讨会提交发言（海报 POSTER / 逛摊笔记 VISIT_NOTE / 反共识结账 CHECKOUT / 独立算力建议 PORTFOLIO_ADVICE，兼容旧双大区 speech_act；倡导 <=4000 字）。",
+        description="在学术海报会或独立算力建议环节提交本轮发言（POSTER / VISIT_NOTE / CHECKOUT / PORTFOLIO_ADVICE）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -363,7 +363,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_triage_manuscript_and_peers",
         roles="library_verifier",
         access="read",
-        description="[library_verifier] Stage 1 编辑部价值横评纯只读分页拉取（零沙箱、零终端、单次回执 <28KB 防 Spill）：返回投稿正文切片、原题目标及同题在役 CORE L3/L2/OPEN 悬赏紧凑索引。",
+        description="Stage 1 盲审只读分页拉取：返回待审稿件正文切片、原题目标及同题在役 CORE L3 / L2 / 开放悬赏目录索引。",
         input_schema=_schema(
             {
                 "review_id": {"type": "string"},
@@ -378,7 +378,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="library_verifier",
         access="write",
         concludes_turn=True,
-        description="[library_verifier] 锁定 Stage 1 编辑部价值横评并立即结束当前会话：PASS_TO_VERIFY 锁定 candidate_tier(CORE_L3|TREE_VERIFIED)、N/S 及 1–3 条可证伪 claims_to_verify 送入全新 Stage 2 盲审沙箱；REJECT_DUPLICATE / REJECT_LOW_VALUE 零沙箱轻结案。",
+        description="提交 Stage 1 价值初筛裁决并结束会话：PASS_TO_VERIFY 锁定档位、N/S 分数与 1–3 条待验主张进入 Stage 2 沙箱；REJECT_DUPLICATE / REJECT_LOW_VALUE 直接结案。",
         input_schema=_schema(
             {
                 "review_id": {"type": "string"},
@@ -414,7 +414,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="library_verifier",
         access="read",
         needs_workspace_root=True,
-        description="[library_verifier] Stage 2 盲化定向红队沙箱拉取（或 STAGE3_FINAL_AUDIT 冻结包终核）：物理隐去作者/学派/N/S/candidate_tier，仅挂载匿名手稿、INCREMENTAL_DIFF.md、claims_to_verify、观测快照与公开仪器。",
+        description="拉取 Stage 2 双盲沙箱信息（或 Stage 3 终稿冻结包）：物理隐去作者、学派与 Stage 1 评分分档，挂载匿名手稿、待验主张、增量 Diff 与观测快照。",
         input_schema=_schema({"review_id": {"type": "string"}}, ["review_id"]),
     ),
     _spec(
@@ -423,7 +423,7 @@ RESEARCH_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[library_verifier] Stage 2 盲化红队实证终裁（VERIFIED_FULL | VERIFIED_NARROWED | NEEDS_CRITICAL_FIX | REFUTED）及 Stage 3 冻结包终签：由内核与 Stage 1 已锁定 tier/N/S 原子合流入 CORE L3、VERIFIED_IN_TREE、FIX/SALVAGE 退修轨或 L2（判 REFUTED 时可填 salvage_target_md 交由本树退修专员限 1 轮独立打捞）。",
+        description="提交 Stage 2 实证终裁（VERIFIED_FULL | VERIFIED_NARROWED | NEEDS_CRITICAL_FIX | REFUTED）或 Stage 3 终签，并自动入库 L3/L2 或触发 FIX/SALVAGE 退修。",
         input_schema=_schema(
             {
                 "review_id": {"type": "string"},

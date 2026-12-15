@@ -1,4 +1,4 @@
-"""GreatWall Agent v0.4 治理、外藏学术采编、生态测绘与科研仪器科窄工具契约。"""
+"""GreatWall Agent 治理、外藏学术采编、知识测绘与科研仪器科窄工具契约。"""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="chief_trace_entity",
         roles="gw_chief",
         access="read",
-        description="[gw_chief] 强外键 Chain of Recall 下钻查账（question / family / node / review / entry / conference / proposal / gap / obs）。",
+        description="[gw_chief] 沿外键关系链下钻查账（question / family / node / review / entry / conference / proposal / gap / obs）。",
         input_schema=_schema(
             {
                 "entity_type": {"type": "string"},
@@ -261,7 +261,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="chief_send_branch_note",
         roles="gw_chief",
         access="write",
-        description="[gw_chief] 经当面人类授权发导师便签：传 node_id 定点投递单把铲子，或传 family_id 整树广播并可选更新树委任状。",
+        description="[gw_chief] 经人类授权投递导师便签：传 node_id 定点投递单节点，或传 family_id 整树广播并可选更新学派战略委任状。",
         input_schema=_schema(
             {
                 "note_md": {"type": "string"},
@@ -277,7 +277,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="gw_chief",
         access="write",
         needs_workspace_root=True,
-        description="[gw_chief] 经当面人类授权按完整蓝图新建正交学派树（或向指定树注入高优前沿）并动用 +1 人类保留槽立即拉起首把铲子。",
+        description="[gw_chief] 经人类授权按研究蓝图新建正交学派树（或向指定树注入高优前沿）并动用预备队槽位立即启动首节点。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -310,7 +310,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="chief_propose_control_action",
         roles="gw_chief",
         access="write",
-        description="[gw_chief] 将人类自然语言意图整理为宪章正门确认单写入 control_proposals 等待人类显式落签。",
+        description="[gw_chief] 将人类意图整理为正式审批确认单写入 control_proposals 等待人类确认。",
         input_schema=_schema(
             {
                 "action_type": {"type": "string", "enum": ["AMEND_RULING_DRAFT", "AUTHORIZE_PARTIAL_DELIVERY", "ADVANCE_EPOCH", "APPROVE_WAVE_VERDICT"]},
@@ -349,7 +349,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="external_surveyor",
         access="read",
         long_running=True,
-        description="[external_surveyor] 受控内核级学术文献检索与正文提取引擎：直连 OpenAlex / arXiv / Crossref / Wikipedia MediaWiki REST API，物理零本地文件访问。",
+        description="[external_surveyor] 受控学术文献检索与开放全文提取引擎：直连 OpenAlex / arXiv / Crossref / Wikipedia，零本地文件访问。",
         input_schema=_schema(
             {
                 "query": {"type": "string", "default": ""},
@@ -370,7 +370,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="publish_external_literature_card",
         roles="external_surveyor",
         access="write",
-        description="[external_surveyor] 发布单卡单权威来源人类经典文献卡 [R###]（忠实摘录原文献定理与前提，严禁多篇杂糅或自编公式）或诚实无解结案。",
+        description="[external_surveyor] 发布单卡单权威来源文献卡 [R###]（忠实摘录原著定理与前提）或提交无解结案报告。",
         input_schema=_schema(
             {
                 "outcome": {
@@ -418,7 +418,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_chronicler_snapshot",
         roles="library_chronicler",
         access="read",
-        description="[library_chronicler] 零外网只读拉取子题轻量无截断快照（<28KB，绝不截断 question_goal_md）：含上一版综述、本波新增 Delta、全量紧凑索引、外藏 [R###] 覆盖度矩阵与核心依赖边。",
+        description="[library_chronicler] 只读拉取子题轻量无截断快照（完整保留 question_goal_md）：含专题综述目录、本波新增、全量索引、外藏 [R###] 覆盖度矩阵与逻辑依赖边。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string", "default": "ALL"},
@@ -431,7 +431,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="read_chronicler_items",
         roles="library_chronicler",
         access="read",
-        description="[library_chronicler] 按需分批精读指定或分页的 L3/L2/R/GAP/SURVEY 馆藏条目全文（单次 <36KB，彻底避免 50KB 截断；精读研讨会帖文请统一调用 read_conference_posts）。",
+        description="[library_chronicler] 按需分批精读指定或分页的 L3/L2/R/GAP/SURVEY 馆藏条目全文（精读研讨会帖文请调用 read_conference_posts）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -448,7 +448,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="library_chronicler",
         access="write",
         concludes_turn=True,
-        description="[library_chronicler] 双路径发布或迭代独立专题综述 [SURVEY-###]（支持按需专题 ON_DEMAND_TOPIC 与会后汇流 POST_CONFERENCE_SYNTHESIS；多篇并存互不覆盖，倡导 1500–8000 字，零路线指令）。",
+        description="[library_chronicler] 发布或迭代独立专题综述 [SURVEY-###]（支持按需专题 ON_DEMAND_TOPIC 与会后汇流 POST_CONFERENCE_SYNTHESIS；多篇并存互不覆盖，倡导 1500–8000 字）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string"},
@@ -497,14 +497,14 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_conference_dossier",
         roles="conference_chair",
         access="read",
-        description="[conference_chair] 拉取双大区研讨会置顶零删减三卡 hard_ledger（并排呈立树正交誓言 orthogonal_contrast 与现行实绩、四类参会代表身份、待决夜科学假说、已获 FULL_GOAL 候选条目、未实质检验外藏、合体借槽来源与开放悬赏池）、专题综述清单与全部帖子楼层目录索引 posts_index（可配 read_conference_posts 按 section 精读，并可用 pull_lineage / get_library_entry 落盘只读副本原生 read/glob/grep 核真）。",
+        description="[算力小局] 拉取研讨会实时经营账本（原始课题目标、各学派配额与前沿队列、待决夜科学、未测外藏、在途盲审与饱和信号）、专题综述目录与全部发言索引。",
         input_schema=_schema({"conference_id": {"type": "string"}}, ["conference_id"]),
     ),
     _spec(
         name="read_conference_posts",
         roles=("conference_chair", "explorer", "library_chronicler"),
         access="read",
-        description="[conference_chair / 参会学者 / library_chronicler] 按 section（ALL|ACADEMIC|PORTFOLIO）、帖号列表或轮次分批无损精读研讨会发言全文（单次 <36KB，彻底解决 50KB 截断）。",
+        description="[海报会参会席 / 算力小局 / library_chronicler] 按 section（ALL|ACADEMIC|PORTFOLIO）、帖号列表或轮次分批无损精读研讨会发言全文。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -523,7 +523,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         roles="conference_chair",
         access="write",
         concludes_turn=True,
-        description="[conference_chair] 双大区主持推进：学术区 CHAIR_MODERATION 选 CONTINUE_DEBATE（1–3 焦点追辩，上限 2 轮）或 ADVANCE_TO_PORTFOLIO（落盘学术纪要 minutes_md 切入算力区 PORTFOLIO_DISCUSSION）；算力区 PORTFOLIO_MODERATION 选 CONTINUE_DEBATE（追问上限 1 轮）或 CONVERGE_TO_COMMUNIQUE 直入公报裁决。",
+        description="[兼容接口] 历史主持推进工具（现役双场无主席海报会由宿主状态机直接调度）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -552,7 +552,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         access="write",
         needs_workspace_root=True,
         concludes_turn=True,
-        description="[conference_chair] 签发凝聚共同体战役意志的《研讨会公报》（11 类正交动作：含 MANAGE_FRONTIER_POOL 清理/提权/注入前沿池、RESOLVE_HOLIDAY_BETS 提拔/否决夜科学假说、MANAGE_LEMMA_GAP、零株连 PRUNE_BRANCH_TIP、豁免退修叶与总预备队的 SET_TREE_SLOTS；凡含 CONVERGE_SUBPROBLEM 无论是否 AUTOPILOT 均强制挂起 PENDING_HUMAN_APPROVAL 待人类 PI 拍板）。",
+        description="[算力决策官] 一次性签发《资助公报》并按四阶段原子执行结构化组合治理动作（调槽/休耕、开新树/合体、清理或转正前沿池与夜科学假说、管理悬赏与提请收敛；含 CONVERGE_SUBPROBLEM 时强制挂起等待人类终批）。",
         input_schema=_schema(
             {
                 "conference_id": {"type": "string"},
@@ -589,7 +589,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "external_surveyor",
         ),
         access="write",
-        description="[全院共享] 向科研仪器科提交真实科学评测/环境报修或 DISCRIMINATOR 判别实验工单（内核拦截任何文书排版/文件打包伪工单）。",
+        description="[全院共享] 向科研仪器科提交科学评测/环境报修或 DISCRIMINATOR 判别实验工单（不接受文书排版或打包检查工单）。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string", "default": "ALL"},
@@ -605,7 +605,7 @@ GOVERNANCE_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         name="get_works_engineering_queue",
         roles="works_engineer",
         access="read",
-        description="[works_engineer] 轻索引工程队列视图（默认仅返单行摘要防 Spill）；传 ticket_id 可按需直查单张工单完整无截断描述与关联快照路径。",
+        description="[works_engineer] 拉取工程队列轻量索引与仪器状态；传 ticket_id 可直查单张工单完整描述与关联快照路径。",
         input_schema=_schema(
             {
                 "question_id": {"type": "string", "default": "ALL"},

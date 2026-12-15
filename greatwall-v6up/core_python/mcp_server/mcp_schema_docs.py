@@ -1,4 +1,4 @@
-"""GreatWall Agent v0.4 全量 46 窄 MCP 工具 JSON Schema 中文说明与权威枚举绑定（100% 同源 db_schema.py）。"""
+"""GreatWall Agent 窄 MCP 工具 JSON Schema 中文说明与权威枚举绑定（与 db_schema.py 同源）。"""
 
 from __future__ import annotations
 
@@ -74,7 +74,7 @@ _COMMON_DESCRIPTIONS: dict[str, str] = {
     "cross_draft_comparison_notes": "与同题在役 CORE L3 / L2 馆藏的横向对照与增量说明。",
     "exploit_ticket_payload": "发现评测漏洞时同事务签发给科研仪器科的 EXPLOIT 工单负载。",
     "minutes_md": "研讨会阶段收敛纪要与争议焦点正文。",
-    "actions": "《研讨会公报》宏观组合治理动作列表（11 类正交动作）。",
+    "actions": "《研讨会公报》组合治理动作列表。",
     "selected_l3_ids_by_question": "按子题映射的终稿入选 CORE L3 条目 ID 列表。",
     "remaining_gaps_by_question": "按子题映射的开放边界与未闭合缺口诚实说明。",
     "formal_paper_md": "Stage 3 正式研究总报告正文（Markdown）。",
@@ -157,9 +157,9 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "job_id": {"description": "仅 heavy 幂等取回时传入先前 job_id，首次传 null。"},
     },
     "get_library_overview": {
-        "node_id": {"description": "explorer / lineage_companion 调用必填；conference_chair / library_verifier 调用可留空。"},
-        "review_id": {"description": "library_verifier Stage 1 或 Stage 2 绑定审稿单号（宿主自动注入；Stage 2 物理剥离作者/学派血统）。"},
-        "conference_id": {"description": "conference_chair 或参会态伴随传入当前 conference_id。"},
+        "node_id": {"description": "探索者或伴随导师调用必填；盲审官、编年测绘官或会议角色调用可留空。"},
+        "review_id": {"description": "盲审官 Stage 1 或 Stage 2 绑定审稿单号（宿主自动注入；Stage 2 物理剥离作者/学派血统）。"},
+        "conference_id": {"description": "海报会参会席、客座专家或算力小局成员传入当前 conference_id。"},
         "scope": {
             "enum": ["ALL", "EXTERNAL_R", "INTERNAL_L3", "INTERNAL_L2", "SURVEYS", "INSTRUMENTS"],
             "description": "索引范围：默认 ALL 返回全馆首屏轻索引；超首屏翻页时传单书架名称。",
@@ -170,11 +170,11 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     },
     "get_library_entry": {
         "entry_id": {"description": "条目编号（R### / L3-### / L2-### / SURVEY-### 或 INST:<instrument_id>）。"},
-        "node_id": {"description": "explorer / lineage_companion 调用必填；conference_chair / library_verifier 可留空。"},
-        "review_id": {"description": "library_verifier Stage 1 或 Stage 2 绑定单号（Stage 2 自动脱敏并只读检出至盲审沙箱 .greatwall_library/<ID>/）。"},
-        "conference_id": {"description": "conference_chair 或参会态伴随传入当前 conference_id（chair 克隆至专属只读沙箱 conference_sandboxes/<conf_id>/.greatwall_library/<ID>/；参会伴随克隆至原工作树 .greatwall_library/<ID>/；仅离树无沙箱角色返无损分页纯文本）。"},
-        "body_offset": {"minimum": 0, "description": "无沙箱角色纯文本分页起始字符偏移（默认 0；续读传 next_body_offset）；有工作区/沙箱角色自动 Clone 落盘忽略此参数。"},
-        "body_limit": {"minimum": 1000, "maximum": 36000, "description": "无沙箱角色单页最大字符数（默认 24000，硬上限 36000 防 Spill）。"},
+        "node_id": {"description": "探索者或伴随导师调用必填；盲审官、编年测绘官或会议角色可留空。"},
+        "review_id": {"description": "盲审官 Stage 1 或 Stage 2 绑定单号（Stage 2 自动脱敏并只读检出至盲审沙箱 .greatwall_library/<ID>/）。"},
+        "conference_id": {"description": "海报会参会席、客座专家或算力小局成员传入当前 conference_id（有沙箱或工作树的角色只读拷入本地 .greatwall_library/<ID>/，无沙箱角色返回分页纯文本）。"},
+        "body_offset": {"minimum": 0, "description": "无沙箱角色纯文本分页起始字符偏移（默认 0；续读传 next_body_offset）；有工作区/沙箱角色自动拷入本地并忽略此参数。"},
+        "body_limit": {"minimum": 1000, "maximum": 36000, "description": "无沙箱角色单页最大字符数（默认 24000，硬上限 36000）。"},
     },
     "request_topic_survey": {
         "topic_slug": {"description": "专题短标识（如 geometry_bounds / spectral_gap），同子题不同专题多篇并存互不覆盖。"},
@@ -184,10 +184,10 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     "pull_lineage": {
         "mode": {
             "enum": sorted(ALLOWED_PULL_LINEAGE_MODES),
-            "description": "演化树 Pull 模式：tree（<10KB 多叉演化树图 + 完整 OPEN 待挖工单池 + 本树待决夜科学假说）| readme（单节点微仓库主页）| filter（按机制 topic 跨分叉筛选）| checkout（完整独立拷贝历史微仓库至本地目录 .greatwall_donors/<nid>/；探索期可写、研讨会主席与参会伴随只读隔离）。",
+            "description": "演化树查询模式：tree（演化树索引 + OPEN 待挖线索 + 本树待决夜科学假说）| readme（单节点微仓库说明）| filter（按机制关键词跨分叉筛选）| checkout（完整拷贝历史微仓库至本地 .greatwall_donors/<nid>/；探索期可写，会议只读席与沙箱只读隔离）。",
         },
-        "family_id": {"description": "可选：默认当前本树 family_id；SYNTHESIS 跨树合体树全代特许双亲跨树，研讨会 conference_chair 与参会态伴随（传 conference_id）享有全院跨树只读查阅与检出权限。"},
-        "conference_id": {"description": "研讨会主席（conference_chair）或参会态伴随（lineage_companion）跨树只读查阅/检出时传入当前活跃 conference_id。"},
+        "family_id": {"description": "可选：默认当前本树 family_id；SYNTHESIS 跨树合体分支可对称查双亲树；会议参会席、客座专家与算力小局（传 conference_id）可跨学派只读查阅与检出。"},
+        "conference_id": {"description": "海报会参会席、客座专家或算力小局跨学派只读查阅/检出时传入当前 conference_id。"},
         "target_node_id": {"description": "mode='readme' 或 'checkout' 时必填的目标节点 ID。"},
         "topic": {"description": "mode='filter' 时检索的具体机制标签或关键词。"},
         "rel_paths": {"description": "mode='checkout' 时可选指定检出的相对文件/目录路径列表（空数组默认原样克隆整座微仓库）。"},
@@ -293,28 +293,28 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "acknowledged_review_ids": {"description": "本班已消化的历史审稿单 review_id 列表。"},
     },
     "submit_conference_statement": {
-        "round_no": {"minimum": 1, "maximum": 32, "description": "全局递增轮次（学术区与算力区共享连续计数，上限 32；前 2 轮全员强制，第 3 轮起真自由讨论）。"},
-        "statement_md": {"minLength": 10, "description": "本轮学术/算力研讨发言正文（倡导 <=4000 字）。"},
+        "round_no": {"minimum": 1, "maximum": 32, "description": "会议轮次编号（按宿主当前场次与轮次填入）。"},
+        "statement_md": {"minLength": 10, "description": "本轮海报展示、展位交流、结账手记或算力评议正文（倡导 <=4000 字）。"},
         "speech_act": {"enum": sorted(ALLOWED_CONFERENCE_SPEECH_ACTS), "description": "发言类型动作枚举。"},
         "unverified_ideas": {"description": "微观探索中浮现但尚未及验证的高潜构想清单。"},
-        "target_node_ids": {"description": "点名交锋、追问或拟议嫁接的参会代表节点 ID 列表（自由讨论阶段被点名的静坐代表将自动重新唤醒）。"},
-        "reply_to_post_nos": {"description": "引用的看板帖子编号列表（对应作者在自由讨论阶段将自动重新唤醒）。"},
-        "ready_to_converge": {"description": "自由讨论轮专属信号（默认 false，强制前 2 轮忽略）：仅当你确认针对你的质疑已答复完毕且对他人观点确无新增异议、愿静坐旁听时才设 true（绝非礼貌赞同）。"},
+        "target_node_ids": {"description": "点名回应、追问或拟议交叉嫁接的目标席位节点 ID 列表。"},
+        "reply_to_post_nos": {"description": "引用的会议帖子编号列表。"},
+        "ready_to_converge": {"description": "可选兼容收敛信号字段（默认 false）。"},
     },
     "read_conference_posts": {
         "section": {
             "enum": ["ALL", "ACADEMIC", "PORTFOLIO"],
-            "description": "按大区筛选帖流：ALL（全部）| ACADEMIC（仅学术区）| PORTFOLIO（仅算力区）。",
+            "description": "按会议区筛选帖流：ALL（全部）| ACADEMIC（海报研讨会区）| PORTFOLIO（算力评议区）。",
         },
     },
     "moderate_conference_round": {
         "decision": {
             "enum": sorted(ALLOWED_MODERATE_DECISIONS),
-            "description": "主持调度决策：CONTINUE_DEBATE（1–3 组独立焦点 focus_topics 点穴追辩：学术区 <=2 轮、算力区 <=1 轮）| ADVANCE_TO_PORTFOLIO（学术区专属：锁存学术纪要切入算力区，禁跳过算力区直收）| CONVERGE_TO_COMMUNIQUE（算力区专属：收敛进入 ADJUDICATING 签发公报）。",
+            "description": "历史兼容主持调度决策枚举（现役双场海报会由代码状态机直接调度）。",
         },
-        "target_node_ids": {"description": "单焦点兼容字段：点名追问的 1–3 名参会节点 ID（多焦点请优先传 focus_topics）。"},
-        "focus_md": {"description": "单焦点兼容字段：具体关键科学/算力争议质询（多焦点请优先传 focus_topics）。"},
-        "minutes_md": {"description": "ADVANCE_TO_PORTFOLIO 或 CONVERGE_TO_COMMUNIQUE 时必填（>=30 字）：本大区共识/分歧与盲区纪要。"},
+        "target_node_ids": {"description": "兼容字段：目标节点 ID 列表。"},
+        "focus_md": {"description": "兼容字段：争议焦点说明。"},
+        "minutes_md": {"description": "兼容字段：阶段共识与分歧纪要。"},
     },
     "publish_external_literature_card": {
         "outcome": {"enum": sorted(ALLOWED_SURVEY_OUTCOMES)},
@@ -345,7 +345,7 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         "node_takeaways": {"description": "按参会 node_id 映射的关键学术反馈。"},
         "actions": {
             "description": (
-                "《研讨会公报》第三段 11 类正交组合治理动作数组（每项用 type 指定动作类型）："
+                "《研讨会公报》组合治理动作数组（每项用 type 指定动作类型）："
                 "SET_TREE_SLOTS(family_id, slot_quota) | "
                 "PRUNE_BRANCH_TIP(node_id, reason, cancel_gap_ids?) | "
                 "ARCHIVE_FAMILY(family_id, reason, salvage_audit?, salvage_node_ids?) | "
@@ -497,7 +497,7 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     },
     "get_triage_manuscript_and_peers": {
         "paper_offset": {"minimum": 0, "description": "正文分页字符偏移（默认 0；长稿翻页时传 next_paper_offset）。"},
-        "paper_limit": {"minimum": 1000, "maximum": 16000, "description": "单页最多返回正文字符数（硬上限 16000，确保单次回执 <28KB 防 Spill）。"},
+        "paper_limit": {"minimum": 1000, "maximum": 16000, "description": "单页最多返回正文字符数（上限 16000，确保单次回执可控）。"},
     },
     "submit_stage1_triage_decision": {
         "triage_verdict": {
@@ -608,7 +608,7 @@ _TOOL_PROP_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
 
 
 def enrich_tool_definitions(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """为全量 43 个窄工具 JSON Schema 统一注入中文说明、权威枚举与内嵌对象结构。"""
+    """为全量窄工具 JSON Schema 统一注入中文说明、权威枚举与内嵌对象结构。"""
     enriched: list[dict[str, Any]] = []
     for tool in tools:
         t = deepcopy(tool)

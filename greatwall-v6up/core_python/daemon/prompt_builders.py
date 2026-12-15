@@ -133,12 +133,12 @@ def format_waterline_banner(
     reflect_pct: float = 0.37,
     holiday_pct: float = 0.62,
 ) -> str:
-    """粗粒度研究节律相位提示：绝不提前催促阶段收口或交班，由宿主在抵达各节律线时自动平滑切入。"""
+    """轻量阶段说明：绝不提前催促收口或交班，也绝不贴大字报横幅。"""
     if reflected_done and not holiday_due and latest_pressure_pct >= holiday_pct:
-        return "【研究节律：中后段深化推进期（已完成 62% 夜科学，请继续扎实推进核心验证、代码迭代或论文打磨）】\n"
+        return "（当前阶段：夜科学休假已完成，后半段可继续推进核心研究与验证。）\n"
     if reflected_done:
-        return "【研究节律：全馆解锁深化攻坚期（请继续推进核心推导、实验验证或代码与论文迭代）】\n"
-    return "【研究节律：独立深潜期（请专注展开独立推导、实验与验证）】\n"
+        return "（当前阶段：全院图书馆已解锁，可继续推进研究与验证。）\n"
+    return "（当前阶段：独立深潜期，可继续推进推导、实验与验证。）\n"
 
 
 def _resolve_question_goal_full_md(qid: str, node: dict[str, Any], snap: dict[str, Any] | None) -> str:
@@ -238,53 +238,50 @@ def build_explorer_opening_prompt(
     if is_revise_slot:
         if rev_mode == "SALVAGE":
             revision_hint = (
-                "### 独立退修任务（SALVAGE 废稿打捞 · 纯叶子短槽）\n"
-                "你是独立退修专员（`SALVAGE` 模式）：原稿主结论已被证伪，但审稿人发现了值得抢救的独立局部引理、反例或方法。"
-                "请通读根目录 `REVISION_TASK.md`，把这部分真正成立的成果从废稿中完整剥离出来，补全独立自洽的证明或实验验证，"
-                "写成一篇边界清晰的独立小论文放在 `papers/<slug>/`（严禁依赖原废稿失效结论）；核验通过后立即汇报闭环清单并结束回合。"
-                "若复验发现该局部结论同样站不住脚，坦诚写明原因后直接停手。"
+                "### 独立退修任务（SALVAGE 打捞）\n"
+                "当前为独立打捞短槽：原稿主命题已被证伪，但审稿人指出了可独立成立的局部引理、反例或方法。"
+                "请先通读根目录 `REVISION_TASK.md`，将这部分成果从原稿中彻底剥离、补齐独立证明或验证，"
+                "整理为边界清晰的新稿件放入 `papers/<slug>/`（不依赖原稿已失效的前提）。核验无误（或确认无法独立成立）后，写出简洁闭环说明并结束回合。"
             )
         else:
             revision_hint = (
-                "### 独立退修任务（FIX 定点修复 · 纯叶子短槽）\n"
-                "你是独立退修专员（`FIX` 模式），而非主线开放探索者。请立刻通读根目录 `REVISION_TASK.md`，"
-                "只围绕 Stage 2 红队锁定的 1–3 条核心硬伤补齐证明、对照或仪器观测，并同步更新 `papers/<slug>/paper.md`"
-                "（保留原有样本量、置信区间与成立边界，勿借退修另起炉灶或扩写无关新定理）。"
-                "全部核验无误（或实证确认某条在当前框架下确不可修通）后，立即汇报逐条闭环清单并自然结束回合，交由伴随重投 Stage 2。"
+                "### 独立退修任务（FIX 定点修复）\n"
+                "当前为独立退修短槽：请先通读根目录 `REVISION_TASK.md`，聚焦 Stage 2 锁定的 1–3 条核心硬伤补齐证明、对照或仪器观测，"
+                "并同步更新 `papers/<slug>/paper.md`（保留原有样本量、置信区间与成立边界，不另起炉灶扩写无关内容）。"
+                "全部闭环（或确认在当前框架下确不可修通）后，写出逐条说明并结束回合。"
             )
     else:
         revision_hint = ""
 
     mode_desc = (
-        f"（独立退修纯叶子短槽 · 模式 {rev_mode}：已解锁全馆、跳过 37%/62% 节点，修完自测通过直接结束回合）"
+        f"（独立退修短槽 · {rev_mode}：全馆已解锁，跳过 37%/62% 环节，修完验证后直接结束回合）"
         if is_revise_slot
-        else "（上下文水位节律：37% 导师研讨解锁全馆 / 62% 自由探索休假 / 85% 交班封存）"
+        else "（节律：37% 导师反思解锁全馆 / 62% 夜科学休假 / 85% 交班封存）"
     )
     parts: list[str] = [
-        "## 当前分配工作区与任务契约",
+        "## 工作区与任务信息",
         f"- node_id: `{nid}` | branch_id: `{bid}` | family_id: `{fid}` | question_id: `{qid}` (口径 v{spec_rev})",
         f"- branch_kind: `{bkind}` | effective_context_window: `{eff_window}` tokens{mode_desc}",
-        f"- worktree_abs_path: `{wt_str}`（除官方只读 `inputs/` 外，工作台与预拉取的参考目录均可自由读写，并已初始化本地轻 Git 方便你用 `git status / git diff` 自查修改）",
-        "- 越界退回守则：若人类在聊天窗提出改题/停他枝/结题等全局诉求，立即调用 `handback_to_chief` 原样退回总控，绝不越权执行。",
+        f"- worktree_abs_path: `{wt_str}`（除只读 `inputs/` 外均可自由读写，已初始化本地轻量 Git）",
     ]
     if not is_revise_slot:
         parts.append(
-            "### 0% 开局两步（建议先完成）\n"
-            f'1. `get_library_overview(question_id="{qid}")`：一次取回本子题完整目标、活跃仪器名录与可查外部文献 [R###]（前 37% 上下文先保持独立思考，不直接读院内其他学派结论）。\n'
-            '2. `pull_lineage(mode="tree")`：查看本学派演化树图、研究方向定位与历史微仓库；需要精读某代用 `mode="readme"`，随时可用 `mode="checkout"` 把历史代码完整拷贝到本地 `.greatwall_donors/<nid>/` 自由修改运行。'
+            "### 起步入口\n"
+            f'- `get_library_overview(question_id="{qid}")`：查看子题目标、活跃仪器与外部文献 `[R###]`。\n'
+            '- `pull_lineage(mode="tree")`：查看本学派演化树与历史节点，按需用 `readme` 精读或 `checkout` 拷入 `.greatwall_donors/<nid>/`。'
         )
     if goal_md:
-        parts.append(f"### 子题目标与完成判据（全卷原文）\n{goal_md}")
+        parts.append(f"### 子题目标与完成判据\n{goal_md}")
     if instruments_md:
-        parts.append(f"### 本子题活跃科研仪器（调跑前先查 INST 手册）\n{instruments_md}")
+        parts.append(f"### 活跃科研仪器\n{instruments_md}")
     if pre_cloned:
         mounts_md = "\n".join(f"- `{d}`" for d in pre_cloned)
-        parts.append(f"### 伴随已预备的本地可写参考目录（可自由改动运行，不影响上游原件）\n{mounts_md}")
+        parts.append(f"### 已预备的本地可写参考目录\n{mounts_md}")
     if bkind == "HUMAN_SEEDED":
-        parts.append("### 人类研究蓝图\n请先完整读取 `inputs/human_seed_blueprint.md`，再按当前任务验证其中的推导。")
+        parts.append("### 人类研究蓝图\n请先完整阅读 `inputs/human_seed_blueprint.md`。")
     if guidance:
         parts.append(
-            f"### 导师开局医嘱（{len(guidance)} 字 / 上限 {b['spawn_guidance']} 字；用于校准方向，不是强制路线）\n{guidance}"
+            f"### 伴随导师开局笔记（用于参考与校准，探索方式由你自主决定）\n{guidance}"
         )
     if revision_hint:
         parts.append(revision_hint)
@@ -292,40 +289,30 @@ def build_explorer_opening_prompt(
     if is_resuming_progress:
         if is_revise_slot:
             lead = (
-                f'本退修短槽（node_id="{nid}"，模式 {rev_mode}，子题 {qid} 口径 v{spec_rev}）已从中断处恢复原有上下文与工作台：'
-                "请直接承接中断前进度继续完成 `REVISION_TASK.md` 中未闭环的修订与验证，核验无误后输出逐条闭环清单并结束回合。"
+                f'退修短槽（node_id="{nid}"，模式 {rev_mode}，子题 {qid} 口径 v{spec_rev}）已从中断处恢复，原有上下文与工作区均完好。'
+                "请接着完成 `REVISION_TASK.md` 中未闭环的修订与核验，完成后汇报逐条说明并结束回合。"
             )
         else:
             lead = (
-                f'本节点（node_id="{nid}"，子题 {qid} 口径 v{spec_rev}）已从中断处恢复原有上下文与工作台（历史记录、文件与权限均保留）：'
-                "请直接承接中断前的研究、评测或稿件收口继续推进。"
+                f'本节点（node_id="{nid}"，子题 {qid} 口径 v{spec_rev}）已从中断处恢复，上下文、文件与权限均完好。'
+                "请直接接着之前的进度继续研究。"
             )
     elif is_revise_slot:
-        if rev_mode == "SALVAGE":
-            lead = (
-                f'本节点（node_id="{nid}"，子题 {qid} 口径 v{spec_rev}）为废稿打捞短槽（SALVAGE）：'
-                "请立即通读根目录 `REVISION_TASK.md`，将审稿人指出的独立局部引理/反例/方法从原稿剥离并补足独立证明与验证，"
-                "整理为边界自洽的独立小论文放入 `papers/<slug>/`（绝不依赖原废稿失效结论）；核验通过（或确认无法独立成立）后立即汇报清单并结束回合。"
-            )
-        else:
-            lead = (
-                f'本节点（node_id="{nid}"，子题 {qid} 口径 v{spec_rev}）为定点退修短槽（FIX）：'
-                "请立即通读根目录 `REVISION_TASK.md`，只围绕 Stage 2 锁定的 1–3 条核心硬伤补齐证明/对照/复跑验真并更新 `papers/<slug>/`"
-                "（勿另起炉灶或扩写无关新定理）；全部闭环或实证确认无解后，立即汇报逐条修改闭环清单并自然结束回合。"
-            )
+        lead = (
+            f'请处理子题 {qid}（node_id="{nid}"，口径 v{spec_rev}）的 {rev_mode} 退修任务：'
+            "先读根目录 `REVISION_TASK.md`，完成对应修订与验证（或给出确不可成立的实证依据）后，输出逐条闭环说明并结束回合。"
+        )
     elif bkind == "SYNTHESIS":
         lead = (
-            f'请面向子题 {qid}（node_id="{nid}"，口径 v{spec_rev} · 跨树合体分支 SYNTHESIS）开展探索：'
-            f'先调 `get_library_overview(question_id="{qid}")` 与 `pull_lineage(mode="tree")` 摸清双亲路线与任务边界；'
-            "本地预拉取或 `checkout` 的代码目录均可自由修改运行；前 37% 上下文期间你可直接查阅本分支及双亲学派历史仓库与双亲已发表 L3，"
-            "请聚焦验证真正超越任一单边母树的新耦合机制，到 37% 水位与导师讨论后解锁全馆资料。"
+            f'现在开始子题 {qid}（node_id="{nid}"，口径 v{spec_rev}，跨学派合体分支 SYNTHESIS）的研究。'
+            f'可先调 `get_library_overview(question_id="{qid}")` 与 `pull_lineage(mode="tree")` 了解双亲路线与题面；'
+            "前 37% 可对称查阅本分支与双亲学派历史仓库及双亲已发表 L3，37% 导师讨论后解锁全馆。"
         )
     else:
         lead = (
-            f'请面向子题 {qid}（node_id="{nid}"，口径 v{spec_rev}）开展探索：'
-            f'先调 `get_library_overview(question_id="{qid}")` 与 `pull_lineage(mode="tree")` 摸清题目目标与本学派既有积累；'
-            "本地预拉取或 `checkout` 的历史仓库均可自由读写，并随时可用 `git status / git diff` 核对改动；"
-            "前 37% 上下文依托本学派谱系、`inputs/` 与外部文献 [R###] 独立攻坚，到 37% 与科研导师交流后解锁全馆其他学派的 L2/L3 与专题综述。"
+            f'现在开始子题 {qid}（node_id="{nid}"，口径 v{spec_rev}）的研究。'
+            f'可先调 `get_library_overview(question_id="{qid}")` 与 `pull_lineage(mode="tree")` 了解题面与本学派既有积累；'
+            "前 37% 依托本学派谱系、`inputs/` 与外部文献 `[R###]` 独立探索，37% 与伴随导师交流后解锁全馆其他学派资料。"
         )
 
     return "\n\n".join(parts) + "\n\n---\n\n" + lead + (initial_advisor_notes or "")
@@ -350,12 +337,8 @@ def build_companion_pre_spawn_prompt(node: dict[str, Any], *, budgets: dict[str,
     )
     return "\n\n".join(
         [
-            f'阶段 PRE_SPAWN（node_id="{nid}" | branch_id="{bid}" | question_id="{qid}" | branch_kind="{bkind}"）',
-            tpl or "### 阶段任务书：开局准备（PRE_SPAWN）",
-            "---",
-            f'请先调用 `get_companion_context(branch_id="{bid}", node_id="{nid}", mode="PRE_SPAWN")` 查阅本树演化树图、父代微仓库、待融合供体、兄弟在途占坑、审稿反馈与委任状；'
-            f'按需使用 `pull_lineage(node_id="{nid}", mode="checkout", target_node_id="...")` 为探索者准备本地可写参考副本（无需硬塞则刻意留白）；'
-            f'最后调用 `save_spawn_guidance(branch_id="{bid}", node_id="{nid}", focus_guidance_md="...", active_claim_md="...")` 提交不超过 {b["spawn_guidance"]} 字的清晰科研医嘱与占坑声明。',
+            f'当前阶段：PRE_SPAWN | node_id="{nid}" | branch_id="{bid}" | question_id="{qid}" | branch_kind="{bkind}"',
+            tpl or "### 开局定调（PRE_SPAWN）",
         ]
     )
 
@@ -369,7 +352,7 @@ def build_companion_handoff_prompt(
     interrupt_reason: str = "",
     extra_instruction: str = "",
 ) -> str:
-    """1:1 还原 `pair_lifecycle.js:154-222` 按 `MAIN / REVISE / CRASH` 精准分段注入 `companion_handoff.md`。"""
+    """按 `MAIN / REVISE / CRASH` 精准分段注入 `companion_handoff.md`，去除末尾重复叮嘱。"""
     nid = str(node.get("node_id") or "")
     bid = str(node.get("branch_id") or "")
     fid = str(node.get("family_id") or "")
@@ -400,56 +383,46 @@ def build_companion_handoff_prompt(
 
     if is_crash:
         parts = [
-            f'阶段 CRASH_RECOVERY（node_id="{nid}" | branch_id="{bid}" | 中断原因：{interrupt_reason or "unknown"}）',
-            section_md or "### 阶段任务书：异常中断抢救（CRASH_RECOVERY）",
+            f'当前阶段：CRASH_RECOVERY | node_id="{nid}" | branch_id="{bid}" | 中断原因：{interrupt_reason or "unknown"}',
+            section_md or "### 异常中断抢救（CRASH_RECOVERY）",
             "---",
             "### 中断前行为时间线摘要",
-            latest_blackbox or "（无额外轨迹，请直接以工作台工件与 `.greatwall_trace/INDEX.md` 及客观观测为准）",
-            f'请调用 `get_companion_context(branch_id="{bid}", node_id="{nid}", mode="CRASH_RECOVERY")` 核查 `worktree_inventory` 与正式观测：'
-            "只要存在有价值的推导、实验数据或代码产物即设 `is_empty_crash=false` 抢救封存；确无有效成果才设 `is_empty_crash=true`，最后调 `submit_node_handoff` 落库。",
+            latest_blackbox or "（无额外轨迹，请直接依据工作区工件、`.greatwall_trace/INDEX.md` 与正式观测核对）",
         ]
     elif is_revise:
         tail_rule = (
-            "- **本单为 `SALVAGE` 废稿打捞**：若已抽取出独立成立、自测通过的小论文，将其填入 `manuscript_submissions` 且**留空 `revises_review_id`**"
-            "（内核会自动关联 `salvaged_from_review_id`、新开独立稿件谱系并重走 Stage 1）；若经验证确无可抢救的独立价值，留空 `manuscript_submissions` 并在 `readme_md` 写明原因（原稿已入 L2，绝不重复写库）。"
+            f'（本次为 `SALVAGE` 打捞：若已整理出独立成立的新小论文，填入 `manuscript_submissions` 且留空 `revises_review_id`；若确无可捞价值则留空并说明原因。）'
             if rev_mode == "SALVAGE"
-            else f'- **本单为 `FIX` 定点退修**：若 Stage 2 硬伤已逐条修完并复跑自测通过，在 `manuscript_submissions` 中填入匹配的 **`revises_review_id="{target_rid or "<target_review_id>"}"`** 重投（系统将跳过 Stage 1 直通 Stage 2 红队复验）；若实证确认硬伤在当前框架下确不可修通，留空 `manuscript_submissions` 并在 `readme_md` 坦诚写明原因。'
+            else f'（本次为 `FIX` 定点退修：若硬伤已闭环，在 `manuscript_submissions` 中填入 `revises_review_id="{target_rid or "<target_review_id>"}"` 直通 Stage 2 复验；若确认确不可修通则留空并在 `readme_md` 如实说明。）'
         )
         parts = [
-            f'阶段 HANDOFF_SEAL【独立退修叶子收尾 · 模式 {rev_mode}】（node_id="{nid}" | branch_id="{bid}"'
+            f'当前阶段：HANDOFF_SEAL（退修叶子 · {rev_mode}） | node_id="{nid}" | branch_id="{bid}"'
             + (f' | target_review_id="{target_rid}"' if target_rid else "")
-            + (f" | 原因：{interrupt_reason[:72]}" if interrupt_reason else "")
-            + "）",
-            section_md or "### 阶段任务书：退修叶子交班（HANDOFF_SEAL · REVISE）",
+            + (f" | 原因：{interrupt_reason[:72]}" if interrupt_reason else ""),
+            section_md or "### 退修叶子收尾（HANDOFF_SEAL · REVISE）",
             "---",
-            "### 退修专员交班摘要",
-            eff_summary or "（请直接对照工作台根目录 `REVISION_TASK.md` 与修改后的 `papers/<slug>/` 核对）",
-            f'请先调用 `get_companion_context(branch_id="{bid}", node_id="{nid}", mode="HANDOFF_SEAL")` 核对 `worktree_inventory` 与 `REVISION_TASK.md`，随后调用 `submit_node_handoff` 极简收尾：',
+            "### 退修专员交接说明",
+            eff_summary or "（请直接对照根目录 `REVISION_TASK.md` 与修订后的 `papers/<slug>/` 核对）",
             tail_rule,
-            "- 退修节点是纯叶子：禁止派生主线前沿工单，也不要改动树状态。",
         ]
     else:
         parts = [
-            f'阶段 HANDOFF_SEAL（node_id="{nid}" | branch_id="{bid}"'
-            + (f" | 原因：{interrupt_reason[:72]}" if interrupt_reason else "")
-            + "）",
-            section_md or "### 阶段任务书：主线清醒交班（HANDOFF_SEAL · MAIN）",
+            f'当前阶段：HANDOFF_SEAL | node_id="{nid}" | branch_id="{bid}"'
+            + (f" | 原因：{interrupt_reason[:72]}" if interrupt_reason else ""),
+            section_md or "### 主线清醒交班（HANDOFF_SEAL · MAIN）",
             "---",
-            "### 探索者亲笔科研遗嘱",
-            eff_summary or "（请直接依据工作台文件与正式观测记录核对）",
-            "### 探索者退场前行为时间线摘要",
+            "### 探索者离场交接记录",
+            eff_summary or "（请直接依据工作区文件与正式观测记录核对）",
+            "### 退场前行为时间线摘要",
             latest_blackbox or "（详见工作区 `.greatwall_trace/INDEX.md`）",
-            f'请先调用 `get_companion_context(branch_id="{bid}", node_id="{nid}", mode="HANDOFF_SEAL")`，'
-            '先看回执里带父子 `[NEW/MODIFIED/UNCHANGED]` 增量标注与本地 `git_status_short` 的 `worktree_inventory`（勿对根目录盲调 `glob("**/*")`），'
-            "按上述任务书筛好 `curated_packages`、写清 `about_md / topics / readme_md`、按宁缺毋滥原则提交 0–2 条高质量 `proposed_frontier_leads` 与按需送审 `manuscript_submissions`，最后调用 `submit_node_handoff` 原子封存落库。",
         ]
     if extra_instruction:
-        parts.append(f"### 额外说明\n{extra_instruction}")
+        parts.append(f"### 补充说明\n{extra_instruction}")
     return "\n\n".join(parts)
 
 
 def build_reflect37_ask_prompt(node: dict[str, Any], *, index_markdown: str = "", latest_blackbox: str = "") -> str:
-    """1:1 还原 `reflect_dialogue.js:53-99`：完整 `companion_reflect_37.md` + 完整 `INDEX.md`（零 `[:2800]` 截断）。"""
+    """37% 伴随导师第 1 轮发问消息：完整注入 `companion_reflect_37.md` 与完整 `INDEX.md`。"""
     nid = str(node.get("node_id") or "")
     bid = str(node.get("branch_id") or "")
     fid = str(node.get("family_id") or "")
@@ -461,27 +434,24 @@ def build_reflect37_ask_prompt(node: dict[str, Any], *, index_markdown: str = ""
     if index_markdown.strip():
         trace_section = "\n\n".join(
             [
-                "### 探索者 0%–37% 研究轨迹目录（`.greatwall_trace/INDEX.md`）",
-                '探索者此刻已暂停在只读态，完整无损对话与动作轨迹已导出至当前工作台 `.greatwall_trace/trace.md`（切勿一次性全量读入）。请先浏览下方目录摸清整体脉络，再按行号精准精读最关键的推导、反常输出与末段进展：',
+                "### 探索者前段研究轨迹目录（`.greatwall_trace/INDEX.md`）",
+                "完整对话与动作轨迹已导出至 `.greatwall_trace/trace.md`，可先扫下方目录再按行号定点抽读关键拐点：",
                 index_markdown.strip(),
             ]
         )
     else:
         trace_section = "\n\n".join(
             [
-                "### 探索者 0%–37% 轨迹摘要（兜底）",
-                latest_blackbox or "（暂无轨迹，请直接结合 `get_companion_context` 返回的观测与 `worktree_inventory` 诊断）",
+                "### 探索者前段轨迹摘要（兜底）",
+                latest_blackbox or "（暂无轨迹，请结合 `get_companion_context` 返回的观测与 `worktree_inventory` 核查）",
             ]
         )
     return "\n\n".join(
         [
-            f'阶段 REFLECT_37 · 第 1 轮研讨发问（node_id="{nid}" | branch_id="{bid}" | question_id="{qid}"）',
-            tpl or "### 阶段任务书：37% 科研同行研讨",
+            f'当前阶段：REFLECT_37 · 第 1 轮发问（暂未挂载解锁工具） | node_id="{nid}" | branch_id="{bid}" | question_id="{qid}"',
+            tpl or "### 37% 同行导师反思",
             "---",
             trace_section,
-            "---",
-            f'请先调用 `get_companion_context(branch_id="{bid}", node_id="{nid}", mode="REFLECT_37")` 获取最高题面目标、本树立树方向、工作台增量清单 `worktree_inventory` 与 2 维博导反思视角，并按需抽读 `.greatwall_trace/trace.md` 关键段落与 1–2 个核心文件。',
-            "本轮为第 1 轮发问（暂未挂载解锁工具）：请以经验丰富、严谨而友善的资深科研导师口吻，直接面向探索者提出 **1–2 个切中隐含假设、核心瓶颈或机制验证要害的启发式问题**（单轮倡导 <=1,500 字，只启发追问不直接下结论），等待探索者本人回答。",
         ]
     )
 
@@ -489,13 +459,12 @@ def build_reflect37_ask_prompt(node: dict[str, Any], *, index_markdown: str = ""
 def build_reflect37_explorer_prompt(round_idx: int, question: str) -> str:
     if round_idx == 1:
         return (
-            f"【37% 科研同行研讨（第 {round_idx} 轮）· 只读纯文本对话】你的科研导师刚审阅了你前 37% 的工作并提出以下启发问题"
-            "（当前临时锁定只读态，请勿改码或调终端，直接坦诚作答、讲清你的隐含假设、判断依据与不确定处，倡导 <=1,500 字；讨论结束后将自动解锁全馆资料）："
+            "工作区已暂时切为只读，你的伴随导师刚看完你前段的工作，想就下面几个问题和你聊聊"
+            "（直接用文字坦诚交流即可，讨论结束后会自动解锁全院图书馆）："
             f"\n\n{question}"
         )
     return (
-        f"【37% 科研同行研讨（第 {round_idx} 轮追问）· 只读纯文本对话】导师结合你上一轮的回答继续追问"
-        "（当前保持只读纯文本讨论，请继续坦诚深入回应，倡导 <=1,500 字）："
+        f"伴随导师结合你上一轮的回答继续追问（第 {round_idx} 轮，工作区仍为只读，直接文字回应即可）："
         f"\n\n{question}"
     )
 
@@ -519,17 +488,17 @@ def build_reflect37_follow_or_unlock_prompt(
     if is_final:
         return "\n\n".join(
             [
-                f"阶段 REFLECT_37 · 最终收口解锁（已达第 {round_idx}/{max_rounds} 轮对话）：",
+                f"当前进度：REFLECT_37 第 {round_idx}/{max_rounds} 轮（本轮收口解锁）",
                 history_md,
-                f'请立即基于以上完整问答与本节点固定抽中的 2 个反思视角，调用 `record_reflection_and_unlock_pull(node_id="{node_id}", turns=[...], verdict_3state="PIVOT_CONSTRUCTIVE_BET|SUFFICIENT_EVIDENCE|MINIMAL_EXPERIMENT_NEXT|NEED_CONTROL_GROUP", diagnosis_summary_md="...")` 落库并解锁全馆查阅权限（抽中的 2 个反思维度由系统自动固化登记，无需自选）！',
+                f'讨论已到最终轮，请基于以上问答调用 `record_reflection_and_unlock_pull(node_id="{node_id}", ...)` 记录诊断纪要并解锁全院图书馆。',
             ]
         )
     return "\n\n".join(
         [
-            f"阶段 REFLECT_37 · 审阅第 {round_idx} 轮回答（当前进度 {round_idx}/{max_rounds} 轮）：",
+            f"当前进度：REFLECT_37 第 {round_idx}/{max_rounds} 轮回答",
             history_md,
-            f'- **若本轮问答已触及本质并达成清晰认知（常见为 1–2 轮）**：请直接调用 `record_reflection_and_unlock_pull(node_id="{node_id}", turns=[...], verdict_3state="...", diagnosis_summary_md="...")` 落库解锁全馆（本节点固定抽中的 2 个反思维度由系统自动绑定）；',
-            f"- **若探索者的回答中暴露出关键盲区、仍需继续深挖 1 轮（最多至第 {max_rounds} 轮）**：暂不调用解锁工具，直接输出你的下一轮聚焦追问纯文本（倡导 <=1,500 字），宿主会自动转发给探索者继续对话。",
+            f'- 如果核心盲区已谈透，直接调用 `record_reflection_and_unlock_pull(node_id="{node_id}", ...)` 落库并解锁全院图书馆。\n'
+            f"- 如果仍需顺着他的回答再追问 1 轮（最多至第 {max_rounds} 轮），暂不调用解锁工具，直接输出你的下一轮纯文本提问即可。",
         ]
     )
 
@@ -543,92 +512,74 @@ def build_post_reflect_prompt(
     advisor_notes: str = "",
 ) -> str:
     if unlocked:
-        diag_line = f"- 导师研讨纪要：{diagnosis_summary_md.strip()}\n" if diagnosis_summary_md.strip() else ""
+        diag_line = f"\n刚才讨论的备忘：{diagnosis_summary_md.strip()}\n" if diagnosis_summary_md.strip() else "\n"
         body = (
-            f"{waterline_banner}科研导师已完成 37% 同行研讨，并为你解锁全馆其他学派的 L2/L3 论文与专题综述！\n"
+            f"{waterline_banner}写权限已恢复，全院公共图书馆现已向你开放"
+            f'（可调用 `get_library_overview(question_id="{question_id}")` 浏览其他学派已审结论、反例与专题综述，按需调 `get_library_entry` 拷入本地）。'
             f"{diag_line}"
-            f'请调 `get_library_overview(question_id="{question_id}")` 浏览全馆目录，再按编号调 `get_library_entry` 把需要的条目拷贝到本地可写目录 `.greatwall_library/<ID>/` 直接阅读或做对照实验；'
-            '也可用 `pull_lineage(mode="tree"|"readme"|"checkout")` 核对本学派已有进展。\n'
-            "借他山之石、守自己主线：善用他派已证引理和反例边界来校准判断，但不盲目放弃本学派的独特路线。"
+            "你可以自由决定先看哪些资料，或直接回到你的研究上。"
         )
     else:
-        body = f"{waterline_banner}37% 研讨暂未完成服务端全馆解锁，请先基于当前工作区与外部文献继续推进实质研究。"
+        body = f"{waterline_banner}写权限已恢复（全院图书馆暂未完成解锁），请继续基于当前工作区与外部文献推进研究。"
     return body + (advisor_notes or "")
 
 
 def build_holiday62_turn1_prompt(*, pct_label: str, card_prompt: str) -> str:
-    """1:1 还原 `context_holiday.js:24-35` 夜科学第一拍脱锚心理学提示词。"""
-    return "\n".join(
+    """62% 夜科学第一拍：自然放空与容忍模糊（无工具纯思考回合）。"""
+    return "\n\n".join(
         [
-            f"【{pct_label} 夜科学绿洲 · 第一拍：彻底放空与脱锚漫游（无工具纯思考回合）】",
-            "你现在进入了一段与日常实验彻底隔开的“夜科学绿洲”。本阶段暂停写码、终端、评测，也暂不提交任何表单或工具——此刻没有任何分数压力、没有严谨性审查，也没有收官催促。所有半成品念头和听起来荒诞的猜想在这里都绝对安全。",
-            "",
-            "请先做一个刻意的“脱锚动作”：**暂时忘掉工作台里的脚本文件名、变量名、参数常数以及最近那几张误差表格**。把你眼前卡住的科研困境剥离到最干净的抽象骨架，像给一位外行朋友讲故事或做跨学科类比那样重新看待它。",
-            "",
-            "### 本次夜科学启发卡",
-            card_prompt or "（尝试将当前困境映射到另一个毫不相干的物理/生物/经济学机制中，寻找结构同构。）",
-            "",
-            "### 第一拍漫游指引（只发散，不评判）",
-            "顺着上面的启发卡，用“是的，而且……”（Yes, and...）的即兴心态，自由放出 **2–3 个互相不同、甚至听起来有些大胆荒诞的新设想、隐喻或异学科机制移植**。本回合请刻意悬置你平时挑刺挑错的“日科学批判大脑”，别急着证明它们行不行、也别急着把它们拉回当前正在修的代码——先让念头自由长出来。",
+            f"现在进入两回合的夜科学休假（当前进度约 {pct_label}）。这一回合工作区为只读，也没有工具需要调用——你可以暂时把眼前的脚本名、报错和指标放到一边，容忍一点模糊和半成品念头，自由漫游一会儿。",
+            "今天的启发引子：\n"
+            + (card_prompt or "试着把当前困境映射到另一个毫不相干的学科里，看看它对应着什么结构。"),
+            "顺着这个引子随便想想：先悬置平时的挑错审查，不用急着判断行不行，也不必非得拉回刚才正在改的代码，看看能不能长出两三个平时在正常工作节奏里会随手过滤掉的大胆设想、跨界类比或反常解释。",
         ]
     )
 
 
 def build_holiday62_turn2_prompt() -> str:
-    """1:1 还原 `context_holiday.js:36-42` 夜科学第二拍单机制翻译与赌注结晶提示词。"""
-    return "\n".join(
+    """62% 夜科学第二拍：挑出单一干净构想落盘（已开放 submit_holiday_bet）。"""
+    return "\n\n".join(
         [
-            "【夜科学绿洲 · 第二拍：机制翻译与赌注结晶（已解锁 `submit_holiday_bet`）】",
-            "现在请回头欣赏你在第一拍放出来的那几个野想法，像把梦境翻译成实验草图一样，完成一次干净的“夜科学 → 日科学”翻译：",
-            "1. 从中挑出 **1 个最违背当前群体默认前提、也最让你自己觉得“如果成立就太有意思了”的核心设想**（宁可只移植一个干净锋利的底层机制，绝不把五六个技巧硬拼成缝合怪）；",
-            "2. 调用 `submit_holiday_bet(anomaly_or_analogy_md, testable_hypothesis_md, falsification_experiment_md)`，清晰写下它的跨界类比或反常源头、精确的可检验科学猜想，以及一个廉价透明的最小检验思路；",
-            "3. **请彻底放松心态**：这个夜科学赌注完全可以是留给下一代或跨学派研讨会的独立火种（不一定非要塞进本代收尾），哪怕未来被证伪也是高价值的探索资产。**收到 `submit_holiday_bet` 成功回执后请立即简短收束并结束本回合**（切勿在当前只读回合尝试写码或调终端），本回合结束瞬间系统即自动恢复全部工作区写权限与终端并开启正式复工回合。",
+            "这是休假的第二回合，`submit_holiday_bet` 现已开放。",
+            "回头看看刚才冒出来的念头，挑出一个你最觉得“如果真是这样就太有意思了”的想法——尽量保持它单一、干净、锋利，不要把五六个技巧硬拼成大杂烩——通过 `submit_holiday_bet` 记下它的灵感源头、可检验猜想与一个廉价的检验思路（它完全可以是留给后来者或跨学派交流的独立火种，不必塞进本代收尾）。",
+            "收到提交成功回执后直接结束本回合即可，系统会自动恢复全部工作区权限。",
         ]
     )
 
 
 def build_post_holiday_continue_prompt(waterline_banner: str) -> str:
     return (
-        f"{waterline_banner}已结束 62% 自由探索休假并恢复写码与评测权限。动手落地前，"
-        "若本代尚未对照全馆最新专题综述 `[SURVEY-###]` 或其他学派 `CORE L3 / [L2]` 核对关键前提与已证禁区，"
-        "建议顺手调一次 `get_library_overview` 对拍；随后稳步推进后半段核心验证与收口。"
+        f"{waterline_banner}休假结束，工作区写权限与终端已恢复。"
+        "若之前还没对照全馆最新专题综述或他派结论核对关键边界，可顺手调用 `get_library_overview` 看一眼；随后按你的节奏继续推进研究。"
     )
 
 
 def build_handoff85_turn1_reflect_prompt() -> str:
-    """1:1 还原 `pair_lifecycle.js:682-690`：85% 终局第一拍只读停笔自省。"""
+    """85% 离场第一拍：只读静心回望。"""
     return "\n\n".join(
         [
-            "【85% 终局第一拍 · 停笔自省（只读纯思考，本拍暂不写正式遗嘱）】",
-            "你的工作台现已切入只读态，这一代的写码与实验到此为止。请先彻底放下最后几步的代码细节、报错和表格，给自己一个安静的停顿，从高处回望你这一代的整个研究历程：",
-            "1. 抛开表面进度与分数涨跌，这一代你真正看穿了这个课题哪一块以前不知道的底牌？你脑中那幅尚未完全写进论文、却最宝贵的“工作直觉（Working Intuition）”长什么样？",
-            "2. 诚实地照一次镜子：这一代里，哪一段忙碌其实是躲在安全区或路灯下打转？如果给你一次重来的机会，你会果断砍掉哪块投入，转而去赌哪一个更大胆的方向？",
-            "3. 还有哪些中途冒出来的野念头、未竟的独立子问题（Open 问题种子）、62% 夜科学的余烬，或者只是差一口气没打通的旧路线，如果今天你不亲手说出来，就会彻底随你消失？",
-            "4. 请完成身份切换——从下一拍起，你不再是执行者，而是下一代素未谋面研究者的导师。想想你想把怎样的眼界、火种和研究胆识交到他手里。",
-            "请坦诚、自由地写出你对这一代科研生涯的复盘思考（无需套用任何固定表格）。",
+            "本会话已接近容量上限，工作区已切为只读，这一代的编码与实验到此告一段落。",
+            "在正式写下交接记录之前，先给自己一个安静的回合自由回望：抛开最后几步的琐碎细节，这一代你真正弄明白的底层规律或工作直觉是什么？哪些忙碌事后看来其实是在原地打转？还有哪些半途搁置的线索、尚未验证的念头或令人困惑的反常，如果不亲手说出来就会随着会话关闭而彻底消失？",
         ]
     )
 
 
 def build_handoff85_turn2_will_prompt() -> str:
-    """1:1 还原 `pair_lifecycle.js:691-699`：85% 终局第二拍只读导师落墨《亲笔传灯遗嘱》。"""
+    """85% 离场第二拍：写给素未谋面后来者的正式交接记录。"""
     return "\n\n".join(
         [
-            "【85% 终局第二拍 · 导师落墨：亲笔《传灯遗嘱》（只读收官回合）】",
-            "带着刚才沉淀好的清醒认识，现在请你以**下一代导师**和**本代全部思想资产第一负责人**的身份，为素未谋面的接班人写下正式《传灯遗嘱》（你退场后，伴随导师会直接承接这份遗嘱整理微仓库与交接给下一代）：",
-            "1. **工作直觉与本代真知**：概括本代最扎实的推进、核心文件入口与有效 `[Obs-###]`，并把难以写进冰冷代码里的核心工作直觉、结构图像和最值得深挖的反常线索讲透；",
-            "2. **失败解剖与“复活条件”**：如实记录本代排除、降级或半途搁置的尝试——写清究竟是底层机制真失效还是当前实现/前提太死，并标明在什么新条件或新视角下值得让它死灰复燃；",
-            "3. **给下一代的头号构造性赌注（回答机会成本）**：如果下一代只有一个完整班次，你最建议他**直接构造什么新机制或联合松弛哪些耦合前提**？说清机会成本，把“怎么动手”的自由完整留给后人，不为后代设置“先不改策略只跑归因账本”的保守门槛；",
-            "4. **亲手整理的未竟火种库（Open 种子 + 夜科学余烬 + 跨派线索）**：不要全指望伴随或研讨会代劳——亲自列出 1–3 条本代无暇验证但值得挂进全院 Open 池的独立子问题、夜科学延伸火花，或值得跨学派碰撞的新思路（如果本支路确已挖透或收敛，也请在此坦诚说明）；",
-            "5. **临别品味嘱托**：用 2–4 句老教授赠言，提醒接班人在这条路上最该警惕哪种“看似严谨实则平庸”的诱惑，以及应当守住怎样的科研胆识与品味。",
+            "现在请给素未谋面的下一代研究者写下这一代的正式交接记录（你离场后，伴随导师会据此整理微仓库并交接给后来者）。无需套用固定表格，把你最想让后来者知道的事讲透即可：",
+            "- **本代立住的认识与工作直觉**：核心进展、关键文件入口与有效 `[Obs-###]`，以及冰冷代码本身表达不出来的结构图像与反常线索；\n"
+            "- **失败与搁置方向的真实边界**：哪些尝试被排除或降级了——底层思路确实走不通，还是仅在特定前提或实现下受挫？在什么新条件下值得重新捡起来？\n"
+            "- **下一步最值得押注的方向与未竟火种**：如果后来者只有一个完整班次，你最建议他把精力押在什么方向（把具体怎么做的自由留给他），以及本代无暇顾及、值得留给全院开放问题池或研讨会的独立火花（若本支路确已挖透或收敛，也请如实写明）。",
         ]
     )
 
 
 def build_handoff_empty_retry_prompt() -> str:
     return (
-        "上一拍未收到你的文字遗嘱（当前为纯文本只读收官回合，不会触发写工具）。"
-        "请以导师身份直接输出亲笔《传灯遗嘱》（工作直觉与真知 / 失败解剖与复活条件 / 头号构造性赌注与机会成本 / 未竟火种库 / 临别品味嘱托），写完即封存。"
+        "上一回合未收到文字交接记录（当前为纯文本只读收尾回合）。"
+        "请直接写出留给下一代研究者的交接记录（本代认识与工作直觉、失败边界与复活条件、下一步建议与未竟火种），写完即封存。"
     )
 
 
@@ -641,19 +592,20 @@ def build_handoff_single_beat_prompt(
     rev_mode = "SALVAGE" if str(revision_mode or "FIX").strip().upper() == "SALVAGE" else "FIX"
     if kind == "gentle":
         return (
-            f"【温和退场 · 只读清醒交班】节点被温和退场（{str(reason)[:72]}）回收，但本代成果绝不作废："
-            "请只读列出已完成的客观事实、绑定观测编号、产物路径与一句留给下一代的前沿遗嘱，随后由伴随导师完成 HANDOFF_SEAL 封存。"
+            f"本节点已进入温和退场（原因：{str(reason)[:72]}），工作区现已切为只读，本代已有成果会完整保留。"
+            "请直接用文字总结本代确立的事实、关联观测编号、核心文件路径以及留给下一代的交接建议，随后由伴随导师封存。"
         )
     if kind == "early":
         return (
-            "【人类授权提前交班 · 只读文本回合】已锁定只读态，请亲笔总结本代客观成果、已证实死胡同与留给下一代的《科研遗嘱》，写完即退场封存。"
+            "本节点已获人类授权提前交班，工作区现已切为只读。"
+            "请直接用文字总结本代成果、失败边界以及留给下一代的交接记录，写完即封存。"
         )
     if kind == "revise":
-        target_action = "独立打捞送审" if rev_mode == "SALVAGE" else "重投 Stage 2 盲审"
+        target_action = "独立打捞送审" if rev_mode == "SALVAGE" else "重投 Stage 2 复验"
         return (
-            f"【退修短槽（{rev_mode}）· 只读交班摘要】已锁定只读态（请勿改码或写文件），请简洁明确地向伴随导师汇总："
-            "(1) 已修订或新整理的 `papers/<slug>/` 稿件路径与核心改动；"
-            "(2) 对照 `REVISION_TASK.md` 逐条审稿意见的闭环状态与绑定正式观测编号；"
-            f"(3) 是否已满足{target_action}条件（或确认哪条在当前框架下确不可成立）。写完即交由伴随封存。"
+            f"退修短槽（{rev_mode}）已切入只读收尾，请简洁汇总给伴随导师："
+            "(1) 修订或新写的 `papers/<slug>/` 稿件路径与核心改动；"
+            "(2) 对照 `REVISION_TASK.md` 每条意见的闭环状态与关联观测编号；"
+            f"(3) 是否已满足{target_action}条件（或确认哪条在当前框架下确不可成立）。写完即封存。"
         )
     return build_handoff85_turn2_will_prompt()

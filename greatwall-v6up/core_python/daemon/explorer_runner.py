@@ -196,7 +196,25 @@ class ExplorerLifecycleRunner:
                 self._cp("control_plane/operator_ack_note", {"node_id": node_id, "note": {"id": nid}})
         if not lines:
             return ""
-        return "\n\n【人类导师 / 总控实时指导便签（请立即在当前研究中遵照执行）】\n" + "\n".join(lines) + "\n"
+        return "\n\n### 来自人类研究者的实时便签\n" + "\n".join(lines) + "\n"
+
+    def _observe_turn_limit(self, handle: SessionHandle, res: UnifiedTurnResult) -> bool:
+        """统一向全院 ProviderCooldownManager 登记伴随回合触发的限流或人机验证，避免静默撞墙。"""
+        if res.stop_reason == "validation_required":
+            self._cooldowns.pause_for_human_validation(harness=handle.harness, reason=res.error_message)
+            return True
+        if res.stop_reason == "usage_limit":
+            self._cooldowns.record_usage_limit(
+                harness=handle.harness,
+                model=handle.model,
+                reset_at_iso=res.reset_at_iso,
+                code=res.error_code or "QUOTA_EXHAUSTED",
+                reason=res.error_message,
+            )
+            return True
+        if res.ok:
+            self._cooldowns.record_success(harness=handle.harness, model=handle.model)
+        return False
 
     def _open_companion_session(
         self,
@@ -206,10 +224,18 @@ class ExplorerLifecycleRunner:
         wt: Path,
         seed_key: str,
         phase: str = "NORMAL",
+        force_fresh: bool = False,
     ) -> tuple[HarnessSessionDriver, SessionHandle, str]:
-        """按确定性 ID `gw-comp-<node_id>` 原生 resume 复用伴随会话（跨 PRE_SPAWN / 37% / 85% 守护 KV Cache）。"""
+        """按确定性 ID `gw-comp-<node_id>` 原生 resume 复用伴随会话；若原伴随模型正在限流冷却，自动切换池中健康异构模型防死锁。"""
         comp_sid = f"gw-comp-{node_id}"
-        resume_ref = self._router.get_resumable_ref(comp_sid)
+        resume_ref = None if force_fresh else self._router.get_resumable_ref(comp_sid)
+        if resume_ref is not None:
+            avail, reason = self._cooldowns.is_available(resume_ref.harness, resume_ref.model)
+            if not avail:
+                self._log(
+                    f"[companion:{node_id}] 原伴随模型 {resume_ref.harness}/{resume_ref.model} 冷却中 ({reason})，自动热切健康异构模型"
+                )
+                resume_ref = None
         view = resolve_role_view("lineage_companion", phase=phase)
         try:
             drv, handle, gw_reg = self._router.open_role_session(
@@ -304,7 +330,7 @@ class ExplorerLifecycleRunner:
             if not saved and res.ok:
                 drv.run_turn(
                     handle,
-                    "系统尚未收到 `save_spawn_guidance` 成功回执，请立即调用该工具落盘启程科研医嘱与占坑声明。",
+                    "尚未收到 `save_spawn_guidance` 成功回执，请调用该工具保存开局笔记与占坑声明。",
                     liveness=self._liveness,
                 )
                 sigs2 = self._gw.drain_turn_signals(sid)
@@ -336,38 +362,56 @@ class ExplorerLifecycleRunner:
         interrupt_reason: str = "",
         extra_instruction: str = "",
     ) -> dict[str, Any]:
-        """由伴随导师在 85% 交班、退修收尾或崩溃抢救后完成微仓库 Git Push 封存与按需送审（`submit_node_handoff`）。"""
+        """由伴随导师在 85% 交班、退修收尾或崩溃抢救后完成微仓库 Git Push 封存与按需送审（遇单家限流自动热切健康异构模型完成封存）。"""
         node_id = str(node.get("node_id") or "")
         question_id = str(node.get("question_id") or "Q1")
         wt = self._resolve_worktree_dir(node)
-        drv, handle, sid = self._open_companion_session(
-            node_id=node_id, question_id=question_id, wt=wt, seed_key=f"handoff:{node_id}:{mode}", phase="NORMAL"
+        prompt = build_companion_handoff_prompt(
+            node,
+            mode=mode,
+            explorer_summary_md=explorer_summary_md,
+            latest_blackbox=latest_blackbox,
+            interrupt_reason=interrupt_reason,
+            extra_instruction=extra_instruction,
         )
-        try:
-            self._gw.drain_turn_signals(sid)
-            prompt = build_companion_handoff_prompt(
-                node,
-                mode=mode,
-                explorer_summary_md=explorer_summary_md,
-                latest_blackbox=latest_blackbox,
-                interrupt_reason=interrupt_reason,
-                extra_instruction=extra_instruction,
+        last_reply = ""
+        last_signals: list[dict[str, Any]] = []
+        for attempt in range(2):
+            drv, handle, sid = self._open_companion_session(
+                node_id=node_id,
+                question_id=question_id,
+                wt=wt,
+                seed_key=f"handoff:{node_id}:{mode}:a{attempt}",
+                phase="NORMAL",
+                force_fresh=(attempt > 0),
             )
-            res = drv.run_turn(handle, prompt, liveness=self._liveness)
-            signals = self._gw.drain_turn_signals(sid)
-            sealed = any(s.get("tool") == "submit_node_handoff" and s.get("ok") for s in signals)
-            if not sealed and res.ok:
-                drv.run_turn(
-                    handle,
-                    "系统尚未收到成功的 `submit_node_handoff` 封存回执，请核对必填字段后立即重新调用 `submit_node_handoff` 完成封存！",
-                    liveness=self._liveness,
-                )
-                signals2 = self._gw.drain_turn_signals(sid)
-                signals.extend(signals2)
-                sealed = any(s.get("tool") == "submit_node_handoff" and s.get("ok") for s in signals2)
-            return {"ok": sealed, "sealed": sealed, "reply": res.assistant_text[:1000], "signals": signals}
-        finally:
-            self._router.close_role_session(drv, handle, archive=True)
+            hit_limit = False
+            try:
+                self._gw.drain_turn_signals(sid)
+                res = drv.run_turn(handle, prompt, liveness=self._liveness)
+                hit_limit = self._observe_turn_limit(handle, res)
+                signals = self._gw.drain_turn_signals(sid)
+                sealed = any(s.get("tool") == "submit_node_handoff" and s.get("ok") for s in signals)
+                if not sealed and res.ok:
+                    res2 = drv.run_turn(
+                        handle,
+                        "尚未收到 `submit_node_handoff` 成功回执，请核对必填参数后重新调用以完成封存。",
+                        liveness=self._liveness,
+                    )
+                    hit_limit = hit_limit or self._observe_turn_limit(handle, res2)
+                    signals2 = self._gw.drain_turn_signals(sid)
+                    signals.extend(signals2)
+                    sealed = any(s.get("tool") == "submit_node_handoff" and s.get("ok") for s in signals2)
+                last_reply = (res.assistant_text or "")[:1000]
+                last_signals = signals
+                if sealed:
+                    return {"ok": True, "sealed": True, "reply": last_reply, "signals": last_signals}
+            finally:
+                self._router.close_role_session(drv, handle, archive=(not hit_limit))
+            if not hit_limit:
+                break
+            self._log(f"[companion:{node_id}] 交班封存遭遇限流，已登记冷却，自动切换池中健康异构伴随重试 (attempt={attempt + 2}/2)")
+        return {"ok": False, "sealed": False, "reply": last_reply, "signals": last_signals}
 
     def _run_reflect_37(
         self,
@@ -419,7 +463,7 @@ class ExplorerLifecycleRunner:
             if not question:
                 c_retry = comp_drv.run_turn(
                     comp_handle,
-                    "你已查阅上下文但尚未向探索者输出问题。请立即用朴实严谨的科研导师口吻向探索者提出 1–2 个直击隐含假设要害的启发式问题。",
+                    "你已读完上下文但尚未向探索者发出提问，请直接用文字提出 1–2 个针对前段工作的启发问题。",
                     liveness=self._liveness,
                 )
                 question = (c_retry.assistant_text or "").strip()
@@ -474,7 +518,7 @@ class ExplorerLifecycleRunner:
                     self._gw.drain_turn_signals(comp_sid)
                     comp_drv.run_turn(
                         comp_handle,
-                        f'研讨对话已结束，但尚未成功解锁全馆。请立即基于以下材料与本节点固定抽中的 2 个反思视角调用 `record_reflection_and_unlock_pull(node_id="{node_id}", turns=[...], verdict_3state="...", diagnosis_summary_md="...")` 完成落库解锁：\n\n{final_hist}',
+                        f'反思对话已结束，但尚未收到解锁回执。请基于以下对话调用 `record_reflection_and_unlock_pull(node_id="{node_id}", ...)` 完成落库解锁：\n\n{final_hist}',
                         liveness=self._liveness,
                     )
                     sigs_fb = self._gw.drain_turn_signals(comp_sid)
@@ -575,7 +619,7 @@ class ExplorerLifecycleRunner:
                     if not bet_ok and r2.ok:
                         exp_drv.run_turn(
                             exp_handle,
-                            "系统尚未收到成功的 `submit_holiday_bet` 回执，请立即调用 `submit_holiday_bet` 完成夜科学赌注落盘；提交成功后立即结束本回合！",
+                            "尚未收到 `submit_holiday_bet` 成功回执，请调用该工具记录本次构想，提交成功后结束本回合即可。",
                             liveness=self._liveness,
                             should_stop_on_step=_stop_after_bet,
                         )
@@ -684,7 +728,7 @@ class ExplorerLifecycleRunner:
         stop_event: threading.Event,
         snap: dict[str, Any] | None = None,
         slot_cap: int | None = None,
-        max_explore_turns: int = 40,
+        max_explore_turns: int | None = None,
     ) -> dict[str, Any]:
         """运行单个探索节点的完整生命周期（1:1 零缩水还原，先伴随封存再释放槽位）。"""
         node_id = str(node.get("node_id") or "")
@@ -800,6 +844,7 @@ class ExplorerLifecycleRunner:
             outcome_status = "completed"
             transient_retries = 0
             keep_unarchived = False
+            need_companion_handoff = False
 
             initial_notes = self._drain_pending_advisor_notes(node_id)
             next_prompt = build_explorer_opening_prompt(
@@ -815,7 +860,9 @@ class ExplorerLifecycleRunner:
             )
 
             try:
-                for turn_no in range(1, max(1, int(max_explore_turns)) + 1):
+                turn_no = 0
+                while max_explore_turns is None or turn_no < max(1, int(max_explore_turns)):
+                    turn_no += 1
                     if stop_event.is_set():
                         outcome_status = "stopped_by_daemon"
                         keep_unarchived = True
@@ -932,7 +979,7 @@ class ExplorerLifecycleRunner:
                                 outcome_status = "stopped_by_daemon"
                                 keep_unarchived = True
                                 break
-                            next_prompt = "【网络抖动已自动重连】上一回合因瞬时网络中断暂停，你的工作台文件与上下文均完好无损。请直接接着中断前的步骤继续推进。"
+                            next_prompt = "上一回合因网络抖动中断，现已重连，工作区文件与上下文均完好，请接着之前的进度继续。"
                             continue
                         outcome_status = f"turn_failed:{res.stop_reason}"
                         break
@@ -953,8 +1000,7 @@ class ExplorerLifecycleRunner:
                                 holiday_pct=node_wm.holiday_ratio,
                             )
                             next_prompt = (
-                                f"{banner}【退修短槽免中断续推】你当前为独立退修短槽，不受 37% 反思或 62% 夜科学漫游打断（仅受 85.0% 强制上限保护）。"
-                                "请继续完成 `REVISION_TASK.md` 中尚未做完的复验与 `papers/<slug>/` 正文过账修订；全部核验无误后再总结修改清单并自然结束回合进入重投。"
+                                f"{banner}当前为独立退修短槽，不受 37%/62% 环节打断，请继续完成 `REVISION_TASK.md` 中未闭环的复验与 `papers/<slug>/` 修订；完成后总结修改清单并结束回合。"
                             )
                             continue
                         if not revise_zero_edit_nudged and trig_rev != "handoff_85":
@@ -988,12 +1034,11 @@ class ExplorerLifecycleRunner:
                                 except OSError:
                                     pass
                                 next_prompt = (
-                                    "【退修短槽无人值守纠偏（1 次机会）】检测到工作树中论文与脚本尚未发生任何修订改动。"
-                                    "你是自主退修专员，无需等待人类回复或索要路径！请注意：审稿意见里的 `submission/inputs/...` 与 "
-                                    "`submission/obs_snapshots/Obs-###/...` 为盲审沙箱路径，在本工作树中对应当前根目录的 `./inputs/`、"
-                                    "`./artifacts/`、`./scripts/` 与 `./papers/`（`inputs/` 位于 `.gitignore` 中，`rg`/`glob` 默认跳过，请直接 `ls inputs/` 或按路径读取）。\n"
-                                    f"当前工作树根目录实存入口：{', '.join(top_entries) or '(请运行 ls 查看)'}。\n"
-                                    "请立即直接复算核验、补齐证据并修订 `papers/<slug>/paper.md`（若经亲手运行代码实证确认某条确不可成立，再如实说明后结束回合）。"
+                                    "工作区里的论文与脚本目前尚未改动（无需等待人类回复）。"
+                                    "注：审稿意见中的 `submission/inputs/...` 与 `submission/obs_snapshots/Obs-###/...` 是盲审沙箱路径，"
+                                    "在本工作区对应根目录的 `./inputs/`、`./artifacts/`、`./scripts/` 与 `./papers/`（`inputs/` 在 `.gitignore` 中，`rg/glob` 默认忽略，可直接 `ls inputs/` 或按路径读取）。\n"
+                                    f"当前根目录实存入口：{', '.join(top_entries) or '(请用 ls 查看)'}。\n"
+                                    "请直接复算核验并修订 `papers/<slug>/paper.md`（若经实证确认某条确不可成立，如实说明后结束回合即可）。"
                                 )
                                 continue
                         last_summary = self._run_single_beat_handoff(
@@ -1130,17 +1175,16 @@ class ExplorerLifecycleRunner:
                     )
                     if zero_tool_short_streak == 2:
                         next_prompt = (
-                            f"{banner}【科研深度推进提醒】当前上下文预算仍然充裕，尚未进入交班阶段，请勿提前停笔等待交班。"
-                            "请立即挑选一件最具实质科研增量的新硬活直接调用工具动手推进（例如：更大尺度/更严苛边界的数值核验、"
-                            "构造对抗反例证伪当前猜想、消除最薄弱引理缺口、对照全馆最新成果检验差异、或用正式仪器产出新观测证据）。"
+                            f"{banner}当前距离交班仍有充裕空间，你不必停笔等待。如果眼下方向已告一段落，"
+                            "可以借这段余量深入检验最核心的薄弱前提、追查尚未解释的反常，或者尝试一个一直想试但没动手的构想。"
                         )
                     elif reflected_37:
                         next_prompt = (
-                            f"{banner}请继续深化核心验证、补齐边界或推进仪器观测与论文/代码整理（到达交班阶段后宿主会自动切入只读遗嘱回合）。"
+                            f"{banner}本阶段上下文仍充裕，你可以继续推进当前研究（到达交班水位时宿主会自动切入只读交接回合）。"
                         )
                     else:
                         next_prompt = (
-                            f"{banner}请继续深化推导、构造关键测试或调用科研仪器（到达 37% 上下文水位后宿主会自动拉起科研导师同行研讨）。"
+                            f"{banner}本阶段上下文仍充裕，你可以继续推进推导、实验或仪器验证（到达 37% 水位时宿主会自动拉起伴随导师反思）。"
                         )
 
                 need_companion_handoff = outcome_status in (
@@ -1168,7 +1212,8 @@ class ExplorerLifecycleRunner:
                     )
             finally:
                 self._live.unregister(node_id)
-                self._router.close_role_session(exp_drv, exp_handle, archive=(not keep_unarchived))
+                should_archive = bool(handoff_85_done or need_companion_handoff) and not keep_unarchived
+                self._router.close_role_session(exp_drv, exp_handle, archive=should_archive)
 
             if outcome_status in (
                 "pending_handoff_85",

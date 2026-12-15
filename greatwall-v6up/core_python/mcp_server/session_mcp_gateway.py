@@ -548,6 +548,10 @@ class SessionMcpGateway:
                     (binding.phase == "HOLIDAY_52" and tname == _HOLIDAY_TOOL)
                     or (binding.phase == "CONFERENCE_FORK" and tname in _CONFERENCE_FORK_TOOLS)
                 ):
+                    # 静态工具表模式（#68）：只读相位保持 Schema 声明守护 KV Cache 且防客户端缓存抹除 run_isolated_eval，
+                    # 仅从 callable_core 剔除，由服务端物理返回 LOCKED 拦截调用！
+                    if binding.static_holiday_declaration and binding.phase != "CONFERENCE_FORK":
+                        declared_core.append(tname)
                     continue
             declared_core.append(tname)
             callable_core.append(tname)

@@ -94,8 +94,8 @@ class TestP0ContractsAndCleanroom(unittest.TestCase):
         yaml_path = ROOT_DIR / "core_python" / "prompts" / "holiday_prompts.yaml"
         text = yaml_path.read_text(encoding="utf-8")
         ids = [int(m) for m in re.findall(r"^\s*-\s*id:\s*(\d+)\s*$", text, re.MULTILINE)]
-        # v0.4.3-alpha.7：精炼为 24 条高密度思想实验卡（1..24）+ 3 条导师视角卡（25..27）
-        self.assertEqual(ids, list(range(1, 28)))
+        # v0.5.0 提示词重铸：27 条探索者思想实验卡（1..27）+ 3 条导师视角卡（28..30）
+        self.assertEqual(ids, list(range(1, 31)))
         self.assertIn("supervisor_only", text)
         self.assertIn("holiday_52", text)
 

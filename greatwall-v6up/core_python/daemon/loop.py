@@ -134,7 +134,7 @@ class GreatWallDaemon:
         self.gateway = SessionMcpGateway()
         self.session_store = RuntimeSessionStore(rt_dir / "runtime_sessions.json")
         self.proc_registry = ManagedProcessRegistry(rt_dir / "managed_processes")
-        self.cooldowns = ProviderCooldownManager()
+        self.cooldowns = ProviderCooldownManager(state_file=rt_dir / "provider_cooldowns.json")
         self.node_cooldowns = ExplorerNodeCooldowns()
         self.slot_allocator = WorkerSlotAllocator(
             max_workers=self.quotas.exploration,
@@ -776,12 +776,24 @@ class GreatWallDaemon:
                         if self._submit_unique(self._support_pool, "stage3:export", _run_s3_exp):
                             dispatched += 1
 
-                # 2.4 三桶独立探索槽位派发（清 #17, #5：绝不让退修挤占主线，并透传完整 snap 零截断！）
+                # 2.4 三桶独立探索槽位派发（清 #17, #5, #64：派发前拦截已绑定模型正处于全局冷却的节点，杜绝反复轰炸限流 API！）
+                provider_cooling_nids: set[str] = set()
+                for cand_node in snap.get("explorers_ready_to_run") or []:
+                    if not isinstance(cand_node, dict):
+                        continue
+                    cnid = str(cand_node.get("node_id") or "")
+                    if not cnid:
+                        continue
+                    ref = self.router.get_resumable_ref(f"gw-exp-{cnid}")
+                    if ref is not None and ref.harness:
+                        avail, _ = self.cooldowns.is_available(ref.harness, ref.model)
+                        if not avail:
+                            provider_cooling_nids.add(cnid)
                 dispatchable = select_dispatchable_explorers(
                     snap,
                     running_ids=active_exp_jobs,
                     slot_allocator=self.slot_allocator,
-                    cooling_node_ids=self.node_cooldowns.cooling_node_ids(),
+                    cooling_node_ids=set(self.node_cooldowns.cooling_node_ids()) | provider_cooling_nids,
                 )
                 eff_cap = self.slot_allocator.max_workers
                 snap_copy = dict(snap)
@@ -807,7 +819,7 @@ class GreatWallDaemon:
                             res = self.explorer_runner.run_explorer_node(
                                 n, stop_event=self._stop_ev, snap=s_ref, slot_cap=cap_v
                             )
-                            if res.get("ok"):
+                            if res.get("ok") or res.get("status") in ("cooling_usage_limit", "paused_for_human_validation"):
                                 self.node_cooldowns.record_success(node_id_v)
                             else:
                                 self.node_cooldowns.record_failure(node_id_v)

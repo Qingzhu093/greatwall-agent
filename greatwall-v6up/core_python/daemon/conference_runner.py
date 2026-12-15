@@ -262,7 +262,7 @@ class WaveConferenceRunner:
         if is_advisor:
             base_sid = f"conf_{cid}_s{session_no}_{nid}"
             logical_sid = f"{base_sid}_clean{attempt}" if attempt > 0 else base_sid
-            resume_ref = None if attempt > 0 else self._router.get_resumable_ref(logical_sid)
+            resume_ref = None if attempt > 0 else self._router.get_resumable_ref(logical_sid, skip_if_cooling=True)
             cand = self._pick_distinct_candidate(distinct_pool, int(seat.get("advisor_index", 0)))
             view = resolve_role_view("conference_advisor", phase="CONFERENCE_FORK")
             drv, handle, _ = self._router.open_role_session(
@@ -287,8 +287,8 @@ class WaveConferenceRunner:
         fallback_sb = conf_root / cid / f"s{session_no}_{nid}"
         fallback_sb.mkdir(parents=True, exist_ok=True)
 
-        # 若本场 R1 已 Fork 并落盘，R2/R3 直接 resume 该场临时会话保 KV Cache
-        existing_ref = self._router.get_resumable_ref(logical_sid)
+        # 若本场 R1 已 Fork 并落盘且模型健康，R2/R3 直接 resume 该场临时会话保 KV Cache；若原模型冷却则走健康降级
+        existing_ref = self._router.get_resumable_ref(logical_sid, skip_if_cooling=True)
         if existing_ref is not None:
             view = resolve_role_view("conference_participant", phase="CONFERENCE_FORK")
             try:
@@ -367,14 +367,14 @@ class WaveConferenceRunner:
                 ):
                     part_charter = load_role_prompt_md("conference_participant")
                     if part_charter and part_charter not in eff_prompt:
-                        eff_prompt = f"### 脉冲学术海报会参会宪章（只读 Fork 席位）\n{part_charter}\n\n---\n\n{eff_prompt}"
+                        eff_prompt = f"### 学术海报研讨会指南（只读分叉席位）\n{part_charter}\n\n---\n\n{eff_prompt}"
                 res = drv.run_turn(handle, eff_prompt, liveness=liveness)
                 sigs = self._gw.drain_turn_signals(handle.logical_sid)
                 posted = any(s.get("tool") == "submit_conference_statement" and s.get("ok") for s in sigs)
                 if not posted and res.ok and not self._is_stopping():
                     drv.run_turn(
                         handle,
-                        "系统尚未检测到成功的 `submit_conference_statement` 发言记录，请检查 `round_no` 与 `speech_act` 后立即重新调用该工具完成本拍发言落库！",
+                        "当前还未收到成功的 `submit_conference_statement` 提交回执，请确认 `round_no` 与 `speech_act` 后调用该工具完成本轮发言落库。",
                         liveness=liveness,
                     )
                     sigs2 = self._gw.drain_turn_signals(handle.logical_sid)
@@ -390,8 +390,8 @@ class WaveConferenceRunner:
                         "reply": (res.assistant_text or "")[:500],
                     }
                 last_err = res.error_message or res.stop_reason or "statement_not_submitted"
-                # 明确触发外聘客座 R1 软截止超时则不再重试
-                if res.stop_reason in ("timeout_cancelled", "soft_deadline"):
+                # 明确触发外聘客座 R1 软截止超时则不再重试（兼容各驱动 stop_reason / error_code 口径）
+                if res.stop_reason in ("timeout_cancelled", "soft_deadline") or str(res.error_code or "").upper() == "SOFT_DEADLINE":
                     return {
                         "ok": False,
                         "posted": False,
@@ -612,6 +612,7 @@ class WaveConferenceRunner:
                 futs = []
                 for seat in pending:
                     nid = seat["node_id"]
+                    is_adv = bool(seat.get("is_advisor"))
                     my_r1_no = r1_no_by_node.get(nid, 0)
                     incoming_r2_nos = [
                         int(p.get("post_no") or 0)
@@ -638,7 +639,7 @@ class WaveConferenceRunner:
                         wave_no=wave_no,
                         session_no=session_no,
                         seat=seat,
-                        is_advisor=bool(seat.get("is_advisor")),
+                        is_advisor=is_adv,
                         round_no=round_no,
                         incoming_r2_nos=incoming_r2_nos,
                         visited_booth_r2_nos=visited_booth_r2_nos,
@@ -742,7 +743,7 @@ class WaveConferenceRunner:
                 if not memo_ok and r1.ok:
                     drv.run_turn(
                         handle,
-                        f'系统尚未收到第一份备忘录 `publish_topic_survey(topic_slug="wave_{wave_no}_session1_memo", ...)` 成功落盘回执，请立即调用该工具归档第一份备忘录！',
+                        f'当前还未收到第一份备忘录 `publish_topic_survey(topic_slug="wave_{wave_no}_session1_memo", ...)` 的成功回执，请调用该工具归档第一份备忘录。',
                         liveness=self._liveness,
                     )
                     sigs1b = self._gw.drain_turn_signals(sid)
@@ -759,7 +760,7 @@ class WaveConferenceRunner:
             if not brief_ok and r2.ok:
                 drv.run_turn(
                     handle,
-                    f'系统尚未收到第二份轻导引 `publish_topic_survey(topic_slug="wave_{wave_no}_session1_brief", ...)` 成功落盘回执，请立即调用该工具完成归档并开启第二场！',
+                    f'当前还未收到第二份轻导引 `publish_topic_survey(topic_slug="wave_{wave_no}_session1_brief", ...)` 的成功回执，请调用该工具完成归档并开启第二场。',
                     liveness=self._liveness,
                 )
                 sigs2b = self._gw.drain_turn_signals(sid)
@@ -844,7 +845,7 @@ class WaveConferenceRunner:
                     if not submitted and res.ok:
                         drv.run_turn(
                             handle,
-                            f'系统尚未收到成功的 `submit_conference_statement(conference_id="{cid}", node_id="{nid}", round_no=7, speech_act="PORTFOLIO_ADVICE", ...)` 落盘回执，请立即提交！',
+                            f'当前还未收到 `submit_conference_statement(conference_id="{cid}", node_id="{nid}", round_no=7, speech_act="PORTFOLIO_ADVICE", ...)` 的成功回执，请调用该工具提交你的独立算力建议。',
                             liveness=self._liveness,
                         )
                         sigs2 = self._gw.drain_turn_signals(sid)
@@ -918,7 +919,7 @@ class WaveConferenceRunner:
             if not verdict_ok and res.ok:
                 drv.run_turn(
                     handle,
-                    f'系统尚未收到成功的 `submit_conference_verdict(conference_id="{cid}", ...)` 回执，请立即调用 `submit_conference_verdict` 签发《资助公报》完成落库！',
+                    f'当前还未收到 `submit_conference_verdict(conference_id="{cid}", ...)` 的成功回执，请调用该工具签发《资助公报》完成落库。',
                     liveness=self._liveness,
                 )
                 sigs2 = self._gw.drain_turn_signals(sid)

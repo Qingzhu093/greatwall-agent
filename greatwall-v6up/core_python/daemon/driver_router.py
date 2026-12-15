@@ -116,6 +116,37 @@ def _normalize_harness_from_pool_entry(raw_provider: str, raw_model: str) -> tup
     return normalize_harness_and_model(raw_provider, raw_model)
 
 
+class _CooldownObservingDriver:
+    """极薄驱动代理：在全院所有角色/四家平台共享的唯一 `run_turn()` 出口自动向 `ProviderCooldownManager` 上报限流与恢复。"""
+
+    def __init__(self, inner: HarnessSessionDriver, cooldowns: ProviderCooldownManager) -> None:
+        self._inner = inner
+        self._cooldowns = cooldowns
+
+    def run_turn(self, handle: SessionHandle, *args: Any, **kwargs: Any) -> Any:
+        res = self._inner.run_turn(handle, *args, **kwargs)
+        sr = str(getattr(res, "stop_reason", "") or "")
+        if sr == "validation_required":
+            self._cooldowns.pause_for_human_validation(
+                harness=handle.harness,
+                reason=str(getattr(res, "error_message", "") or ""),
+            )
+        elif sr == "usage_limit":
+            self._cooldowns.record_usage_limit(
+                harness=handle.harness,
+                model=handle.model,
+                reset_at_iso=str(getattr(res, "reset_at_iso", "") or ""),
+                code=str(getattr(res, "error_code", "") or "QUOTA_EXHAUSTED"),
+                reason=str(getattr(res, "error_message", "") or ""),
+            )
+        elif getattr(res, "ok", False):
+            self._cooldowns.record_success(harness=handle.harness, model=handle.model)
+        return res
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
 class MultiHarnessRouter:
     """四家主力驱动池管理器与实时 DB 异构模型路由器。"""
 
@@ -266,12 +297,12 @@ class MultiHarnessRouter:
         return sub or enabled_all
 
     def get_distinct_model_pool(self, question_id: str = "") -> list[ModelCandidate]:
-        """返回去重后的健康异构模型列表（供双场海报会为客座学者与旁观建议官错开模型）。"""
+        """返回去重后的健康异构模型列表（优先剔除正处于限流冷却中的模型，供双场海报会与算力局安全错开选模）。"""
         rctx = self._query_routing_context(question_id=question_id)
         db_pool = self._candidates_from_db_policy(rctx.get("policy") or {}, role="conference_chair")
         src = db_pool or self._default_pool
         seen: set[tuple[str, str]] = set()
-        out: list[ModelCandidate] = []
+        all_distinct: list[ModelCandidate] = []
         for c in src:
             if c.weight <= 0:
                 continue
@@ -279,8 +310,9 @@ class MultiHarnessRouter:
             if key in seen:
                 continue
             seen.add(key)
-            out.append(c)
-        return out
+            all_distinct.append(c)
+        healthy = [c for c in all_distinct if self._cooldowns.is_available(c.harness, c.model)[0]]
+        return healthy if healthy else all_distinct
 
     def _collect_anti_isomorphism_avoid(
         self,
@@ -336,8 +368,9 @@ class MultiHarnessRouter:
                 drv = ClaudeSdkDriver(session_store=self._store, process_registry=self._proc_reg)
             else:
                 raise ValueError(f"不支持的 Harness: {harness!r}（已认证: antigravity / opencode / codex / claude）")
-            self._drivers[h] = drv
-            return drv
+            wrapped = _CooldownObservingDriver(drv, self._cooldowns)
+            self._drivers[h] = wrapped  # type: ignore[assignment]
+            return wrapped  # type: ignore[return-value]
 
     def _record_role_usage(self, role: str, model_id: str) -> None:
         mid = str(model_id or "").strip()
@@ -619,25 +652,30 @@ class MultiHarnessRouter:
             Path(eff_fork_cwd).mkdir(parents=True, exist_ok=True)
 
         if parent_ref and parent_ref.native_session_id and parent_ref.resumable and not parent_ref.broken:
-            drv = self.get_driver(parent_ref.harness)
-            eff_extra = extra_system_prompt or load_role_prompt_md("conference_participant")
-            try:
-                handle = drv.fork_session(
-                    parent_ref,
-                    new_logical_sid=logical_sid,
-                    new_cwd=eff_fork_cwd,
-                    new_mcp_url=gw_reg["url"],
-                    readonly=True,
-                    extra_system_prompt=eff_extra,
-                    clean_root=clean_root,
-                    trace_jsonl_path=trace_path,
-                    workspace_root=str(self._ws),
-                    conference_id=conference_id,
-                )
-                return drv, handle, gw_reg, f"NATIVE_OR_CLONE_FORK:{parent_ref.harness}"
-            except Exception as exc:
-                # 绝不偷偷静默降级谎称零影响，明确返回降级原因码供遥测与日志审计
-                fallback_tag = f"FORK_FALLBACK_COLD:{parent_ref.harness}:{type(exc).__name__}"
+            parent_avail, _ = self._cooldowns.is_available(parent_ref.harness, parent_ref.model)
+            if not parent_avail:
+                # 原探索者绑定的模型正处于限流冷却：诚实走只读降级路径挂载原封存工作树参会，不因单家限流拖死整场海报会
+                fallback_tag = f"FORK_FALLBACK_COOLDOWN:{parent_ref.harness}"
+            else:
+                drv = self.get_driver(parent_ref.harness)
+                eff_extra = extra_system_prompt or load_role_prompt_md("conference_participant")
+                try:
+                    handle = drv.fork_session(
+                        parent_ref,
+                        new_logical_sid=logical_sid,
+                        new_cwd=eff_fork_cwd,
+                        new_mcp_url=gw_reg["url"],
+                        readonly=True,
+                        extra_system_prompt=eff_extra,
+                        clean_root=clean_root,
+                        trace_jsonl_path=trace_path,
+                        workspace_root=str(self._ws),
+                        conference_id=conference_id,
+                    )
+                    return drv, handle, gw_reg, f"NATIVE_OR_CLONE_FORK:{parent_ref.harness}"
+                except Exception as exc:
+                    # 绝不偷偷静默降级谎称零影响，明确返回降级原因码供遥测与日志审计
+                    fallback_tag = f"FORK_FALLBACK_COLD:{parent_ref.harness}:{type(exc).__name__}"
         else:
             fallback_tag = "FORK_FALLBACK_NO_PARENT_REF"
 
@@ -671,10 +709,12 @@ class MultiHarnessRouter:
             self._gw.unregister_session(logical_sid)
             raise
 
-    def get_resumable_ref(self, logical_sid: str) -> PersistedSessionRef | None:
-        """查询已持久化且可安全复用的原生会话引用（支撑伴随跨阶段 resume 保 KV Cache）。"""
+    def get_resumable_ref(self, logical_sid: str, *, skip_if_cooling: bool = False) -> PersistedSessionRef | None:
+        """查询已持久化且可安全复用的原生会话引用（skip_if_cooling=True 时自动跳过正处于限流冷却中的旧会话）。"""
         ref = self._store.get(str(logical_sid or ""))
         if ref and ref.native_session_id and ref.resumable and not ref.broken:
+            if skip_if_cooling and ref.harness and not self._cooldowns.is_available(ref.harness, ref.model)[0]:
+                return None
             return ref
         return None
 

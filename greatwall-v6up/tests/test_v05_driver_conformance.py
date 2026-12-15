@@ -364,13 +364,15 @@ class TestV05DriverAndSoulConformance(unittest.TestCase):
         self.assertIn(".greatwall_donors/n_parent", opening)
         self.assertIn("SYNTHESIS", opening)
 
-        # 3. 62% 夜科学完整脱锚心理学双拍
+        # 3. 62% 夜科学自然两回合：Turn 1 放空悬置挑错，Turn 2 挑单一干净构想提交 submit_holiday_bet
         h1 = build_holiday62_turn1_prompt(pct_label="62%", card_prompt="启发卡内容")
         h2 = build_holiday62_turn2_prompt()
-        h_post = build_post_holiday_continue_prompt("【节律】\n")
-        self.assertIn("Yes, and", h1)
-        self.assertIn("脱锚动作", h1)
-        self.assertIn("绝不把五六个技巧硬拼成缝合怪", h2)
+        h_post = build_post_holiday_continue_prompt("")
+        self.assertIn("启发卡内容", h1)
+        self.assertIn("只读", h1)
+        self.assertIn("悬置", h1)
+        self.assertIn("submit_holiday_bet", h2)
+        self.assertIn("大杂烩", h2)
         self.assertIn("get_library_overview", h_post)
 
         # 4. 85% 传灯全程只读双拍（绝不恢复写权）+ Turn 2 空回复保底回退 Turn 1 自省
@@ -541,12 +543,12 @@ class TestV05DriverAndSoulConformance(unittest.TestCase):
             fake_drv.run_turn.side_effect = _fake_turn
             gov = GovernanceRunner(workspace_root=ws, router=router, gateway=gw)
 
-            # 会后全景地形图四要素（禁流水账）
+            # 会后全景地形图四要素（不写管理层流水账）
             res_post = gov.run_topic_survey_chronicler({"question_id": "Q1", "topic_slug": "global_landscape", "conference_id": "conf_1"})
             self.assertTrue(res_post["ok"])
-            self.assertIn("跨学派等价字典", captured_prompts[-1])
-            self.assertIn("已锁死可复用积木", captured_prompts[-1])
-            self.assertIn("严禁写成给管理层看", captured_prompts[-1])
+            self.assertIn("跨学派概念翻译", captured_prompts[-1])
+            self.assertIn("底座与代码接口", captured_prompts[-1])
+            self.assertIn("不写成给管理层看的会议流水账", captured_prompts[-1])
 
             # 按需专题综述透传 request_id + focus_md + seed_entry_ids
             res_od = gov.run_topic_survey_chronicler(

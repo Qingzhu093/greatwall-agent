@@ -440,7 +440,14 @@ class CodexAppServerDriver(HarnessSessionDriver):
                 params["model"] = spec.model
             if full_sys:
                 params["developerInstructions"] = full_sys
-            res = self._rpc("thread/resume", params, timeout_sec=60.0)
+            try:
+                res = self._rpc("thread/resume", params, timeout_sec=60.0)
+            except RuntimeError as exc:
+                if "archived" in str(exc).lower():
+                    self._rpc("thread/unarchive", {"threadId": spec.resume_ref.native_session_id}, timeout_sec=15.0)
+                    res = self._rpc("thread/resume", params, timeout_sec=60.0)
+                else:
+                    raise
             thread_obj = (res or {}).get("thread") if isinstance(res, dict) else {}
             tid = str((thread_obj or {}).get("id") or spec.resume_ref.native_session_id)
             resumed = True
