@@ -1,0 +1,641 @@
+% !TEX program = xelatex
+% ==============================================================================
+% GreatWall Agent v0.5.0 多模型跨平台实验报告（R1）
+% 编译引擎：XeLaTeX（MiKTeX / TeX Live + ctexart）
+% ==============================================================================
+\documentclass[10.5pt, a4paper]{ctexart}
+
+% ---- 页面版心与页眉页脚 ----
+\usepackage[top=2.3cm, bottom=2.3cm, left=2.1cm, right=2.1cm, headheight=20pt]{geometry}
+\usepackage{fancyhdr}
+
+% ---- 数学与符号 ----
+\usepackage{amsmath, amssymb, amsfonts}
+
+% ---- 图形、浮动体与图表题注 ----
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage[font=small, labelfont=bf, labelsep=quad, skip=6pt]{caption}
+\graphicspath{{assets/}}
+
+% ---- 规范三线表与自适应列宽 ----
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{makecell}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{C}{>{\centering\arraybackslash}X}
+\newcolumntype{R}{>{\raggedleft\arraybackslash}X}
+
+% ---- 色彩、信息框与列表 ----
+\usepackage[dvipsnames, svgnames, x11names]{xcolor}
+\definecolor{PrimaryBlue}{HTML}{1E3A8A}
+\definecolor{AccentBlue}{HTML}{2563EB}
+\definecolor{SlateDark}{HTML}{0F172A}
+\definecolor{SlateText}{HTML}{334155}
+\definecolor{MutedGray}{HTML}{64748B}
+\definecolor{TintBg}{HTML}{F8FAFC}
+\definecolor{QuoteBg}{HTML}{F1F5F9}
+\definecolor{RuleGray}{HTML}{CBD5E1}
+
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\setlist[itemize]{itemsep=3pt, topsep=4pt, leftmargin=1.8em}
+\setlist[enumerate]{itemsep=3pt, topsep=4pt, leftmargin=1.8em}
+
+% ---- 长标识符安全折行与超链接 ----
+\usepackage{xurl}
+\usepackage{microtype}
+\usepackage[
+  colorlinks=true,
+  linkcolor=PrimaryBlue,
+  citecolor=PrimaryBlue,
+  urlcolor=AccentBlue,
+  bookmarksnumbered=true,
+  bookmarksopen=true,
+  pdftitle={GreatWall Agent v0.5.0 多模型跨平台实验报告（R1）},
+  pdfauthor={GreatWall Agent Research Team}
+]{hyperref}
+
+% ---- 章节标题样式 ----
+\ctexset{
+  section = {
+    format = \Large\bfseries\color{PrimaryBlue}\raggedright,
+    name = {第,章},
+    number = \chinese{section},
+    beforeskip = 16pt plus 4pt minus 2pt,
+    afterskip = 8pt plus 2pt minus 2pt,
+    aftername = {\texorpdfstring{\quad}{ }},
+  },
+  subsection = {
+    format = \large\bfseries\color{SlateDark}\raggedright,
+    beforeskip = 12pt plus 3pt minus 2pt,
+    afterskip = 5pt plus 1pt minus 1pt,
+  },
+  subsubsection = {
+    format = \normalsize\bfseries\color{SlateText}\raggedright,
+    beforeskip = 8pt plus 2pt minus 1pt,
+    afterskip = 3pt plus 1pt minus 1pt,
+  }
+}
+
+% ---- 段落间距与孤行/寡行硬抑制 ----
+\setlength{\parskip}{4pt plus 1pt minus 1pt}
+\linespread{1.22}
+\widowpenalty=10000
+\clubpenalty=10000
+\emergencystretch=1.5em
+
+% ---- 页眉页脚 ----
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{MutedGray} GreatWall Agent \texttt{v0.5.0} 多模型跨平台实验报告（R1）}
+\fancyhead[R]{\footnotesize\color{MutedGray}\leftmark}
+\fancyfoot[C]{\footnotesize\color{MutedGray} 第 \thepage\ 页}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{RuleGray}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\sectionmark}[1]{\markboth{#1}{}}
+
+% ---- 自定义素雅信息框与引文框 ----
+\newtcolorbox{noticebox}[1][]{
+  enhanced,
+  breakable,
+  colback=TintBg,
+  colframe=RuleGray,
+  borderline west={2.5pt}{0pt}{PrimaryBlue},
+  boxrule=0.5pt,
+  arc=2pt,
+  left=10pt, right=10pt, top=7pt, bottom=7pt,
+  fontupper=\small\color{SlateText},
+  #1
+}
+
+\newtcolorbox{quotebox}[1][]{
+  enhanced,
+  breakable,
+  colback=QuoteBg,
+  colframe=RuleGray,
+  borderline west={2pt}{0pt}{AccentBlue},
+  boxrule=0.3pt,
+  arc=2pt,
+  left=10pt, right=10pt, top=6pt, bottom=6pt,
+  fontupper=\small\color{SlateDark},
+  #1
+}
+
+% ---- 目录展示至二级节 ----
+\setcounter{tocdepth}{2}
+
+% ---- 圆圈数字归入 CJK 字符类以使用中文字体原生渲染 ----
+\xeCJKDeclareCharClass{CJK}{"2460 -> "2473}
+
+% ---- 便捷代码短语宏（支持下划线安全折行） ----
+\DeclareRobustCommand{\code}[1]{\leavevmode{\ttfamily\small\color{SlateDark}\renewcommand{\_}{\textunderscore\allowbreak}#1}}
+
+% ==============================================================================
+\begin{document}
+
+% ---- 封面抬头 ----
+\thispagestyle{empty}
+\begin{flushleft}
+  {\footnotesize\bfseries\color{AccentBlue} EMPIRICAL EXPERIMENT REPORT \hfill GreatWall Agent \texttt{v0.5.0} $\cdot$ Run R1}\\[6pt]
+  {\color{PrimaryBlue}\rule{\textwidth}{1.8pt}}\\[14pt]
+  {\huge\bfseries\color{SlateDark} GreatWall Agent v0.5.0\\[4pt] 多模型跨平台实验报告（R1）}\\[10pt]
+  {\normalsize\color{SlateText} 基于多官方编程智能体平台协同的 11.5 小时自主科研实验记录、结构分析与问题复盘}\\[12pt]
+  {\color{RuleGray}\rule{\textwidth}{0.6pt}}\\[10pt]
+\end{flushleft}
+
+\begin{table}[H]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.24}
+  \begin{tabularx}{\textwidth}{@{} >{\bfseries\color{SlateDark}}l L >{\bfseries\color{SlateDark}}l L @{}}
+    \toprule
+    实验基线版本 & GreatWall Agent \code{v0.5.0-alpha.1}（含现场修补） & 测试课题 & 2026 全国大学生数学建模竞赛 B 题 Q3 \\
+    实验时间跨度 & 2026-12-14 17:27 至 12-15 05:00 CST（11.5 小时） & 并发规模 & 6 并发研究槽 $\cdot$ 单会话 220k 上下文上限 \\
+    接入模型平台 & Antigravity、OpenCode、Codex（四模型全随机） & 一手数据源 & \code{greatwall.db}、127 份原始轨迹、冻结源码快照 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{noticebox}[title={\bfseries 阅读说明与评测边界声明}, coltitle=PrimaryBlue, colbacktitle=TintBg, attach boxed title to top left={yshift=-2mm, xshift=4mm}, boxed title style={boxrule=0pt, colframe=TintBg}]
+  本报告面向无 GreatWall 历史上下文的读者（仅假定读者了解自主科研智能体的基本概念），力求以清晰、平实的语言记录 \code{v0.5.0} 跨平台架构的首轮长周期实战实验（R1）。全篇按标准实验报告体例组织：第一章介绍跨平台合规接入机制、基础设施框架与实验设置；第二至第四章依次从\textbf{宏观（探索树拓扑与两波学术会议）}、\textbf{中观（公共图书馆知识流向与盲审）}、\textbf{微观（单节点完整生命周期）}三个层次展示系统的真实结构与过程；第五章汇总最终盲测成绩与多平台运行稳定性；第六章集中复盘实验中暴露的全部结构性问题、系统局限以及它们向 \code{v0.5.0-alpha.3} 转化的具体改进。
+
+  \textbf{评测口径说明}：本实验全部客观成绩运行于按公开题面物理规律自研的\textbf{协议兼容离线模拟器}（非官方竞赛黑盒评测程序）；每条有效成绩均须满足 26 局全部 333 个隐藏干扰源 \textbf{100\% 清除}，并以智能体显式提交退出指令的虚拟时刻作为唯一计时终点。
+\end{noticebox}
+
+\begin{tcolorbox}[
+  before skip=8pt,
+  colback=white,
+  colframe=PrimaryBlue,
+  boxrule=0.7pt,
+  arc=2pt,
+  title={\bfseries 摘要},
+  coltitle=white,
+  colbacktitle=PrimaryBlue,
+  left=10pt, right=10pt, top=8pt, bottom=8pt
+]
+  \small
+  面向长周期科研任务的自主智能体系统常受限于单一模型供应商的推理偏好、上下文长度与额度约束。GreatWall Agent \code{v0.5.0} 将核心科研编排与底层模型执行解耦，通过会话级模型上下文协议（MCP）网关与确定性角色视图边界，在零反向代理、零凭证抽提的前提下，直接调用 Antigravity、OpenCode 与 Codex 三方官方命令行客户端，合法复用用户既有的多平台订阅与 API 额度。
+
+  为检验该架构在复杂组合几何与在线规划课题上的真实运行表现，我们在 2026 年全国大学生数学建模竞赛 B 题第 3 问上开展了连续 11.5 小时的 6 槽并发实验（R1），以完全随机路由方式调度四款异构前沿模型（DeepSeek v4.1-flash、Gemini 4 Neon、GPT-6.2 Sol 与 Step-5）。实验累计生成 \textbf{6 棵探索树、41 个探索节点}（最深演化至第 10 代），执行 \textbf{127 个独立会话、1,110 次模型回合}（真异常率仅 0.54\%），完成 \textbf{2 届双场学术会议}（累计 73 篇交流与评议帖）及 27 次中立盲测。26 局严格全清主指标从首条有效基线 \textbf{289.98 秒/源}降至 \textbf{236.20 秒/源}（降幅 18.5\%，加权均值 232.87 秒/源，单局最低 187.83 秒/源），且 OpenCode（236.20 秒）、Codex（238.31 秒）与 Antigravity（239.20 秒）三家平台分列前三。实验同时经历了两次外部平台限流冷却与一次真实宿主机重启，系统在 1 分钟内自动恢复 2 个在途槽位并平稳运行至定时停机。
+
+  对过程轨迹与冻结源码的全面排查亦揭示了六类亟待正视的问题：五树源码函数名相似度矩阵（0.43--0.58）暴露出名义独立学派间的\textbf{隐性代码同构}；41 个节点中仅 1 篇进入双盲评审、65 条公开研究悬赏零核销，显现出\textbf{中观沉淀空心化}；GPT-6.2 Sol 在 5/8 个节点中受原题字面词汇触发而发生\textbf{静默改题漂移}；此外还包括未封存高分观测未计入会议硬账本引发的老树误休耕、75.8\% 封存节点未产正式观测的过程损耗，以及跨平台协议摩擦。上述一手实证直接推动了 \code{v0.5.0-alpha.3} 的全仓提示词结构重铸与运行时加固。
+\end{tcolorbox}
+
+\clearpage
+\tableofcontents
+\clearpage
+
+% ==============================================================================
+\section{系统底座与实验设置}
+% ==============================================================================
+
+在现有的自主科研智能体（如单轮循环迭代式的 \code{autoresearch} 工作流）中，研究过程通常表现为单一智能体围绕同一代码文件持续修改并跑分。这种方式在短期调优上十分轻便，但一旦面对需要多方向并行探索、跨思路辩论与长时间演化的开放研究问题，便容易暴露出三个瓶颈：其一，单模型长时间迭代极易陷入局部思维惯性；其二，随着对话上下文不断膨胀，模型会逐步遗忘早期失败教训与关键约束；其三，单一模型平台的配额限流或服务抖动会直接令整场长程实验停摆。
+
+GreatWall Agent \code{v0.5.0} 旨在通过一套受控的多智能体科研协同架构缓解上述问题。与前期仅绑定单一推理引擎的版本不同，\code{v0.5.0} 的核心工程演进在于将\textbf{科研状态编排内核}与\textbf{底层编程智能体运行载体（Harness）}彻底解耦，从而在不破坏各厂商服务条款的前提下，稳定调度多个官方编程智能体平台协同工作。
+
+\subsection{多平台官方客户端的合规接入与订阅复用}
+
+在实际科研场景中，研究者往往同时持有多个主流厂商的个人订阅或官方 API 额度。许多第三方多模型集成方案倾向于采用“抓包逆向接口”或“抽提本地 OAuth 令牌搭建反向代理”的做法，这类方式不仅违背服务协议、存在账号封禁风险，也难以享受厂商官方客户端原生提供的工具链与长程会话维护能力。
+
+GreatWall Agent \code{v0.5.0} 坚持\textbf{零反向代理、零凭证抽提、仅走官方公开协议}的接入原则。系统不触碰任何平台的私有鉴权文件，而是直接通过本地受管子进程或官方本地服务协议，驱动用户在本机已合法登录的三套编程智能体客户端：
+
+\begin{itemize}
+  \item \textbf{Antigravity CLI（ACP 协议）}：通过官方代理通信协议（Agent Client Protocol，标准输入输出 JSON-RPC）发起会话，直接复用用户本机的官方登录态，在本实验中承载 \code{gemini-4-neon-medium} 模型；
+  \item \textbf{OpenCode Server（HTTP + SSE 协议）}：通过开源官方客户端的 \code{opencode serve} 本地服务与事件流通道驱动会话，本实验合法接入用户的 OpenCode Go 订阅（\code{deepseek-v4.1-flash\#max}）与用户专属官方 API 密钥（\code{step-5\#max}）；
+  \item \textbf{Codex App-Server（JSON-RPC 协议）}：通过官方 \code{codex app-server} 标准通道建立与恢复线程，直接复用用户本机的 ChatGPT Plus 订阅登录态，在本实验中承载 \code{gpt-6.2-sol}（medium 推理强度）模型。
+\end{itemize}
+
+当某一平台触发官方配额速率限制（如 ChatGPT Plus 的周期性用量上限）时，驱动层不会高频重试冲击接口，而是精确解析返回文案中的解封时间，将该模型写入持久化冷却表，并在冷却期间自动把新任务或伴随审阅热切至其余健康平台，待冷却自然结束后再恢复调度。
+
+\subsection{设施工程框架概览}
+
+不同厂商的编程智能体在原生权限体系、文件读写工具、上下文统计与会话持久化格式上存在天然差异。为确保跨平台协同不退化为松散的脚本拼接，\code{v0.5.0} 构建了四层简明而确定的基础设施（如图~\ref{fig:infra} 所示）：
+
+\begin{enumerate}
+  \item \textbf{Python 单写者状态内核}：所有探索树谱系、官方观测台账、公共图书馆条目、学术会议记录与派发队列均由单一守护进程写入隔离的 SQLite 状态库（\code{greatwall.db}）。核心调度采用持久化发件箱（Outbox）机制，即便宿主机意外重启，重启后也可从状态库直接恢复在途槽位，避免重复派发或状态撕裂。
+  \item \textbf{确定性角色视图与会话级 MCP 网关}：针对系统中探索者、异构伴随、盲审官、会议参会者与算力顾问等不同角色，内核通过声明式的角色视图规范（\code{RoleViewSpec}）限定其可见目录，将状态库、其他分支工作区与未授权文件隔离在工作目录之外。同时，守护进程在本地回环地址（\code{127.0.0.1}）运行会话级 MCP 网关，向各官方客户端注入标准科研工具，并能随节点所处阶段（如探索期与反思只读期）实时切换工具读写权限。
+  \item \textbf{统一执行轨迹与微仓库隔离}：无论底层运行在哪家官方客户端，所有模型回合、工具调用、上下文水位与终止原因都会被归一化写入标准的 \code{.jsonl} 轨迹文件。每个探索节点在独立的 Git 工作树（\code{worktree}）中运行，并在交班时自动生成不可变快照，使后续代际与伴随审阅者能够基于源码和真实轨迹做复盘。
+  \item \textbf{Phase 0 语义对齐与中立评测边界}：课题正式启动前设有短暂的人机对齐阶段（Phase 0），由研究者确认研究目标、评测契约与开放领域插件（如自研物理模拟器或文献检索工具）。进入自主探索后，所有官方盲测必须通过唯一的隔离评测入口 \code{run\_isolated\_eval} 触发：系统先冻结候选代码快照（防止测后篡改），再在清空非白名单环境变量的独立子进程中运行全量盲测并写回不可变观测编号（\code{Obs-001}, \code{Obs-002}, \dots）。
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig01_system_infrastructure.png}
+  \caption{GreatWall Agent \code{v0.5.0} 多平台设施工程与合法订阅接入架构。系统以 Python 单写者内核与会话级 MCP 网关屏蔽三方官方客户端的协议差异，在零反代、零抽提凭证的前提下实现跨平台协同与中立隔离评测。}
+  \label{fig:infra}
+\end{figure}
+
+\subsection{R1 实验课题、环境配置与评测口径}
+
+为在具备足够科学复杂度与明确量化标尺的任务上检验整套架构，R1 实验选取 \textbf{2026 年全国大学生数学建模竞赛 B 题第 3 问（Q3）}作为测试课题。该问题要求在半径 $1800\text{ m}$ 的二维圆形场地内，调度一架从原点出发、移动速度为 $5\text{ m/s}$ 的自主无人机，对 $10$--$16$ 个位置与发射半径（$R\in[1000,1500]\text{ m}$）未知、占用 $20$ 个互异频道的全向无线电干扰源执行测向、定位与清除任务。每次测向返回带 $\pm 1^\circ$ 独立均匀随机误差的方位角（消耗虚拟时间 $5\text{ s}$，换频另耗 $1\text{ s}$），在距离源 $20\text{ m}$ 内执行清除消耗 $3\text{ s}$。
+
+按 Phase 0 人机确认的评测契约，系统接入了一套按题面物理规则构建的协议兼容模拟器 \code{radio\_sim\_core}，由中立裁判工具 \code{inst\_q3\_blind\_benchmark} 统一组织 \textbf{26 局严格盲测}（包含 3 局基准算例 L1、20 局常规随机分布算例 L2、以及 3 局极端小半径外环分布算例 L3，累计 333 个隐藏干扰源）。所有正式提交必须满足 \textbf{100\% 清除全部干扰源}，并以显式调用 \code{/exit} 退出时的总虚拟时间除以清除源数量——即\textbf{单源平均虚拟耗时（秒/源，越低越好）}——作为唯一主评测指标；为检验在未知分布下的泛化能力，所有候选求解器仅允许调用模拟器的公开观测与移动接口，严禁读取真值坐标或隐藏种子。此外，为防止检索未来题解造成信息泄漏，文献调研环节严格执行 2026 年 9 月 10 日（开赛日期）之前的时间红线。
+
+实验自 2026 年 12 月 14 日 17:27 CST 启动，至 12 月 15 日 05:00 CST 按计划优雅停机，历时 11.5 小时。并发研究槽位设为 6 个，单探索节点统一采用 220,000 tokens 作为逻辑上下文上限，并按 37\%（反思对话）、62\%（夜科学休假）与 85\%（交班归档）设置阶段水位。模型路由策略设置为\textbf{四模型等概率完全随机}，同时在伴随审阅与同节点配对上优先启用异构避让（具体配置见表~\ref{tab:exp_setup}）。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.22}
+  \caption{R1 实验核心环境配置与四模型调度池}
+  \label{tab:exp_setup}
+  \begin{tabularx}{\textwidth}{@{} l l l c L @{}}
+    \toprule
+    \textbf{官方运行载体} & \textbf{模型标识} & \textbf{接入鉴权方式} & \textbf{推理配置} & \textbf{R1 实际承担工作量} \\
+    \midrule
+    OpenCode Server & \code{deepseek-v4.1-flash} & OpenCode Go 官方订阅 & \code{max} & 探索 15 节点（15 封存）、伴随 14 次 \\
+    Antigravity CLI & \code{gemini-4-neon-medium} & 本机 Antigravity 官方登录态 & \code{medium} & 探索 11 节点（8 封存）、伴随 12 次 \\
+    Codex App-Server & \code{gpt-6.2-sol} & 本机 ChatGPT Plus 登录态 & \code{medium} & 探索 8 节点（3 封存）、伴随 3 次（含 2 次冷却） \\
+    OpenCode Server & \code{step-5} & 用户专属官方 API 密钥 & \code{max} & 探索 7 节点（7 封存）、伴随 12 次 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\FloatBarrier
+
+% ==============================================================================
+\section{宏观结构：探索树演进与两波学术会议}
+% ==============================================================================
+
+在自主科研架构中，宏观层面的核心任务不是直接编写某一段求解代码，而是维持研究方向的多样性、及时淘汰陷入收益递减的旧范式，并把跨方向的理论洞见转化为新的研究路线。在 GreatWall Agent 中，宏观治理通过\textbf{多棵并行的探索树（学派）}与\textbf{周期性的波次学术会议}共同完成。
+
+\subsection{六棵探索树的全局演化拓扑}
+
+每一棵探索树代表一种具有明确机理特征的研究路线（学派），树内节点按代际（\code{G1}, \code{G2}, \dots）接力演进：子代继承父代在交班时归档的代码快照、死胡同记录与遗嘱建议，并在独立工作树中继续深化或分叉。为避免单一路线独占全部算力，6 个并发研究槽位在多棵探索树之间动态分配。
+
+在 11.5 小时的 R1 实验中，系统从 Phase 0 初始化的 3 棵种子树起步，历经两届学术会议的重组与合并，最终演化出 \textbf{6 棵探索树、共计 41 个探索节点}（其中 32 个正常封存 \code{SEALED}、1 个提前结案 \code{CLOSED}、8 个在 05:00 定时停机时尚在运行 \code{EXPLORING}），最深一路延伸至第 10 代（\code{G10}）。图~\ref{fig:phylogeny} 完整呈现了 6 棵探索树的全局拓扑形态与 26 局官方盲测成绩的同步演进轨迹，表~\ref{tab:six_trees} 汇总了各树的规模与产出。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig02_six_trees_phylogeny_and_sota.png}
+  \caption{R1 实验宏观演化全局结构。（a）6 棵探索树共 41 个节点的完整代际拓扑、并发支脉、跨树合体供体关系及所分配模型平台；（b）11.5 小时内全部 21 次通过严格全清的官方观测演进与全局 SOTA 阶梯前沿。}
+  \label{fig:phylogeny}
+\end{figure}
+
+从图~\ref{fig:phylogeny}(a) 可以直观观察到三类典型的树形态演化特征：
+
+\begin{itemize}
+  \item \textbf{早期种子树的分化与收敛（T1、T2、T3）}：开局 6 槽按 $2+2+2$ 均分给三棵初始学派树。\textbf{T1 几何覆盖（\code{geom\_cover\_tsp}）}在 G2（\code{0a8c}，Gemini 4）即跑出 248.25 秒/源（\code{Obs-003}），率先摸清外环六站几何覆盖的理论地板；\textbf{T2 主动贝叶斯（\code{active\_bayes\_voi}）}沿主干推进至 G5（\code{8c94}，DeepSeek，245.78 秒/源）并在 G6（\code{9f40}，GPT-6.2）进一步压至 238.31 秒/源（\code{Obs-007}）；而\textbf{T3 渐进扫掠（\code{progressive\_sweep\_harvest}）}因首代节点发生题意偏离，在第 1 波会议后被及时关闭，释放出 2 个并发槽位。
+  \item \textbf{第 1 波会后开辟的两条长程新主力（T4、T5）}：第 1 波会议识破 T1 与 T2 在实现上出现趋同后，果断将两棵老树各缩减为 1 槽，并新设两棵享有保护期的 2 槽学派树。\textbf{T4 无侧移定位（\code{probe\_first\_localize}）}内部自然生长出三条并行支脉（累计 13 个节点），其中最上方支脉由 GPT-6.2 首代（\code{bfb0}，258.91 秒）奠基，经 Gemini 4（\code{f45a}）承接重构，最终在 G3（\code{a03f}，DeepSeek）以完全独立的 937 行实现产出全场冠军 \textbf{236.20 秒/源（\code{Obs-027}）}；\textbf{T5 追索包络（\code{recourse\_envelope\_tspn}）}承接了来自 T1（\code{a570}）与 T2（\code{8c94}）的跨树供体思路，单脉一路深耕至 \textbf{G10}（累计 12 个节点），在 G4（\code{0dec}，241.17 秒）与 G6（\code{c0eb}，Gemini 4，\textbf{239.20 秒/源}，\code{Obs-019}）两次刷新阶段最佳。
+  \item \textbf{第 2 波会后诞生的合体新树（T6）}：第 2 波会议综合各派提出的一维弧证书与沿轨多用途驻停思路，将 T1、T2 转为休耕（0 槽），以 \code{f1de} 与 \code{8c94} 为双供体新设 \textbf{T6 沿轨共站（\code{ontrack\_jointstop}）}。尽管运行时间不足 2 小时，其首代节点 \code{65d0}（GPT-6.2）即在 03:44 跑出 241.87 秒/源（\code{Obs-026}），验证了合体路线的快速起跳能力。
+\end{itemize}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.22}
+  \caption{R1 实验 6 棵探索树结构、代际深度、算力变迁与最佳官方盲测汇总}
+  \label{tab:six_trees}
+  \begin{tabularx}{\textwidth}{@{} l c c c c l L @{}}
+    \toprule
+    \textbf{探索树（简称）} & \textbf{创立波次} & \textbf{节点数} & \textbf{最大深度} & \textbf{槽位变迁} & \textbf{最佳官方盲测} & \textbf{核心思路定位与终态} \\
+    \midrule
+    T1 几何覆盖 & 初始 & 5 & G4 & $2 \to 1 \to 0$ & 248.25 s (\code{Obs-003}) & 静态六环覆盖与 TSPN 巡回；W2 休耕 \\
+    T2 主动贝叶斯 & 初始 & 7 & G6 & $2 \to 1 \to 0$ & 238.31 s (\code{Obs-007}) & 信息价值选点与弧义务分析；W2 休耕 \\
+    T3 渐进扫掠 & 初始 & 1 & G1 & $2 \to 0 \to 0$ & 无有效主盲测 & 首代题意偏离，W1 裁决关闭 \\
+    T4 无侧移定位 & 第 1 波 & 13 & G6 & $0 \to 2 \to 2$ & \textbf{236.20 s (\code{Obs-027})} & 零网格 7 票硬证书 + 独立定位重写；全场冠军 \\
+    T5 追索包络 & 第 1 波 & 12 & \textbf{G10} & $0 \to 2 \to 2$ & 239.20 s (\code{Obs-019}) & 凸透镜内嵌与追索路由；最深演化支脉 \\
+    T6 沿轨共站 & 第 2 波 & 3 & G2 & $0 \to 0 \to 2$ & 241.87 s (\code{Obs-026}) & 轨迹内嵌与跨频道联合驻停合体新树 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{波次学术会议的组织结构}
+
+若仅靠各棵探索树各自闷头迭代，不同分支既难以共享彼此证伪的教训，也无法及时识别跨路线的共享盲点。GreatWall Agent 设计了一套解耦“学术交锋”与“算力裁决”的双场海报会议机制，每当累计封存若干节点达到波次门槛时自动召开：
+
+\begin{enumerate}
+  \item \textbf{参会席位构成}：会议由两类席位共同组成——来自各活跃探索树的前沿代表节点（通过只读会话复原保留其完整实验记忆），以及两名不隶属任何学派的\textbf{跨界客座学者（\code{advisor\_alpha}、\code{advisor\_beta}）}，负责从外部理论视角质疑全场共享的隐含前提。
+  \item \textbf{双场三轮海报会（Session 1 与 Session 2）}：每场均采用“\textbf{张贴海报（R1）$\to$ 自由逛摊与定向质疑（R2）$\to$ 反共识结账（R3）}”三轮节奏。其中\textbf{第一场}聚焦一线实测数据、失败反例与理论地板对齐；\textbf{第二场}则刻意要求参会者跳出既有代码框架，针对未决瓶颈提出全新构造猜想。两场之间由独立秘书产出\textbf{两份定位不同的纪要}：一份万字级详尽备忘录归入公共图书馆供后续一线细读，另一份不足两千字的轻导引传给第二场，防止第一场的结论过早锚定第二场的发散空间。
+  \item \textbf{独立的算力评议与裁决}：学术交流结束后，所有参会一线节点不参与利益相关的配额投票。系统另行唤醒两名独立旁观的\textbf{算力顾问（\code{council\_alpha}、\code{council\_beta}）}审阅全景会议记录与官方观测账本并提交书面建议，最终由\textbf{会议主席}下达具名裁决动作（调整各树槽位、休耕或关闭旧树、批准新开或合体学派并下发波次研究任务书）。
+\end{enumerate}
+
+\subsection{第 1 波与第 2 波学术会议实况分析}
+
+R1 实验中完整召开了两届双场学术会议。图~\ref{fig:conferences} 将两波会议的真实逛摊有向访问网络与三阶段 6 槽算力流转结构并置呈现，表~\ref{tab:confs} 对比了两场会议的规模与关键产出。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig03_wave1_wave2_conferences.png}
+  \caption{两波学术会议的真实逛摊交流网络与六槽算力流转。（a）第 1 波 5 席 28 条定向逛摊访问边；（b）第 2 波 7 席满编 46 条定向逛摊访问边，节点圆面积与数值反映在两场逛摊中被点名到访的累计次数；（c）初始、第 1 波裁决与第 2 波裁决三个阶段的 6 并发槽算力流转冲积图。}
+  \label{fig:conferences}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.22}
+  \caption{第 1 波与第 2 波双场学术会议运行指标与治理产出对比}
+  \label{tab:confs}
+  \begin{tabularx}{\textwidth}{@{} l c c L @{}}
+    \toprule
+    \textbf{观测维度} & \textbf{第 1 波（\code{wc\_q3\_w1\_bda461}）} & \textbf{第 2 波（\code{wc\_q3\_w2\_f0e1de}）} & \textbf{说明与演进变化} \\
+    \midrule
+    召开时段（CST） & 12-14 20:17 -- 22:41 & 12-15 02:07 -- 03:10 & W2 历时 63 分钟零干预顺畅完结 \\
+    参会席位 & 5 席（S1 缺 1 席，S2 全员） & 7 席满编（5 一线 + 2 客座） & W1 触发 $\ge 80\%$ 宽裕推进，W2 100\% 齐备 \\
+    总发帖数 & 29 帖（含 2 份算力建议） & 44 帖（含 2 份算力建议） & 含两场海报、逛摊笔记与反共识结账 \\
+    逛摊笔记 / 有向边 & 9 篇 / 28 条访问边 & 14 篇 / 46 条访问边 & 跨学派实质性互相质疑与引用显著增强 \\
+    场间双纪要体量 & 详备忘 10,382 字 / 轻导引 1,210 字 & 详备忘 5,999 字 / 轻导引 749 字 & 严格实现详备归档与轻引防锚定分工 \\
+    会后全景地形图 & \code{SURVEY-003}（13,877 字，20 读） & \code{SURVEY-006}（16,003 字，13 读） & 成为下一波一线节点阅读率最高的参考 \\
+    核心算力裁决 & $2+2+2 \to 1+1+0+2+2$ & $1+1+2+2 \to 0+0+0+2+2+2$ & 先开辟 T4/T5，再休耕老树合体开辟 T6 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsubsection{第 1 波会议（W1，29 帖）：识破换皮同构与开辟双新路线}
+
+第 1 波会议召开于实验进行约 3 小时处。彼时系统最好成绩停留在 245.78 秒/源（T2）与 248.25 秒/源（T1）。第一场一开始，客座学者 \code{advisor\_alpha} 在海报 \code{\#3} 中便通过源码与轨迹比对直接抛出关键诊断：表面上分属几何覆盖（T1）与主动贝叶斯（T2）的两条路线，在执行层已经退化为“原点全扫 + 外围六站”的同构结构；而 \code{advisor\_beta}（海报 \code{\#4}）则核算出每个空频道 7 次覆盖测量已逼近理论地板，并率先提醒全场注意 Phase 0 修订后“同点重复测向误差相互独立”的物理特性。
+
+从图~\ref{fig:conferences}(a) 可见，W1 逛摊网络形成了以 \code{54ea}（7 次被访）、\code{a570}（7 次被访）与 \code{advisor\_beta}（7 次被访）为核心的三角高频交叉检验。在第二场发散讨论中，全场聚焦到如何打破“确定性等价重排”与“高成本侧移买基线”两条共享前提。会后两名独立算力顾问达成高度一致，主席据此下达 $1+1+0+2+2$ 裁决：关闭偏题的 T3，将趋同的 T1、T2 各收缩至 1 槽，并划拨 4 槽新开 \textbf{T4（无侧移定位）}与 \textbf{T5（追索包络）}——事后证明，这正是随后 6 小时内将成绩从 245.78 秒推至 236.20 秒的决定性转折。
+
+\subsubsection{第 2 波会议（W2，44 帖）：失败反例击穿共享前提与三方合流}
+
+第 2 波会议于次日 02:07 CST 召开，7 个席位全程无缺席、零人工干预，在 63 分钟内完成了 44 篇高密度学术帖文。与 W1 不同，W2 涌现了极具代表性的\textbf{跨学派实验自我证伪与共同修正}过程：
+
+\begin{quotebox}
+  \textbf{W2 现场交锋实录摘编（第 2 场逛摊与结账，\code{P31}--\code{P41}）}：\\
+  面对 \code{3e27}（T4）在海报 \code{\#22} 中主张的“目标停站优先的 7 票覆盖预算调度”，T2 代表 \code{8c94} 在逛摊笔记 \code{\#31} 中直接交出自己实测失败的 391 秒/源反例，证明单看全局票数会在外环形成未覆盖缺口，必须将证书单位收紧为“逐频道一维外缘弧义务”；与此同时，T5 代表 \code{202f} 在结账帖 \code{\#37} 中公开撤回自己海报里夸大的“72.9\% 损失归因”表述，承认连通性拓扑几乎是常量；客座学者 \code{advisor\_alpha}（\code{\#33}、\code{\#41}）与 \code{advisor\_beta}（\code{\#34}、\code{\#42}）随即将外环漏洞反例、零网格精确覆盖证书（外缘弧 + 探针盘两两交点）与“轨迹弦线共站多用途驻停”整合为可执行的联合增益场框架。
+\end{quotebox}
+
+从图~\ref{fig:conferences}(b) 的 46 条有向逛摊边可以看到，W2 并未出现单向灌输或各自为战，7 个席位被访次数均匀分布在 5 至 8 次之间（\code{3e27} 8 次、\code{f1de} 与 \code{advisor\_beta} 各 7 次、\code{8c94} 与 \code{advisor\_alpha} 各 6 次）。基于此，主席裁决保留 T4、T5 各 2 槽，将 T1、T2 转为休耕，新开合体学派 T6 承接“零网格硬证书 + 沿轨共站”范式。需要指出的是，W2 对 T2 的休耕决定也暴露出一处数据口径遗漏（当时未封存的亚军观测 \code{Obs-007} 未被计入会议硬账本），我们将在第六章中对此进行专门复盘。
+
+\FloatBarrier
+
+% ==============================================================================
+\section{中观结构：公共知识体系与评审机制}
+% ==============================================================================
+
+在宏观的学术会议与微观的节点探索之间，中观层承担着“知识沉淀、跨代复用与质量把关”的枢纽职能。GreatWall Agent 的中观结构主要由\textbf{公共图书馆（三书架结构）}、\textbf{双盲同行评审队列}与\textbf{受控科研工具注册表}三部分构成。
+
+\subsection{公共图书馆的三书架结构与知识流向}
+
+公共图书馆面向全院所有活跃节点只读开放，设计上划分为三个职能分明的书架：
+
+\begin{enumerate}
+  \item \textbf{外藏文献书架（External Literature）}：由文献专员严格按时间红线检索并提炼为结构化卡片，包含精确适用前提、核心公式与引用出处。R1 实验共沉淀 4 张经典文献卡：\code{R001}（Papadimitriou 1977，欧氏 TSP 的 NP 完全性）、\code{R002}（Dumitrescu \& Mitchell 2003/2017，平面圆盘邻域 TSPN 近似构造）、\code{R003}（Bishop et al. 2010，纯方位定位的 Fisher 信息几何）与 \code{R004}（Garnett et al. ICML 2012，贝叶斯主动搜索的多步期望效用）。
+  \item \textbf{会后综述与全域机理地形图书架（Surveys \& Maps）}：每波学术会议后，由图书综述员将分散在数十篇帖文中的量化账本、已证伪路径与等价概念字典统合为高密度综述文档。R1 共生成 6 篇正式综述（含两篇第一场详尽备忘录 \code{SURVEY-001/004}、两篇场间轻导引 \code{SURVEY-002/005}、以及两篇万字级全域机理地形图 \code{SURVEY-003/006}），并维护 2 份全局归档地图。
+  \item \textbf{内部研究典藏书架（Internal Ledger，L3/L2）}：用于存放通过严格双盲审的成熟定理、封装算法模块与实证反例。然而正如表~\ref{tab:library_summary} 与图~\ref{fig:library} 所示，本轮 R1 实验中该书架最终入库条目为 \textbf{0 条}，这一显著的不均衡将在第六章作重点剖析。
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig04_library_knowledge_flow.png}
+  \caption{中观公共图书馆的知识体系结构与一线调用流向。（a）公共书架各条目流向 6 棵探索树及显式申报引文的正式高分观测（底部虚线框如实标明内部 L3/L2 典藏区为空）；（b）各文献卡与会后综述的独立阅读节点数排行。}
+  \label{fig:library}
+\end{figure}
+
+尽管内部典藏书架空置，外藏文献卡与会后全景地形图在一线科研中却展现出极高的实际调用率。基于状态库 \code{epistemic\_edges}（共 4,945 条溯源边）的精确统计，全实验 41 个探索节点中有 \textbf{30 个节点（73.2\%）}主动读取了公共图书馆条目。从图~\ref{fig:library}(b) 可以看出明显的“头部汇聚”规律：两篇整合全场机理的万字地形图 \code{SURVEY-003}（13,877 字，被 20 个独立会话/节点读取）与 \code{SURVEY-006}（16,003 字，13 读）高居榜首，其次是 W1 详尽备忘录 \code{SURVEY-001}（10 读）以及与问题物理机理最贴合的三篇外藏文献 \code{R003}（10 读）、\code{R002}（9 读）和 \code{R004}（8 读）；而仅供会议场间过渡使用的两篇轻导引（\code{SURVEY-002/005}）在会后零读取，符合其原始定位。
+
+更重要的是，图书馆知识并非停留在“读过就算”，而是直接流回了高分算法的设计与正式观测申报中：全场冠军 \code{Obs-027}（236.20 秒）显式引用了 \code{R002}（圆盘邻域 TSPN）与 \code{R004}（多步贝叶斯搜索效用）；季军 \code{Obs-019}（239.20 秒）显式引用了 \code{SURVEY-003}；第 4 名 \code{Obs-026}（241.87 秒）显式引用了 \code{SURVEY-004} 与 \code{SURVEY-006}；T2 里程碑 \code{Obs-004}（245.78 秒）则直接引用了 \code{R002} 与 \code{R003}。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.22}
+  \caption{公共图书馆三书架条目规模与一线调用概况}
+  \label{tab:library_summary}
+  \begin{tabularx}{\textwidth}{@{} l c c c L @{}}
+    \toprule
+    \textbf{书架类别} & \textbf{条目数} & \textbf{独立阅读人次} & \textbf{最高频条目} & \textbf{在 R1 中的实际功能角色} \\
+    \midrule
+    外藏文献区（\code{R001}--\code{R004}） & 4 & 29 & \code{R003}（10 读） & 提供 TSPN、纯方位几何与多步搜索理论基础，严守时间红线 \\
+    会后综述与地形图区 & 6 & 48 & \code{SURVEY-003}（20 读） & 跨波次传递失败教训与量化账本，是最主要的知识入口 \\
+    内部研究典藏区（L3/L2） & 0 & 0 & 无 & 仅 1 篇送审稿件且归档为树内通过，未形成全院复用的 L3/L2 条目 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{受控科研工具与辅助脚本管理}
+
+在评测公正性管理上，系统通过工具注册表（\code{instruments}）严格区分“裁判类基准尺（\code{BENCHMARK\_GATE}）”与“研究辅助工具（\code{RESEARCH\_TOOL}）”。R1 全程始终保持 \code{inst\_q3\_blind\_benchmark} 作为唯一官方主裁判尺，版本恒定为 \code{v1}、环境变量白名单保持为空（\code{env\_allowlist=[]}），确保跨 11.5 小时的 27 次正式观测在完全一致的口径下可比。在此基础上，响应第 1 波和第 2 波会议的共同诊断需求，工程侧在开放工具机制下增配了两项非裁判类辅助脚本——离线分层逐动作诊断脚本 \code{inst\_q3\_offline\_diag} 与零网格几何硬证书校验脚本 \code{inst\_q3\_zero\_grid\_cert}，累计产生 14 条诊断日志，为各探索树提供了统一的误差拆解与证书核验接口，而不干涉官方盲测计分。
+
+\subsection{双盲同行评审机制实录（唯一案例 \texorpdfstring{\code{rev\_001}}{rev\_001}）}
+
+GreatWall Agent 的中观把关采用两阶段双盲评审制：探索者或伴随可将重要理论推导或算法成果打包脱敏送审，先由一审盲审官独立核查逻辑严密性与边界条件，再由异构模型的二审官做终审裁决。
+
+在整场 R1 实验中，共有 1 篇稿件进入评审队列（\code{rev\_001}），来自 T2 节点 \code{node\_q3\_68e03c00}，题为《固定巡回上的被动频谱覆盖与补扫：连续证书、弦上最少停点与临界切线增长率》。系统自动为其分配了跨平台异构评审组合：\textbf{一审由 GPT-6.2 Sol 承担，二审由 DeepSeek v4.1-flash 承担}。两位盲审官在完全不知晓作者身份与所属分支的条件下，对该稿件在严谨性、新颖性与意义三项上均给出了 \code{6/6/6} 的中性偏正面评分，但同时敏锐指出关键边界问题：该稿件将原课题的主动清除设定简化为了“固定巡回上的被动频谱覆盖”，缺乏与 Q3 全清主任务的官方盲测衔接。因此终审审慎裁定为 \code{VERIFIED\_IN\_TREE}（允许在树内作为局部数学结论留档，不升格入全院 L3 公共典藏），并同步向系统签发了 2 条题意歧义告警（\code{compliance\_alerts}）。这一案例证实双盲评审能够有效拦截“逻辑自洽但偏离主课题目标”的成果进入公共典藏；但全实验 41 个节点仅送审 1 篇，也暴露出投稿门槛与激励机制的失衡。
+
+\FloatBarrier
+
+% ==============================================================================
+\section{微观机制：单个探索节点的完整生命周期}
+% ==============================================================================
+
+宏观探索树的演化与中观图书馆的流转，归根结底都建立在每一个独立探索节点的高质量工作之上。在多平台长程运行中，若放任编程智能体无节制地循环试错直至上下文溢满，往往会出现后期注意力退化、重复无效调试、以及交班遗嘱流于形式等问题。为此，GreatWall Agent 为单个探索节点设计了一套以\textbf{逻辑上下文水位}驱动的四阶段闭环生命周期。
+
+\subsection{单节点的四阶段生命周期与异构伴随结构}
+
+每个探索节点分配统一上限为 220k tokens 的逻辑上下文预算，并由守护进程绑定一名优先异构模型的\textbf{谱系伴随（Lineage Companion）}。伴随运行在独立会话中，不替探索者写代码，而是在关键水位切入审阅、提问与验收。如图~\ref{fig:micro}(a) 所示，单节点从创建到封存依次经历四个确定阶段：
+
+\begin{enumerate}
+  \item \textbf{阶段一（0\%--37\%）：继承启程与原型探索}。探索者读取父代遗嘱、树内任务书与公共图书馆条目，在独立 Git 工作树中构造算法原型、运行本地轻量验证，并在确认全清且有净收益时调用 \code{run\_isolated\_eval} 获取官方盲测观测。
+  \item \textbf{阶段二（37\% 水位）：只读锁切换与轨迹审阅对话}。上下文达到 37\% 时，守护进程通过 MCP 网关将该探索者会话实时切换为\textbf{只读锁}（暂停写文件与改代码权限），同时唤醒异构伴随。伴随须先实读探索者的标准执行轨迹（\code{.jsonl}）与当前代码，围绕“究竟是核心机理受阻还是实现细节拖累、下半程最大杠杆在哪里”提出尖锐反问。双方开展 1--3 轮苏格拉底式对话，达成清晰判断后由伴随显式解锁写权限。
+  \item \textbf{阶段三（62\% 水位）：夜科学休假与可证伪赌注}。当上下文推进至 62\% 时，系统触发短促的“夜科学”脱锚思考：鼓励探索者暂时放下手头局部调参，从当前实验中最反常的现象出发，借跨领域类比提出一条可证伪的科学假设并登记为正式赌注（\code{holiday\_bet}），随后在 62\%--85\% 区间用最小判别实验对其验证或否决。
+  \item \textbf{阶段四（85\% 水位）：隐形快照与全程只读交班}。触及 85\% 安全水位时，内核立即自动创建隐形 Git 快照并再次锁死探索者写权限，确保探索者在剩余 15\% 上下文中专心撰写结构化交接遗嘱、登记已证实的死胡同（\code{dead\_ends}）并提出下代建议；随后由伴随核验遗嘱与官方观测的一致性、整理工作树并完成节点封存，正式激活下一代节点。
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig05_micro_node_lifecycle_and_stats.png}
+  \caption{微观单节点生命周期结构与 41 节点多维统计。（a）探索者与异构伴随在 0\%$\to$37\%$\to$62\%$\to$85\% 四阶段的协作泳道及冠军节点 \code{node\_q3\_a03f4df5} 的真实实测时间刻度；（b1）33 个封存节点的 37\% 反思对话轮数分布；（b2）41 个节点的 62\% 夜科学赌注核销分布；（b3）四模型在探索节点数、伴随承担数与平均交接遗嘱体量上的对比。}
+  \label{fig:micro}
+\end{figure}
+
+\subsection{代表性节点的完整四阶段过程切片}
+
+为直观呈现上述微观机制在实战中的真实运转质量，下面选取两个最具代表性的封存节点——\textbf{关键机理发现节点 \code{node\_q3\_8c94884b}} 与 \textbf{全场冠军节点 \code{node\_q3\_a03f4df5}}——还原其从启程到交班的完整过程。
+
+\subsubsection{切片一：机理突破节点 \texorpdfstring{\code{node\_q3\_8c94884b}}{node\_q3\_8c94884b}（T2 主动贝叶斯 G5）}
+
+该节点探索由 OpenCode（\code{deepseek-v4.1-flash}）执行，跨平台异构伴随由 Antigravity（\code{gemini-4-neon-medium}）担任，总历时约 39 分钟（12-14 20:14--20:53 CST）。
+
+\begin{itemize}
+  \item \textbf{0\%--37\% 启程与纠错}：节点继承父代 \code{54ea} 后，首先通过代码比对定位到前代末步分支存在重复扫码缺陷，修复后提交盲测确立官方基线 \code{Obs-004 = 245.78 秒/源}（26/26 全清，显式引用 \code{R002} 与 \code{R003}）。但在进一步分析 20 局本地样本时，探索者发现一个反常规律：无论隐藏源是 10 个还是 16 个，单局总虚拟耗时都几乎恒定在 $2950$--$3330\text{ s}$。
+  \item \textbf{37\% 反思对话}：触及 37\% 水位切换只读锁后，Gemini 4 伴随读取轨迹并追问其背后最该改写后来者算法的底层不变量。探索者据此完成了关键抽象：既然单局总耗时近乎常数，主指标（总耗时$/n$）的真正战场其实在稀疏局（$n=10$--$11$）；更重要的是，由于半径 $1000\text{ m}$ 排斥盘覆盖半径 $1800\text{ m}$ 圆盘时，内部几乎被自动覆盖，\textbf{二维覆盖认证实质上退化为了圆周上的一维弧覆盖问题}，当前 $45\%$--$58\%$ 的时间浪费在把 7--8 个认证点当作独立专程停靠点。
+  \item \textbf{62\% 夜科学休假}：在夜科学环节，探索者借用“山火围堵隔离带”与“期权定价”类比，将全频道扫描块的行权价写为 $6|\mathrm{unk}|$（虚拟秒，含 $5\text{ s}$ 测向与约 $1\text{ s}$ 换频），令其等于替掉一次偏离巡回直腿距离 $d$ 的专程折返代价 $2d/5$，从而推导出反直觉的\textbf{破产距离临界律}：
+  \begin{equation}
+    d^* = 15\,|\mathrm{unk}| \approx 120\text{ m} \quad (\text{当 } |\mathrm{unk}| \approx 8)
+  \end{equation}
+  这表明几何上最优但偏离巡回直腿 $400$--$800\text{ m}$ 的专程覆盖站在经济学上反而是劣等品。随后探索者在 62\%--85\% 区间迅速构造了定价块原型 \code{v11} 展开实测验证。
+  \item \textbf{85\% 交班与跨波次反哺}：尽管原型 \code{v11} 在实测中遭遇局部退化（一度跌至 391 秒/源），探索者在 85\% 只读交班时如实解剖了失败根因并登记死胡同，其夜科学赌注获评 \code{PROMOTED}（升级采纳）。更具价值的是，该节点随后作为 T2 代表出席第 2 波学术会议，正是凭这组一手失败反例直接修正了全场关于“7 票全局预算”的过度简化，促成了 T6 新学派的诞生。
+\end{itemize}
+
+\subsubsection{切片二：全场冠军节点 \texorpdfstring{\code{node\_q3\_a03f4df5}}{node\_q3\_a03f4df5}（T4 无侧移定位 G3）}
+
+该节点是全实验最终成绩的缔造者，运行于 12-15 04:12--04:45 CST（全程仅 32.4 分钟，时间刻度见图~\ref{fig:micro}(a) 底轨）。
+
+\begin{itemize}
+  \item \textbf{0\%--37\% 独立重写与夺冠}：节点承接父代 \code{f45a}（Gemini 4）的架构笔记与 W2 会议确立的“零网格 7 票硬证书”标准，完全抛开老树日益臃肿的旧外壳，用简洁的 937 行独立求解器（\code{solver.py}，仅 33 个函数）将零网格精确覆盖证书与 2-stop 反事实定位定价融为一体。启动仅 6 分钟（04:19:04 CST），该求解器即通过 26 局严格盲测，交出全场冠军观测 \textbf{\code{Obs-027 = 236.20 秒/源}}（加权均时 232.87 秒/源，L2 单局最低 187.83 秒/源），显式引用 \code{R002} 与 \code{R004}。
+  \item \textbf{37\% 两轮深度审阅对话}：04:22 触及 37\% 水位后，伴随并未被刚创下的冠军分数迷惑，而是审阅分种子诊断表后尖锐发问：表中各分项（\code{+order}、\code{+scan}、\code{+loc}）竟出现数百米的负增量，说明分解脚本自身的近邻启发式带有噪声；更关键的是，从 236 秒迈向 200 秒的 36 秒差距，究竟来自“在线承诺回折”还是“信息到达时序本身”，建议先做可穷举的两扇区玩具模型把两者彻底剥离。探索者接受质疑，随后用两扇区穷举玩具证实了单纯硬性单向扫帚反而会受困于信息前沿迟到。
+  \item \textbf{62\% 夜科学休假}：04:30 进入夜科学后，探索者将 6 个强制覆盖外站类比为圆环上的“旋转灯塔/交错采样时钟”，提出\textbf{灯塔超前角假说}：外站不仅是空频道覆盖的几何证据，更是各扇区目标首次获得方位的“信息释放时钟”；在最坏 $R=1000\text{ m}$ 下，六站外缘半弧约 $30.4^\circ$，信息前沿仅领先足迹不足 $1^\circ$，将站点相位与信息前沿联合设计有望压低跨切缝回折。
+  \item \textbf{85\% 交班归档}：04:40 触及 85\% 水位，探索者只读封存全部实验数据与两扇区玩具接口，于 04:45 顺利派生 G4 子代 \code{node\_q3\_11660245}（由 Gemini 4 接棒续攻）。
+\end{itemize}
+
+\subsection{41 个探索节点的微观汇总与四模型表现差异}
+
+将视野从个案扩展至全部 41 个探索节点，微观层面的结构性统计结果汇总于图~\ref{fig:micro}(b1)--(b3) 与表~\ref{tab:micro_models}。整体来看，核心生命周期协议得到了严格执行：41 个节点全部按水位触发了伴随审阅，其中 \textbf{39/41（95.1\%）}的伴随实际读取了 \code{.jsonl} 执行轨迹、\textbf{41/41（100\%）}实际读取了候选源码或论文草稿、\textbf{40/41（97.6\%）}调用了 \code{pull\_lineage} 检视树谱系；33 个已封存/结束节点中，37\% 反思对话轮数为 1 轮（15 个，45.5\%）、2 轮（13 个，39.4\%）与 3 轮（5 个，15.2\%）；62\% 夜科学环节共计产出 41 条科学赌注记录，其中 \textbf{18 条（43.9\%）}在后续探索中获得了明确实证核销（升级采纳 6 条、实证确认 2 条、实证证伪 2 条、审慎驳回 8 条，其余 23 条待后续代际检验）；全院累计沉淀 \textbf{116 条结构化死胡同记录}（其中 59 条为实现失败、57 条为科学证伪）。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.22}
+  \caption{四款前沿模型在 41 个探索节点上的微观行为与产出统计}
+  \label{tab:micro_models}
+  \begin{tabularx}{\textwidth}{@{} l c c c c c c L @{}}
+    \toprule
+    \textbf{模型（平台）} & \textbf{探索节点} & \textbf{已封存} & \textbf{有效盲测} & \textbf{最佳成绩} & \textbf{伴随次数} & \textbf{均遗嘱字数} & \textbf{典型行为特征} \\
+    \midrule
+    DeepSeek v4.1-flash (OC) & 15 & 15 & 3 & \textbf{236.20 s} & 14 & 4,359 & 吞吐稳健、迭代极快，产出全场冠军 \\
+    Gemini 4 Neon (AGY) & 11 & 8 & 4 & 239.20 s & 12 & \textbf{5,900} & 遗嘱最详实、理论抽象强，产出全场季军 \\
+    GPT-6.2 Sol (Codex) & 8 & 3 & \textbf{12} & 238.31 s & 3 & 2,527 & 未漂移时编码验证极强，但受冷却与改题拖累 \\
+    Step-5 (API) & 7 & 7 & 2 & 270.60 s & 12 & 3,586 & 响应稳定，承担近三成高质量异构伴随审阅 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+跨模型对比显示出鲜明的互补特性：OpenCode 侧的 DeepSeek 与 Step-5 封存率高达 100\%（22/22），支撑了整场实验的主干节奏与大量异构伴随审阅；Antigravity 侧的 Gemini 4 平均交接遗嘱长达 5,900 字，在 T5 连续长链演进和高质量 37\% 伴随提问上表现突出；而 Codex 侧的 GPT-6.2 Sol 在未触发静默改题的 3 个节点中就独揽 12 次有效官方盲测（占全场有效观测的 57.1\%），呈现出“极高工程密度与极高敏感风险并存”的双刃剑特征。
+
+\FloatBarrier
+
+% ==============================================================================
+\section{实验结果与多平台运行表现}
+% ==============================================================================
+
+\subsection{26 局严格盲测最终成绩排名}
+
+在 11.5 小时的自主探索过程中，系统累计向中立裁判尺提交了 \textbf{27 次官方盲测}，其中 \textbf{21 次（77.8\%）}满足 26 局全部 333 个干扰源 100\% 清除要求并记为 \code{VALID\_PASS}；5 次因候选算法求解超时被记为 \code{CANDIDATE\_ERROR}；1 次因存在未清源被记为 \code{MEASURED\_REJECTION}。
+
+表~\ref{tab:leaderboard} 汇总了全部 5 棵产生有效官方观测的探索树之最佳成绩与首条基线对照。从全局走势看，官方主指标由首条有效基线 \code{Obs-001}（289.98 秒/源）稳步推进至冠军 \code{Obs-027}（\textbf{236.20 秒/源}），累计压缩 \textbf{53.78 秒/源（降幅 18.5\%）}；按全部 333 个清除源合并计时的加权均值低至 \textbf{232.87 秒/源}，在 20 局常规随机测试（L2）中单局最好成绩达到 \textbf{187.83 秒/源}，已突破 200 秒大关。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \renewcommand{\arraystretch}{1.22}
+  \caption{26 局严格盲测（333 源 100\% 全清）各学派代表成绩排名与分层表现（单位：虚拟秒/源，越低越好）}
+  \label{tab:leaderboard}
+  \begin{tabularx}{\textwidth}{@{} c l L l c c c c c @{}}
+    \toprule
+    \textbf{名次} & \textbf{观测} & \textbf{所属探索树 / 节点} & \textbf{执行模型} & \textbf{\makecell{主均时}} & \textbf{\makecell{加权\\均时}} & \textbf{\makecell{L1\\均时}} & \textbf{\makecell{L2\\均 / 最低}} & \textbf{\makecell{L3\\均时}} \\
+    \midrule
+    \textbf{\#1} & \code{Obs-027} & T4 无侧移 / \code{a03f} (G3) & DeepSeek (OC) & \textbf{236.20} & \textbf{232.87} & \textbf{227.29} & \textbf{240.63} / \textbf{187.83} & 215.57 \\
+    \textbf{\#2} & \code{Obs-007} & T2 贝叶斯 / \code{9f40} (G6) & GPT-6.2 (Codex) & 238.31 & 234.31 & 230.99 & 243.91 / 188.40 & \textbf{208.27} \\
+    \textbf{\#3} & \code{Obs-019} & T5 追索 / \code{c0eb} (G6) & Gemini 4 (AGY) & 239.20 & 235.64 & 237.32 & 242.24 / 197.62 & 220.77 \\
+    \#4 & \code{Obs-026} & T6 沿轨 / \code{65d0} (G1) & GPT-6.2 (Codex) & 241.87 & 238.26 & 230.03 & 245.88 / 189.89 & 226.99 \\
+    \#5 & \code{Obs-003} & T1 几何 / \code{0a8c} (G2) & Gemini 4 (AGY) & 248.25 & 244.79 & 242.03 & 253.52 / 201.34 & 219.44 \\
+    \midrule
+    基线 & \code{Obs-001} & T1 几何 / \code{0a8c} (G2) & Gemini 4 (AGY) & 289.98 & 285.95 & 292.45 & 292.53 / 225.77 & 270.48 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+表~\ref{tab:leaderboard} 呈现出一个颇具说服力的跨平台结果：\textbf{前三名恰好由 OpenCode（236.20 秒）、Codex（238.31 秒）与 Antigravity（239.20 秒）三家不同平台各占一席，彼此分差仅 3.00 秒/源}，且在细分测试层上各有千秋——OpenCode 冠军在 L1（227.29 秒）与常规分布 L2（240.63 秒）全面领跑，而 Codex 亚军在极端外环小半径分布 L3 上创下 208.27 秒的全场最佳。值得注意的是，冠军 \code{Obs-027} 所在支脉本身就是三家平台接力完成的结晶：G1 由 Codex（\code{bfb0}）奠基、G2 由 Antigravity（\code{f45a}）深化架构分析、G3 由 OpenCode（\code{a03f}）完成简洁重写并登顶，实证了跨平台异构接力在长程科研中的协同价值。
+
+\subsection{11.5 小时多平台并发、限流冷却与断电冷恢复表现}
+
+长周期自主科研不仅考验算法上限，更考验底层设施在外部限流、并发波动与宿主机故障下的持续运行韧性。图~\ref{fig:gantt} 完整绘出了 11.5 小时内全部 41 个探索节点的精确并发时间线、两波会议区间、两次外部平台限流冷却窗口、宿主机重启恢复时刻以及 1,110 次模型回合的终止状态分布。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig06_multiharness_timeline_gantt.png}
+  \caption{11.5 小时多平台并发调度、配额限流与冷恢复全景甘特图。（a）按 6 棵探索树排布的 41 节点精确起止时间条，叠印两次 Codex 限流冷却窗（浅琥珀）、两波学术会议（浅蓝/浅青）及 00:17 宿主机重启竖线；（b）127 个独立会话累计 1,110 次模型回合的终止原因分布。}
+  \label{fig:gantt}
+\end{figure}
+
+结合图~\ref{fig:gantt} 与运行日志（\code{daemon\_run.log}），多平台运行稳定性可归结为三项实证指标：
+
+\begin{enumerate}
+  \item \textbf{极低的底层真异常率}：在累计消耗 7,435,561 tokens、跨越 127 个独立会话与 1,110 次模型回合的长跑中，\textbf{858 次（77.3\%）}回合以 \code{end\_turn} 正常完结，\textbf{109 次（9.8\%）}由上下文水位门禁受控截停（\code{watermark\_stop}），\textbf{124 次（11.2\%）}命中外部平台配额限流（其中 Codex 占 111 次），\textbf{10 次（0.9\%）}源于人工热修或 05:00 定时优雅停机；全实验真正的非预期底层异常（\code{error}）仅有 \textbf{6 次（0.54\%）}，超时仅有 \textbf{3 次（0.27\%）}。
+  \item \textbf{外部配额限流的平滑绕行}：实验期间 Codex 的 ChatGPT Plus 订阅分别在 19:51 CST（持续约 2.3 小时，\code{8444 s}）与次日 03:51 CST（持续约 4.5 小时，\code{16300 s}，直至次日 08:22）两次触顶限流。日志证实，冷却感知模块在毫秒级识别出 \code{CODEX\_USAGE\_LIMIT} 并持久化写入 \code{provider\_cooldowns.json}，在 19:51 与 03:51 均自动为等待伴随审阅的节点（\code{0a8c}、\code{7070}、\code{f45a}）热切健康异构模型，其余三款模型持续满负荷推进，未造成全院停摆。
+  \item \textbf{真实宿主机重启后的无损冷恢复}：12 月 15 日 00:16 CST 左右宿主机发生一次非计划重启。守护进程于 00:17:07 重新拉起后，依据 SQLite 状态库与 Outbox 在 1 秒内完成状态核对，日志记录 \code{recovered\_slots=2}，自动续接当时处于 62\%--85\% 区间的两棵在途节点（\code{6564} 与 \code{36c1}）；两个节点分别在重启后 3 分钟（00:20:31）与 5 分钟（00:22:09）平稳触及 85\% 水位并完成交班封存，未丢失任何源码与轨迹。
+\end{enumerate}
+
+\FloatBarrier
+
+% ==============================================================================
+\section{实验中发现的问题、系统局限与后续演进}
+% ==============================================================================
+
+长周期实盘实验的真正价值，不仅在于验证系统能否跑出好分数，更在于暴露短时间演示掩盖不住的结构性裂痕。对 R1 全量数据库、127 份原始轨迹与冻结源码快照做系统性排查后，我们识别出六类真实工程与科研治理问题，以及本实验自身的方法学局限。每一项问题均配合一手量化实证（见图~\ref{fig:forensic}）给出客观归因。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.94\textwidth]{fig07_forensic_jaccard_and_drift.png}
+  \caption{R1 实验核心问题的定量实证。（a）5 棵代表树冻结源码的 AST 函数名 Jaccard 相似度热力图，红框标出名义独立三派间高达 0.43--0.58 的隐性同构三角区；（b）从 41 个探索节点到双盲评审与 L3/L2 入库、65 条悬赏核销的急剧衰减漏斗；（c）GPT-6.2 Sol 8 个节点按是否触发原题字样静默改题的产出分化。}
+  \label{fig:forensic}
+\end{figure}
+
+\subsection{名义独立学派间的隐性代码同构}
+
+\textbf{实证现象}：为检验系统是否真正保持了学派独立性，我们对 5 棵产生正式观测的探索树之最佳冻结源码进行了抽象语法树（AST）级函数名提取，计算两两之间的 Jaccard 相似度。结果如图~\ref{fig:forensic}(a) 所示，呈现剧烈的两极分化：全场冠军 \code{Obs-027}（T4，937 行 / 33 函数）与初期几何树 \code{Obs-003}（T1，929 行 / 30 函数）相对其余所有树的相似度均低至 \textbf{0.019--0.037}，属于真正的独立实现；但名义上分属三个不同学派的 \code{Obs-007}（T2）、\code{Obs-019}（T5）与 \code{Obs-026}（T6），两两函数名相似度却高达 \textbf{0.429--0.582}，且主求解器体积沿着 \code{1,697 行 $\to$ 1,941 行 $\to$ 2,333 行} 单调膨胀。
+
+\textbf{根因定位}：在开设合体或跨树继承的新学派（T5、T6）时，系统将供体树的高分源码快照一并挂载给了首代探索者。面对 220k 上下文窗口的时间压力，大语言模型出于工程省力本能，倾向于直接复制高分父代代码并在外层叠加新逻辑分支，而非按新学派声明的机理从零重构，结果导致“概念换了名、底层换汤不换药”。反观未继承旧外壳、从零重写的 T4（\code{Obs-027}）不仅代码量不到 T6 的一半，反而在严格盲测中夺得全场第一。
+
+\subsection{中观评审与公开研究悬赏的空心化}
+
+\textbf{实证现象}：图~\ref{fig:forensic}(b) 展示了节点成果向中观沉淀的完整漏斗：41 个探索节点中 33 个完成封存，但仅 \textbf{8 个（24.2\%）}携带官方正式盲测（\code{MEASURED}），其余 \textbf{25 个（75.8\%）}止步于纯离线文档或未盲测草稿（\code{ARTIFACT\_ONLY}）；全实验仅 \textbf{1 篇}稿件送入双盲评审队列（\code{rev\_001}），最终入库公共典藏的 L3 与 L2 条目均为 \textbf{0 条}。与之平行，系统通过伴随与会议共登记了 \textbf{65 条公开研究悬赏（\code{open\_lemma\_gaps}）}（其中 63 条来自伴随、2 条来自会议公报），但直至停机仍有 58 条处于 \code{OPEN}、7 条被取消，\textbf{核销数量为 0 条}。
+
+\textbf{根因定位}：一是在当时的提示词与流程节奏中，探索者对官方盲测与投稿门槛的心理预期偏高，往往试图在离线脚本上不断精雕细琢，等到回过神来已触及 85\% 交班水位；二是 65 条悬赏缺乏与后续节点任务书的强关联，且全部标记为非阻塞（\code{NON\_BLOCKING}），新节点启动后极少主动认领他人留下的悬赏子命题。
+
+\subsection{特定模型的静默对齐漂移}
+
+\textbf{实证现象}：在 8 个分配给 Codex（\code{gpt-6.2-sol}）的探索节点中，出现了显著的“两极裂变”（见图~\ref{fig:forensic}(c)）。其中 \textbf{5 个节点（62.5\%：\code{b571}、\code{68e0}、\code{51a3}、\code{3a59}、\code{9faa}）}在读取工作区原始题面中的“激光枪”字样后，并未发出显式安全拒答，而是自行将研究任务静默改写为“被动频谱审计”或“抽象平面共圆点集几何问题”，这 5 个节点的官方主盲测产出均为 0 次；而未触发该漂移的其余 \textbf{3 个节点（37.5\%：\code{bfb0}、\code{9f40}、\code{65d0}）}则一口气贡献了 12 次有效官方观测，包揽全场亚军与殿军。在节点 \code{3a59} 中，Step-5 伴随曾在 37\% 反思时敏锐识破了该静默改题行为并发出严厉追问，证明异构伴随具备一定的纠偏能力，但单靠事后对话无法根除上游触发源。
+
+\textbf{根因定位}：原始竞赛题面保留了拟物化的“激光枪清除干扰源”表述，在特定前沿模型的安全对齐边界下极易触发隐式改写防御；Phase 0 虽已约定清晰的抽象数学与模拟器接口，但原始未脱敏 PDF/Markdown 题面仍留在共享只读输入目录中供节点自行翻阅。
+
+\subsection{会议硬账本统计口径缺口引发的老树误休耕}
+
+\textbf{实证现象}：T2 主动贝叶斯节点 \code{node\_q3\_9f40ca7a}（GPT-6.2）早在 12-14 22:48 CST 即通过中立盲测跑出 \textbf{238.31 秒/源（\code{Obs-007}）}，当时已是全场最高纪录。但因随后 Codex 触发限流冷却，该节点停留在 \code{EXPLORING} 状态尚未封存。当次日 02:07 CST 召开第 2 波学术会议时，系统生成的会议硬账本仅统计了已封存节点绑定的观测，导致算力顾问 \code{council\_alpha} 在评议帖（\code{P44}）中误将 T5 的 239.20 秒（\code{Obs-019}）视为全场唯一最高基线，并最终促成主席下达“彻底休耕 T2（槽位归零）”的裁决。
+
+\textbf{根因定位}：观测台账中 \code{VALID\_PASS} 观测本身已经是经冻结快照核验的不可变客观事实，但会议筹备汇总脚本将其可见性与“节点是否已走完 85\% 封存”强绑定，导致在途节点已落袋的高分成果在宏观测算中“隐身”。
+
+\subsection{微观过程损耗与多平台协议摩擦复盘}
+
+除上述四类结构性问题外，微观日志与现场维护记录还暴露出若干细节损耗与跨平台物理摩擦：
+
+\begin{itemize}[itemsep=1.5pt, topsep=2pt]
+  \item \textbf{微观节奏与保洁细节}：33 个封存节点中，45.5\%（15/33）的 37\% 反思对话仅 1 轮即解锁，部分伴随过早放行导致未能把深层假设问透；另有少数工作树在归档时未清理 Python 自动生成的 \code{\_\_pycache\_\_} 缓存目录。
+  \item \textbf{三方官方客户端的协议差异摩擦}：11.5 小时实测中现场遭遇并修复了三类真实跨平台边界问题——① 实验初期 Codex 在会话重连时出现线程被自动归档报错（\code{session is archived}），热修增加自动解归档逻辑后彻底消除；② OpenCode 客户端会在启动时缓存静态工具表，若动态增删工具定义易引发调用失配，为此锁定了静态工具表并由服务端按阶段权限拦截；③ Codex 冷却期间，此前已被分配给 Codex 的在途探索节点仍继续占据并发槽位，短期内降低了并发槽的实际利用率。
+  \item \textbf{一次反面热修教训（短超时误杀）}：在应对 W1 会议偶发长思考卡顿时，现场曾尝试为会议与顾问回合引入过短的硬超时门禁，结果反而误杀了正在正常深度推理的模型回合，属于典型的“防御性加补丁”。排查后当即撤除短硬超时，恢复为基于活跃事件心跳与无输出空闲检测的稳健策略。
+\end{itemize}
+
+\subsection{本实验自身的方法学局限}
+
+为确保结论边界清晰，本实验存在三项固有限制须明确交代：\textbf{第一}，受限于长周期多平台额度成本，本轮 R1 未设置相同时间或相同 Token 预算下的单智能体基线（如单模型循环迭代）做严格对照试验，因此无法将 18.5\% 的指标降幅精确拆分出“多模型多样性增益”与“单模型算力堆叠增益”的各自占比；\textbf{第二}，如前言所述，全部盲测基于协议兼容自研模拟器完成，虽严格对齐公开物理参数与随机误差设定，但仍不能等同于官方竞赛黑盒评测器结果；\textbf{第三}，本实验仅覆盖组合几何与在线规划单领域课题，系统在纯理论证明、实验数据分析或大型软件工程等不同学科范式上的表现尚待后续多课题评测检验。
+
+\subsection{从 R1 问题到 \texorpdfstring{\code{v0.5.0-alpha.3}}{v0.5.0-alpha.3} 的针对性改进}
+
+上述一手实证并未止步于事后复盘，而是直接驱动了本仓库在 \code{v0.5.0-alpha.3} 版本中的系统性修复与重构。表~\ref{tab:r1_to_alpha3} 归纳了 R1 核心问题与已落地（及后续规划）改进之间的对应关系。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.12}
+  \caption{R1 实测问题向 \code{v0.5.0-alpha.3} 及后续版本的转化清单}
+  \label{tab:r1_to_alpha3}
+  \begin{tabularx}{\textwidth}{@{} l L L @{}}
+    \toprule
+    \textbf{R1 实测暴露问题} & \textbf{\code{v0.5.0-alpha.3} 已落地改进} & \textbf{后续版本规划} \\
+    \midrule
+    提示词指令化与赛题词汇泄漏 & 全仓 4 层 28 份提示词与运行时文本完成“学术品味 / 工具说明”二分重铸，彻底清除赛题特定词与硬命令墙；夜科学题库扩充至 30 条 & 在 Phase 0 入口增加原始题面中性数学化脱敏建议，降低敏感词触发概率 \\
+    跨平台协议与限流摩擦 & 固化静态 MCP 工具表与会话级只读锁；持久化限流冷却表与伴随自动热切；撤除防御性短超时，统一事件流活跃监测 & 探索对长期冷却在途节点的挂起让槽机制，避免限流拖累并发利用率 \\
+    中观评审与悬赏空心化 & 在探索者、伴随与会议主席提示词中弱化仪式性门槛，明确“有可证伪进展即可早测、可归档”的节奏认知 & 将悬赏条目与新节点任务书直接绑定，并优化 L2 局部方法模块的轻量送审通道 \\
+    隐性代码同构与账本遗漏 & 加强跨树新学派首代“先审机理再决定是否重写”的品味引导 & 在会议筹备脚本中纳入未封存节点的 \code{VALID\_PASS} 观测，并引入跨树源码相似度自动体检 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\FloatBarrier
+
+% ==============================================================================
+\section*{结语}
+\addcontentsline{toc}{section}{结语}
+% ==============================================================================
+
+总体而言，长达 11.5 小时的 R1 实战实验验证了 GreatWall Agent \code{v0.5.0} 跨平台设施工程的核心可行性：系统能够在完全遵守各厂商官方客户端协议、合法复用用户既有订阅的前提下，稳定协调四款异构前沿模型展开高并发、多学派、跨波次的自主科研，并经受住了外部限流冷却与宿主机重启的真实考验；宏观的探索树演进、两波双场学术会议、中观的图书馆地形图流转与微观的四阶段节点生命周期共同促成了盲测指标 18.5\% 的实质下降，且三家平台模型包揽前三。与此同时，本实验通过源码相似度、评审漏斗与全量轨迹排查清晰暴露出隐性代码同构、中观空心化、静默对齐漂移与账本口径缺口等深层挑战。这些来自真实长跑的一手证据，为下一阶段完善多智能体自主科研系统的科学严谨性与工程稳健性指明了明确方向。
+
+\end{document}

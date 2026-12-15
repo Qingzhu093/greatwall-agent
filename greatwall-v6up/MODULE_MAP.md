@@ -1,4 +1,4 @@
-# GreatWall V6-Up 模块地图（MODULE_MAP · `v0.5.0-alpha.3`）
+# GreatWall V6-Up 模块地图（MODULE_MAP · `v0.5.0-alpha.4`）
 
 面向人类协作者与 AI Agent 的一页架构导航：快速定位代码边界、工程分层红线与全栈验收命令。顶层架构说明见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)，四大子系统白皮书与精确 SQLite DDL 见 [`../docs/agent_kb_v0_3/README.md`](../docs/agent_kb_v0_3/README.md)。
 
@@ -6,7 +6,7 @@
 
 ## 1. 宿主无关 Python 核心与多 Harness 运行时（`core_python/`）
 
-> **并发、读写分离、双模解耦与体量铁律（`v0.5.0-alpha.3`）**：
+> **并发、读写分离、双模解耦与体量铁律（`v0.5.0-alpha.4`）**：
 > 1. **并发一致性**：并发纯只读（`open_ro_connection` + `ro_consistent_tx`）+ 锁外单次独立拷贝微仓库快照（废除同卷硬链接与本地克隆只读锁，远端原件不可变 × 本地副本可写）+ 严格进程级单写者短锁记总账（`_SINGLE_WRITER_LOCK` + `rw_immediate_tx`）+ 持久化事务 Outbox (`runtime_effects`) 异步驱动治理角色；
 > 2. **双模运行底座**：同一套 Python 内核既通过 `stdio JSON-RPC 2.0` 服务 DSH 插件，也通过 Per-Session 动态 HTTP/SSE MCP 网关（`session_mcp_gateway.py`）+ 唯一 `RoleViewSpec` 视图真相源 + 按厂商物理分家的防腐驱动栈（`core_python/runtime/adapters/`）+ 纯 Python 无头编排守护进程（`core_python/daemon/`）原生驾驭外部编程智能体，且共享完全一致的 SQLite WAL 与只读控制面视图；
 > 3. **JSON 严进 × Markdown 雅出**：写操作一律经强 Schema JSON 落 SQLite；模型全景阅读视图（`pull_lineage(tree)`、`get_library_overview`、`chief_read("question/<Q>/dashboard")`）由 Python 实时编译为纯净高信噪比 Markdown；

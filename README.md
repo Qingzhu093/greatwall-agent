@@ -3,13 +3,13 @@
 [English](./README_EN.md) | **简体中文**
 
 > **面向长周期、多学派并发自主科学发现的开源多智能体实验基座**  
-> **当前版本**：`v0.5.0-alpha.3`（宿主无关 Python 单写者内核 · 8 类物理隔离标准角色 × 42 个内核窄 MCP 工具 · 双模运行底座：DSH Cordis 插件 × 零 DSH 依赖纯 Python 无头编排守护进程 `core_python/daemon/`、Per-Session 动态 HTTP/SSE MCP 网关与按厂商分家的四家防腐原生协议驱动栈 `core_python/runtime/adapters/` · Phase 0 极简开放科学工具生态与内置 SymPy MCP · 全仓二分重铸高品味提示词与 27+3 夜科学题库 · 颠倒双盲审 · 双场无主席海报学术会 × 双纪要 × 三席独立旁观算力制衡局 · 类 GitHub 节点微仓库；持续演进的开放实验基座，非开箱即用的生产工具）<br>
+> **当前版本**：`v0.5.0-alpha.4`（宿主无关 Python 单写者内核 · 8 类物理隔离标准角色 × 42 个内核窄 MCP 工具 · 双模运行底座：DSH Cordis 插件 × 零 DSH 依赖纯 Python 无头编排守护进程 `core_python/daemon/`、Per-Session 动态 HTTP/SSE MCP 网关与按厂商分家的四家防腐原生协议驱动栈 `core_python/runtime/adapters/` · Phase 0 极简开放科学工具生态与内置 SymPy MCP · 全仓二分重铸高品味提示词与 27+3 夜科学题库 · 颠倒双盲审 · 双场无主席海报学术会 × 双纪要 × 三席独立旁观算力制衡局 · 类 GitHub 节点微仓库；持续演进的开放实验基座，非开箱即用的生产工具）<br>
 > **开源协议**：[Apache License 2.0](./LICENSE) + [DCO 1.1](./CONTRIBUTING.md#三许可证与-dcodeveloper-certificate-of-origin签署要求) ｜ **运行底座**：独立纯 Python 无头守护进程（`core_python/daemon/` 驱动 Antigravity G3 / OpenCode V2 / Codex / Claude）或 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `>= 0.2.2-rc.3` × Python `3.11+` × [MCP](https://modelcontextprotocol.io) / [ACP](https://agentclientprotocol.com)
 
 ---
 
 > ⚠️ **坦诚的前置说明**  
-> GreatWall Agent 仍处于持续长程实战与快速演进阶段。历经多轮真实压测与净室重构，当前 `v0.5.0-alpha.3` 已具备宿主无关的单写者状态内核、零 DSH 依赖的纯 Python 无头编排守护进程（`core_python/daemon/` + `LocalControlApiServer` + `gw mcp-chief` 标准 stdio MCP 入口）、Per-Session 动态 HTTP/SSE MCP 网关与按厂商物理分家的四家防腐原生协议驱动栈（统一 7 方法契约 `HarnessSessionDriver` × 唯一视图真相源 `RoleViewSpec` × 唯一 420s 流式静止看门狗）、Phase 0 开放科学工具生态（支持标准外部 stdio/HTTP AI4Science MCP 自动落库 `FACT_LOG` 认知边，内置只读 `SymPy` MCP 样板）、全仓 4 层提示词「朴素科研品味 × 物理环境工具」物理二分重铸、双场无主席海报研讨与三席算力制衡、无损热迁移与跨层自动化回归护航（全仓单文件 `< 900` 行红线、**Python 109 项 + Node 95 项全套回归**、`gw doctor` 自检），并已完成 **脱离 DSH 的御三家（Antigravity G3 × OpenCode V2 × Codex）中杯闭环实证与 R1 11 小时四家大杯通宵压测热修**（覆盖 Stage 1 外藏采编 → Stage 2 多模型并发、持久化限流冷却与派发前拦截、在线便签核销、人工接管归还、`TerminateProcess` 硬杀冷重启回收槽位、Antigravity / Codex / OpenCode 一线探索 37% 反思/62% 夜科学/85% 交班封存与伴随全程单会话原生 `resume` 复用、颠倒双盲审 L3 入库、跨重启断点幂等续跑双场无主席海报会与三席算力制衡挂起 `PENDING_HUMAN_APPROVAL` → Stage 3 外部不可变冻结五件套导出与一步盲审终签 `CLOSED_VERIFIED`，以及 Phase 0 外部 AI4Math MCP 与真实 Node DSH 同库互操作）。  
+> GreatWall Agent 仍处于持续长程实战与快速演进阶段。历经多轮真实压测与净室重构，当前 `v0.5.0-alpha.4` 已具备宿主无关的单写者状态内核、零 DSH 依赖的纯 Python 无头编排守护进程（`core_python/daemon/` + `LocalControlApiServer` + `gw mcp-chief` 标准 stdio MCP 入口）、Per-Session 动态 HTTP/SSE MCP 网关与按厂商物理分家的四家防腐原生协议驱动栈（统一 7 方法契约 `HarnessSessionDriver` × 唯一视图真相源 `RoleViewSpec` × 唯一 420s 流式静止看门狗）、Phase 0 开放科学工具生态（支持标准外部 stdio/HTTP AI4Science MCP 自动落库 `FACT_LOG` 认知边，内置只读 `SymPy` MCP 样板）、全仓 4 层提示词「朴素科研品味 × 物理环境工具」物理二分重铸、双场无主席海报研讨与三席算力制衡、无损热迁移与跨层自动化回归护航（全仓单文件 `< 900` 行红线、**Python 109 项 + Node 95 项全套回归**、`gw doctor` 自检），并已完成 **脱离 DSH 的御三家（Antigravity G3 × OpenCode V2 × Codex）中杯闭环实证与 R1 11.5 小时四模型跨平台通宵实验**（完整结构展示与问题复盘见 [`v0.5.0` R1 多模型跨平台实验报告（PDF）](./docs/reports/v0.5.0_r1/GreatWall_v050_R1_Empirical_Report.pdf)）。  
 > 同时我们保持清醒克制：跨平台实机全链路认证严格按两档诚实标定——**Tier-1（已真机跨宿主深水全链路认证）**为 **DeepSeek Harness (`DSH`)**、**Antigravity G3 (`agy 1.5.30` 官方 `agy acp` + 官方 6 钩子)**、**OpenCode V2 (`opencode 2.5.1` 专属 `opencode serve` REST/SSE + 跨进程原生 Fork)** 与 **Codex (`codex-cli 0.177.4` 全院单常驻 `codex app-server` + OS 级只读沙箱/AST 纯读校验 + 跨重启原生 `thread/fork` 与归档线程自愈)**；**Tier-2（协议落地与 M-18 显式 `ANTHROPIC_API_KEY` 防封强阻断就绪，待持有效 API Key 协作者实机长跑认证）**为 **Claude (`adapters/claude/`)**。整套多智能体科研制度在等算力预算下相对单智能体基线的净收益仍需更多跨学科长程对照实验；隔离执行目前仍属面向个人开源控制台的轻沙箱与 OS 级只读隔离；而无客观标量分数的开放科学探索本身，依然存在尚未解决的梯度缺失难题。  
 > 我们以 **Apache 2.0 + DCO** 完全开源，希望把前沿自主科研方向的核心思路整合成一座透明、稳健、可拆改的开放实验基座。
 
@@ -107,7 +107,7 @@ git clone https://github.com/Qingzhu093/greatwall-agent.git
 
 立项后可在下方 start 命令末尾加 `--pool "opencode:opencode-go/deepseek-v4.1-flash#max,codex:gpt-6-luna#low,opencode:stepfun-air/step-5#high,antigravity:gemini-4-neon-low"`。示例依赖本机可用的提供方和模型。OpenCode 的井号后缀是 variant，Codex 的后缀是独立推理档位，Antigravity 使用完整模型标识。候选池供调度抽取，不保证四席同时出现。做同题对照时需逐席固定候选并核对实际回执。
 
-[专项测试方法](./docs/reports/cups_method.md)说明如何核对会话、数据库与产物。[小杯与中杯记录](./docs/reports/cups1213.md)给出一次交接与盲审实例。
+[实验报告索引](./docs/reports/README.md)收录 [`v0.5.0` R1 多模型跨平台实验报告（PDF）](./docs/reports/v0.5.0_r1/GreatWall_v050_R1_Empirical_Report.pdf)与 `v0.4.4` 历史报告；[专项测试方法](./docs/reports/cross_harness_notes/cups_method.md)说明如何核对会话、数据库与产物；[小杯与中杯记录](./docs/reports/cross_harness_notes/cups1213.md)给出前期交接与盲审实例。
 
 
 ```powershell
@@ -153,6 +153,7 @@ greatwall-agent/
     ├── agent_kb_v0_3/              # 四大子系统权威白皮书与精确 SQLite DDL（已全量同步至 v0.5.0）
     ├── dsh_development_handbook.md # DSH 插件开发手册
     ├── paper_study/                # 37+ 篇自主科研前沿文献中文深度研读库
+    ├── reports/                    # 正式实验报告与实证档案（v0.5.0 R1 / v0.4.4 R1 PDF+TeX+插图、跨宿主专项笔记）
     ├── assets/                     # 系统架构图资产
     └── archive/                    # 历史演进与设计归档（开源后时间线 + 早期手稿与历轮审计）
 ```
